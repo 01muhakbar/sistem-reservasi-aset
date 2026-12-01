@@ -2,7 +2,7 @@ import { KycStatus, PrismaClient, Role } from '@prisma/client';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { recordAuditLog } from '../services/audit.service';
-import { getMaskedSmtpConfig, saveSmtpConfig, sendSmtpTestEmail } from '../services/mail.service';
+import { getMaskedSmtpConfig, normalizeSmtpFrom, saveSmtpConfig, sendSmtpTestEmail } from '../services/mail.service';
 
 const prisma = new PrismaClient();
 const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
@@ -226,7 +226,7 @@ export const updateSmtpSettings = async (req: Request, res: Response): Promise<v
         port: parsedPort,
         secure: Boolean(secure),
         user: String(user).trim(),
-        from: from ? String(from).trim() : String(user).trim(),
+        from: normalizeSmtpFrom(from ? String(from) : undefined, String(user)),
         password_updated: Boolean(pass && String(pass).trim()),
       },
       req,

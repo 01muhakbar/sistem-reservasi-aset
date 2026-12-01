@@ -20,6 +20,22 @@ function getEncryptionKey(): Buffer {
   return crypto.createHash('sha256').update(JWT_SECRET).digest();
 }
 
+/**
+ * Ensures SMTP From always contains a valid email address:
+ * - Empty -> smtpUser
+ * - Display name only (e.g. "Baruga Reserve") -> "Baruga Reserve <smtpUser>"
+ * - Full address / RFC 5322 string -> preserved as-is
+ */
+export function normalizeSmtpFrom(rawFrom: string | undefined, smtpUser: string): string {
+  const user = smtpUser.trim();
+  const trimmed = (rawFrom || '').trim();
+  if (!trimmed) return user;
+  if (trimmed.includes('@')) return trimmed;
+  const cleanName = trimmed.replace(/[<>"]/g, '').trim();
+  if (!cleanName) return user;
+  return user ? `${cleanName} <${user}>` : cleanName;
+}
+
 function encryptSecret(plainText: string): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
@@ -71,7 +87,7 @@ export async function getEffectiveSmtpConfig(): Promise<EffectiveSmtpConfig> {
       secure,
       user: dbUser,
       pass: dbPass,
-      from: map.smtp_from?.trim() || dbUser,
+      from: normalizeSmtpFrom(map.smtp_from, dbUser),
       source: 'database',
     };
   }
@@ -91,7 +107,7 @@ export async function getEffectiveSmtpConfig(): Promise<EffectiveSmtpConfig> {
       secure: envSecure,
       user: envUser,
       pass: envPass,
-      from: process.env.SMTP_FROM?.trim() || envUser,
+      from: normalizeSmtpFrom(process.env.SMTP_FROM, envUser),
       source: 'env',
     };
   }
@@ -102,7 +118,7 @@ export async function getEffectiveSmtpConfig(): Promise<EffectiveSmtpConfig> {
     secure: map.smtp_secure !== undefined ? map.smtp_secure === 'true' : envSecure,
     user: dbUser || envUser || '',
     pass: undefined,
-    from: map.smtp_from?.trim() || process.env.SMTP_FROM?.trim() || dbUser || envUser || 'noreply@baruga-unhas.ac.id',
+    from: normalizeSmtpFrom(map.smtp_from || process.env.SMTP_FROM, dbUser || envUser || ''),
     source: 'none',
   };
 }
@@ -132,7 +148,7 @@ export async function saveSmtpConfig(input: {
   const user = input.user.trim();
   const port = Number(input.port || 465);
   const secure = Boolean(input.secure);
-  const from = (input.from || '').trim() || user;
+  const from = normalizeSmtpFrom(input.from, user);
 
   const existingPassRow = await prisma.settings.findUnique({ where: { key: 'smtp_pass_enc' } });
   const existingDecryptedPass = existingPassRow ? decryptSecret(existingPassRow.value) : undefined;
