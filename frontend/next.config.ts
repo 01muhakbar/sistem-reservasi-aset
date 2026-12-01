@@ -6,8 +6,13 @@ const backendInternalUrl = (
   'http://localhost:5000'
 ).replace(/\/+$/, '');
 
+const isUnifiedServer = process.env.UNIFIED_SERVER === 'true';
+
 const nextConfig: NextConfig = {
   async rewrites() {
+    if (isUnifiedServer) {
+      return [];
+    }
     return [
       {
         source: '/uploads/:path*',

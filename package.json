@@ -2,9 +2,13 @@
   "name": "sistem-reservasi-aset",
   "version": "1.0.0",
   "description": "Sistem Informasi Reservasi Fasilitas Terintegrasi",
+  "main": "backend/dist/index.js",
   "scripts": {
     "dev": "concurrently \"npm run dev --prefix backend\" \"npm run dev --prefix frontend\"",
-    "install:all": "npm install --prefix backend && npm install --prefix frontend"
+    "install:all": "npm install --prefix backend --no-audit --no-fund && npm install --prefix frontend --no-audit --no-fund",
+    "postinstall": "npm run install:all",
+    "build": "node scripts/build-unified.js",
+    "start": "node backend/dist/index.js"
   },
   "devDependencies": {
     "concurrently": "^10.0.5"

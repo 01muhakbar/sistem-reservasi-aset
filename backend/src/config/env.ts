@@ -1,4 +1,9 @@
 import type { CookieOptions } from 'express';
+import dotenv from 'dotenv';
+import path from 'path';
+
+dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 const normalizeUrl = (url: string): string => url.trim().replace(/\/+$/, '');
 

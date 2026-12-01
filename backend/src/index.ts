@@ -194,6 +194,36 @@ app.get('/api/seed-data', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
+async function startServer() {
+  const frontendDir = path.resolve(__dirname, '../../frontend');
+  const hasFrontendBuild = fs.existsSync(path.join(frontendDir, '.next'));
+  const shouldServeFrontend =
+    process.env.SERVE_FRONTEND === 'true' ||
+    (process.env.NODE_ENV === 'production' && process.env.SERVE_FRONTEND !== 'false' && hasFrontendBuild);
+
+  if (shouldServeFrontend) {
+    const nextModulePath = require.resolve('next', { paths: [frontendDir, process.cwd()] });
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const createNextApp = require(nextModulePath);
+    const nextApp = createNextApp({ dev: false, dir: frontendDir });
+    const handle = nextApp.getRequestHandler();
+
+    await nextApp.prepare();
+
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ error: 'API endpoint not found' });
+    });
+
+    app.use((req, res) => handle(req, res));
+    console.log(`Serving Next.js frontend from ${frontendDir}`);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`Server is running on port ${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
 });
