@@ -1,6 +1,7 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useBranding } from '../../contexts/BrandingContext';
 import { useRouter } from 'next/navigation';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
@@ -20,6 +21,7 @@ const STAFF_CREATE_ROLES = ['kasubdit', 'pengelola', 'it_admin', 'auditor'];
 
 export default function ItAdminPage() {
   const { user, isAuthenticated } = useAuth();
+  const { updateSettings: updateBrandingContext } = useBranding();
   const router = useRouter();
 
   const [tab, setTab] = useState<'settings' | 'users' | 'audit'>(() => {
@@ -56,7 +58,11 @@ export default function ItAdminPage() {
   const [brandingSecondary, setBrandingSecondary] = useState('Reserve');
   const [brandingLogo, setBrandingLogo] = useState<File | null>(null);
   const [brandingPreviewLogo, setBrandingPreviewLogo] = useState<string | null>(null);
+  const [brandingLogoError, setBrandingLogoError] = useState(false);
+  const [resettingBrandingLogo, setResettingBrandingLogo] = useState(false);
   const [savingBranding, setSavingBranding] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const logoObjectUrlRef = useRef<string | null>(null);
   const [kodeKlasifikasi, setKodeKlasifikasi] = useState('UN.4.1.6.3/BRG.TA.03.06');
   const [savingKlasifikasi, setSavingKlasifikasi] = useState(false);
   const [smtpConfig, setSmtpConfig] = useState({
@@ -116,7 +122,7 @@ export default function ItAdminPage() {
     try {
       const [sopRes, brandRes, kodeRes, smtpRes] = await Promise.all([
         fetch(apiUrl('/api/settings/sop_text')),
-        fetch(apiUrl('/api/settings')),
+        fetch(apiUrl('/api/settings'), { cache: 'no-store' }),
         fetch(apiUrl('/api/settings/kode_klasifikasi_surat')),
         fetch(apiUrl('/api/it-admin/smtp'), { credentials: 'include' }),
       ]);
@@ -127,6 +133,7 @@ export default function ItAdminPage() {
       if (brandJson.data) {
         setBrandingPrimary(brandJson.data.brand_primary || 'Baruga');
         setBrandingSecondary(brandJson.data.brand_secondary || 'Reserve');
+        setBrandingLogoError(false);
         setBrandingPreviewLogo(brandJson.data.brand_logo ? apiUrl(brandJson.data.brand_logo) : null);
       }
 
@@ -202,6 +209,41 @@ export default function ItAdminPage() {
     setSavingSop(false);
   };
 
+  useEffect(() => {
+    return () => {
+      if (logoObjectUrlRef.current) {
+        URL.revokeObjectURL(logoObjectUrlRef.current);
+      }
+    };
+  }, []);
+
+  const handleSelectBrandingLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const allowedExt = ['.png', '.svg', '.jpg', '.jpeg', '.webp'];
+    const lowerName = file.name.toLowerCase();
+    if (!allowedExt.some((ext) => lowerName.endsWith(ext))) {
+      showToast('Format logo harus PNG, SVG, JPG, atau WebP.', 'error');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('Ukuran logo maksimal 2 MB.', 'error');
+      e.target.value = '';
+      return;
+    }
+
+    if (logoObjectUrlRef.current) {
+      URL.revokeObjectURL(logoObjectUrlRef.current);
+    }
+    const objectUrl = URL.createObjectURL(file);
+    logoObjectUrlRef.current = objectUrl;
+    setBrandingLogo(file);
+    setBrandingLogoError(false);
+    setBrandingPreviewLogo(objectUrl);
+  };
+
   const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingBranding(true);
@@ -216,12 +258,64 @@ export default function ItAdminPage() {
         credentials: 'include',
         body: formData,
       });
-      if (res.ok) showToast('Jenama berhasil diperbarui!');
-      else showToast('Gagal memperbarui identitas jenama.', 'error');
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const savedLogo = json.data?.brand_logo as string | undefined;
+        if (savedLogo) {
+          if (logoObjectUrlRef.current) {
+            URL.revokeObjectURL(logoObjectUrlRef.current);
+            logoObjectUrlRef.current = null;
+          }
+          setBrandingPreviewLogo(apiUrl(savedLogo));
+          setBrandingLogoError(false);
+        }
+        setBrandingLogo(null);
+        if (logoInputRef.current) {
+          logoInputRef.current.value = '';
+        }
+        updateBrandingContext({
+          brand_primary: brandingPrimary.trim() || 'Baruga',
+          brand_secondary: brandingSecondary.trim() || 'Reserve',
+          ...(savedLogo ? { brand_logo: savedLogo } : {}),
+        });
+        showToast('Jenama berhasil diperbarui!');
+      } else {
+        showToast(json.error || 'Gagal memperbarui identitas jenama.', 'error');
+      }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
     setSavingBranding(false);
+  };
+
+  const handleResetBrandingLogo = async () => {
+    setResettingBrandingLogo(true);
+    try {
+      const res = await fetch(apiUrl('/api/settings/branding/logo'), {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (logoObjectUrlRef.current) {
+          URL.revokeObjectURL(logoObjectUrlRef.current);
+          logoObjectUrlRef.current = null;
+        }
+        setBrandingLogo(null);
+        setBrandingPreviewLogo(null);
+        setBrandingLogoError(false);
+        if (logoInputRef.current) {
+          logoInputRef.current.value = '';
+        }
+        updateBrandingContext({ brand_logo: '' });
+        showToast('Logo dikembalikan ke badge inisial default.');
+      } else {
+        showToast(json.error || 'Gagal mereset logo jenama.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setResettingBrandingLogo(false);
   };
 
   const handleSaveKlasifikasi = async () => {
@@ -439,10 +533,56 @@ export default function ItAdminPage() {
           )}
 
           {settingsTab === 'branding' && (
-            <form onSubmit={handleSaveBranding} className="space-y-4">
-              {brandingPreviewLogo && (
-                <img src={brandingPreviewLogo} alt="Logo Preview" className="w-14 h-14 object-contain rounded-full border border-slate-700" />
-              )}
+            <form onSubmit={handleSaveBranding} className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-slate-900/70 border border-slate-700/80">
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 shrink-0 rounded-2xl bg-slate-950/90 border border-slate-700 flex items-center justify-center overflow-hidden p-1.5 shadow-inner">
+                    {brandingPreviewLogo && !brandingLogoError ? (
+                      <img
+                        src={brandingPreviewLogo}
+                        alt="Logo Jenama"
+                        onError={() => setBrandingLogoError(true)}
+                        className="w-full h-full object-contain rounded-xl"
+                      />
+                    ) : (
+                      <div className="w-full h-full rounded-xl premium-gradient flex items-center justify-center font-bold text-white text-sm tracking-wide">
+                        {(brandingPrimary || 'BAR').substring(0, 3).toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold text-white">Pratinjau Logo Jenama</div>
+                    {brandingLogo ? (
+                      <p className="text-xs text-amber-300">
+                        File baru dipilih: <span className="font-medium">{brandingLogo.name}</span> — klik Simpan Branding untuk menerapkan.
+                      </p>
+                    ) : brandingPreviewLogo && !brandingLogoError ? (
+                      <p className="text-xs text-emerald-400">
+                        Logo aktif tersimpan di database (aman terhadap redeploy).
+                      </p>
+                    ) : brandingLogoError ? (
+                      <p className="text-xs text-amber-300">
+                        File logo lama tidak ditemukan; menampilkan badge inisial default. Silakan unggah ulang logo baru.
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        Menggunakan badge inisial default ({(brandingPrimary || 'BAR').substring(0, 3).toUpperCase()}).
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {(brandingPreviewLogo || brandingLogo) && (
+                  <button
+                    type="button"
+                    onClick={handleResetBrandingLogo}
+                    disabled={resettingBrandingLogo || savingBranding}
+                    className="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl border border-slate-600 hover:border-red-500/60 hover:bg-red-500/10 text-xs font-medium text-slate-300 hover:text-red-300 transition-colors disabled:opacity-50"
+                  >
+                    {resettingBrandingLogo ? 'Mereset...' : 'Reset ke Default'}
+                  </button>
+                )}
+              </div>
+
               <div>
                 <label className="block text-sm font-medium text-slate-300 mb-1">Teks Jenama Utama</label>
                 <input
@@ -464,24 +604,40 @@ export default function ItAdminPage() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-300 mb-1">Logo Jenama (PNG/SVG/JPG)</label>
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">Logo Jenama (PNG/SVG/JPG/WebP)</label>
                 <input
+                  ref={logoInputRef}
+                  id="branding-logo-input"
                   type="file"
-                  accept=".png,.svg,.jpg,.jpeg"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      setBrandingLogo(file);
-                      setBrandingPreviewLogo(URL.createObjectURL(file));
-                    }
-                  }}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
+                  accept=".png,.svg,.jpg,.jpeg,.webp"
+                  onChange={handleSelectBrandingLogo}
+                  className="sr-only"
                 />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900 border border-dashed border-slate-600 hover:border-blue-500/70 rounded-xl px-4 py-3 transition-colors">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <label
+                      htmlFor="branding-logo-input"
+                      className="cursor-pointer shrink-0 px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-white transition-colors"
+                    >
+                      {brandingLogo ? 'Ganti File' : 'Pilih File Logo'}
+                    </label>
+                    <span className="text-xs text-slate-300 truncate">
+                      {brandingLogo
+                        ? `${brandingLogo.name} (${(brandingLogo.size / 1024).toFixed(1)} KB)`
+                        : brandingPreviewLogo && !brandingLogoError
+                          ? 'Logo tersimpan aktif — pilih file jika ingin mengganti'
+                          : 'Belum ada file dipilih'}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-slate-400 shrink-0">
+                    PNG / SVG / JPG / WebP • Maks. 2 MB • Rasio 1:1
+                  </span>
+                </div>
               </div>
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  disabled={savingBranding}
+                  disabled={savingBranding || resettingBrandingLogo}
                   className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
                 >
                   {savingBranding ? 'Menyimpan...' : 'Simpan Branding'}

@@ -1,8 +1,62 @@
 import { PrismaClient } from '@prisma/client';
 import { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { PUBLIC_UPLOAD_DIR } from '../config/env';
 import { recordAuditLog } from '../services/audit.service';
 
 const prisma = new PrismaClient();
+
+const ALLOWED_BRANDING_MIMES = new Set([
+  'image/png',
+  'image/svg+xml',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+]);
+
+let systemSettingsColumnChecked = false;
+
+/**
+ * Ensures SystemSettings.value is LONGTEXT in MySQL so base64 branding logos larger than 64 KB persist cleanly.
+ */
+async function ensureSystemSettingsLongText(): Promise<void> {
+  if (systemSettingsColumnChecked) return;
+  try {
+    const rows: any[] = await prisma.$queryRawUnsafe(
+      `SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'SystemSettings' AND COLUMN_NAME = 'value' LIMIT 1`
+    );
+    const dataType = String(rows?.[0]?.DATA_TYPE || '').toLowerCase();
+    if (dataType && dataType !== 'longtext') {
+      await prisma.$executeRawUnsafe(`ALTER TABLE SystemSettings MODIFY COLUMN value LONGTEXT NOT NULL`);
+    }
+    systemSettingsColumnChecked = true;
+  } catch {
+    // Fallback gracefully; if column is still TEXT and payload is huge, Prisma will throw a descriptive error.
+  }
+}
+
+function resolveLegacyBrandingPath(logoPath: string): string | null {
+  if (!logoPath.startsWith('/uploads/branding/')) return null;
+  const filename = path.basename(logoPath);
+  if (!filename || filename === '.' || filename === '..') return null;
+  const fullPath = path.join(PUBLIC_UPLOAD_DIR, 'branding', filename);
+  return fs.existsSync(fullPath) ? fullPath : null;
+}
+
+function normalizeLogoMime(mime: string): string {
+  return mime === 'image/jpg' ? 'image/jpeg' : mime;
+}
+
+function isUnsafeSvg(buffer: Buffer): boolean {
+  const text = buffer.toString('utf8');
+  return (
+    /<script[\s>]/i.test(text) ||
+    /\bon\w+\s*=/i.test(text) ||
+    /javascript:/i.test(text) ||
+    /<foreignObject[\s>]/i.test(text)
+  );
+}
 
 // Get setting by key
 export const getSettings = async (req: Request, res: Response): Promise<void> => {
@@ -98,36 +152,112 @@ export const updateSettings = async (req: Request, res: Response): Promise<void>
 // Get all system settings (Public)
 export const getAllSystemSettings = async (req: Request, res: Response): Promise<void> => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const settings = await prisma.systemSettings.findMany();
-    const formattedSettings = settings.reduce((acc: any, curr) => {
+    const rawMap = settings.reduce<Record<string, string>>((acc, curr) => {
       acc[curr.key] = curr.value;
       return acc;
     }, {});
-    
+
+    const formattedSettings: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawMap)) {
+      if (k === 'brand_logo_data' || k === 'brand_logo_mime') continue;
+      formattedSettings[k] = v;
+    }
+
     // Fallbacks if missing
     if (!formattedSettings['brand_primary']) formattedSettings['brand_primary'] = 'Baruga';
     if (!formattedSettings['brand_secondary']) formattedSettings['brand_secondary'] = 'Reserve';
-    
+
+    // If database holds binary logo data, ensure brand_logo points to the DB-backed endpoint
+    if (rawMap['brand_logo_data']) {
+      if (!formattedSettings['brand_logo'] || formattedSettings['brand_logo'].startsWith('/uploads/branding/')) {
+        formattedSettings['brand_logo'] = '/api/settings/branding/logo';
+      }
+    } else if (formattedSettings['brand_logo']?.startsWith('/uploads/branding/')) {
+      // Clear stale disk upload reference if the file was wiped during container redeploy
+      if (!resolveLegacyBrandingPath(formattedSettings['brand_logo'])) {
+        delete formattedSettings['brand_logo'];
+      }
+    }
+
     res.status(200).json({ data: formattedSettings });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal mengambil konfigurasi sistem.' });
   }
 };
 
-// Update branding settings (Kasubdit)
-export const updateBrandingSettings = async (req: Request, res: Response): Promise<void> => {
+// Serve branding logo stored in MySQL (with fallback to legacy local file if still present)
+export const getBrandingLogo = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { brand_primary, brand_secondary } = req.body;
-    let logoUrl = undefined;
-    
-    if (req.file) {
-      // Validate file type
-      const allowedMimes = ['image/png', 'image/svg+xml', 'image/jpeg', 'image/jpg'];
-      if (!allowedMimes.includes(req.file.mimetype)) {
-        res.status(400).json({ error: 'Format logo harus PNG, SVG, atau JPG.' });
+    const rows = await prisma.systemSettings.findMany({
+      where: { key: { in: ['brand_logo_data', 'brand_logo_mime', 'brand_logo'] } }
+    });
+    const map = rows.reduce<Record<string, string>>((acc, curr) => {
+      acc[curr.key] = curr.value;
+      return acc;
+    }, {});
+
+    if (map['brand_logo_data']) {
+      const mime = normalizeLogoMime(map['brand_logo_mime'] || 'image/png');
+      const safeMime = ALLOWED_BRANDING_MIMES.has(mime) ? mime : 'image/png';
+      const buffer = Buffer.from(map['brand_logo_data'], 'base64');
+
+      res.setHeader('Content-Type', safeMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Cache-Control',
+        req.query.v ? 'public, max-age=31536000, immutable' : 'no-cache, must-revalidate'
+      );
+      if (safeMime === 'image/svg+xml') {
+        res.setHeader('Content-Security-Policy', 'sandbox');
+      }
+      res.status(200).send(buffer);
+      return;
+    }
+
+    if (map['brand_logo']) {
+      const legacyFile = resolveLegacyBrandingPath(map['brand_logo']);
+      if (legacyFile) {
+        res.sendFile(legacyFile);
         return;
       }
-      logoUrl = `/uploads/branding/${req.file.filename}`;
+    }
+
+    res.status(404).json({ error: 'Logo jenama tidak ditemukan.' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memuat logo jenama.' });
+  }
+};
+
+// Update branding settings (IT Admin)
+export const updateBrandingSettings = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const brand_primary = typeof req.body.brand_primary === 'string' ? req.body.brand_primary.trim() : '';
+    const brand_secondary = typeof req.body.brand_secondary === 'string' ? req.body.brand_secondary.trim() : '';
+    let logoUrl: string | undefined;
+    let logoDataBase64: string | undefined;
+    let logoMime: string | undefined;
+
+    if (req.file) {
+      const normalizedMime = normalizeLogoMime(req.file.mimetype);
+      if (!ALLOWED_BRANDING_MIMES.has(normalizedMime)) {
+        res.status(400).json({ error: 'Format logo harus PNG, SVG, JPG, atau WebP.' });
+        return;
+      }
+      if (!req.file.buffer || req.file.buffer.length === 0) {
+        res.status(400).json({ error: 'File logo kosong atau tidak valid.' });
+        return;
+      }
+      if (normalizedMime === 'image/svg+xml' && isUnsafeSvg(req.file.buffer)) {
+        res.status(400).json({ error: 'File SVG mengandung skrip atau atribut yang tidak diizinkan.' });
+        return;
+      }
+
+      await ensureSystemSettingsLongText();
+      logoDataBase64 = req.file.buffer.toString('base64');
+      logoMime = normalizedMime;
+      logoUrl = `/api/settings/branding/logo?v=${Date.now()}`;
     }
 
     await prisma.$transaction(async (tx) => {
@@ -138,7 +268,7 @@ export const updateBrandingSettings = async (req: Request, res: Response): Promi
           create: { key: 'brand_primary', value: brand_primary }
         });
       }
-      
+
       if (brand_secondary) {
         await tx.systemSettings.upsert({
           where: { key: 'brand_secondary' },
@@ -146,8 +276,18 @@ export const updateBrandingSettings = async (req: Request, res: Response): Promi
           create: { key: 'brand_secondary', value: brand_secondary }
         });
       }
-      
-      if (logoUrl) {
+
+      if (logoUrl && logoDataBase64 && logoMime) {
+        await tx.systemSettings.upsert({
+          where: { key: 'brand_logo_data' },
+          update: { value: logoDataBase64 },
+          create: { key: 'brand_logo_data', value: logoDataBase64 }
+        });
+        await tx.systemSettings.upsert({
+          where: { key: 'brand_logo_mime' },
+          update: { value: logoMime },
+          create: { key: 'brand_logo_mime', value: logoMime }
+        });
         await tx.systemSettings.upsert({
           where: { key: 'brand_logo' },
           update: { value: logoUrl },
@@ -165,15 +305,49 @@ export const updateBrandingSettings = async (req: Request, res: Response): Promi
           newValue: {
             ...(brand_primary ? { brand_primary } : {}),
             ...(brand_secondary ? { brand_secondary } : {}),
-            ...(logoUrl ? { brand_logo: logoUrl } : {}),
+            ...(logoUrl ? { brand_logo: logoUrl, brand_logo_mime: logoMime } : {}),
           },
           req,
         });
       }
     });
 
-    res.status(200).json({ message: 'Identitas jenama berhasil diperbarui.' });
+    res.status(200).json({
+      message: 'Identitas jenama berhasil diperbarui.',
+      data: {
+        ...(brand_primary ? { brand_primary } : {}),
+        ...(brand_secondary ? { brand_secondary } : {}),
+        ...(logoUrl ? { brand_logo: logoUrl } : {}),
+      }
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memperbarui jenama.' });
+  }
+};
+
+// Reset/delete custom branding logo back to default badge
+export const deleteBrandingLogo = async (req: Request, res: Response): Promise<void> => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.systemSettings.deleteMany({
+        where: { key: { in: ['brand_logo', 'brand_logo_data', 'brand_logo_mime'] } }
+      });
+
+      const actorId = (req as any).user?.id;
+      if (actorId) {
+        await recordAuditLog(tx, {
+          actorId,
+          action: 'UPDATE_SYSTEM_CONFIG',
+          targetEntity: 'SystemConfig',
+          targetId: 'branding',
+          newValue: { brand_logo: null },
+          req,
+        });
+      }
+    });
+
+    res.status(200).json({ message: 'Logo jenama dikembalikan ke badge default.' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal mereset logo jenama.' });
   }
 };

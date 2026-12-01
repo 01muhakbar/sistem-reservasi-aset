@@ -12,7 +12,7 @@ import { getSchedules, lockSchedule, quickBlock } from './controllers/schedule.c
 import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
 import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
 import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus } from './controllers/operations.controller';
-import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings } from './controllers/settings.controller';
+import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings, getBrandingLogo, deleteBrandingLogo } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
 import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
 import { listUsers, createStaffUser, updateUserAccess, getSmtpSettings, updateSmtpSettings, testSmtpConnection } from './controllers/itAdmin.controller';
@@ -97,14 +97,34 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage });
 
-const brandingStorage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, brandingUploadDir),
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, 'logo-' + uniqueSuffix + path.extname(file.originalname));
+const brandingUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowedExt = ['.png', '.svg', '.jpg', '.jpeg', '.webp'];
+    const allowedMimes = ['image/png', 'image/svg+xml', 'image/jpeg', 'image/jpg', 'image/webp'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!allowedExt.includes(ext) || !allowedMimes.includes(file.mimetype)) {
+      cb(new Error('Format logo harus PNG, SVG, JPG, atau WebP.'));
+      return;
+    }
+    cb(null, true);
   }
 });
-const brandingUpload = multer({ storage: brandingStorage });
+
+const handleBrandingUpload: express.RequestHandler = (req, res, next) => {
+  brandingUpload.single('file')(req, res, (err: any) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(400).json({ error: 'Ukuran logo maksimal 2 MB.' });
+        return;
+      }
+      res.status(400).json({ error: err.message || 'Gagal mengunggah file logo.' });
+      return;
+    }
+    next();
+  });
+};
 
 const kycStorage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, PRIVATE_KYC_DIR),
@@ -215,7 +235,9 @@ app.get('/api/bap/:schedule_id/download', requireAuth, downloadBapPdf);
 
 // Settings (Public Read, IT_ADMIN Write - Segregation of Duties)
 app.get('/api/settings', getAllSystemSettings);
-app.put('/api/settings/branding', requireAuth, requireRole(['it_admin']), brandingUpload.single('file'), updateBrandingSettings);
+app.get('/api/settings/branding/logo', getBrandingLogo);
+app.put('/api/settings/branding', requireAuth, requireRole(['it_admin']), handleBrandingUpload, updateBrandingSettings);
+app.delete('/api/settings/branding/logo', requireAuth, requireRole(['it_admin']), deleteBrandingLogo);
 app.get('/api/settings/:key', getSettings);
 app.put('/api/settings/:key', requireAuth, requireRole(['it_admin']), updateSettings);
 

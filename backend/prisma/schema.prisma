@@ -281,7 +281,7 @@ model Notifications {
 
 model SystemSettings {
   key        String   @id
-  value      String   @db.Text
+  value      String   @db.LongText
   updated_at DateTime @updatedAt
 }
 

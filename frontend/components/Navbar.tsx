@@ -164,13 +164,23 @@ function NotificationBell() {
 export default function Navbar() {
   const { user, isAuthenticated, logout } = useAuth();
   const { settings } = useBranding();
+  const [logoLoadError, setLogoLoadError] = useState(false);
+
+  useEffect(() => {
+    setLogoLoadError(false);
+  }, [settings.brand_logo]);
 
   return (
     <header suppressHydrationWarning className="glass-card sticky top-0 z-50 border-b border-slate-700">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          {settings.brand_logo ? (
-            <img src={apiUrl(settings.brand_logo)} alt="Logo" className="w-10 h-10 object-contain rounded-full shadow-lg" />
+          {settings.brand_logo && !logoLoadError ? (
+            <img
+              src={apiUrl(settings.brand_logo)}
+              alt={`${settings.brand_primary} Logo`}
+              onError={() => setLogoLoadError(true)}
+              className="w-10 h-10 object-contain rounded-full bg-slate-900/70 border border-slate-700/60 p-0.5 shadow-lg"
+            />
           ) : (
             <div className="w-10 h-10 rounded-full premium-gradient flex items-center justify-center font-bold shadow-lg">
               {settings.brand_primary.substring(0, 3).toUpperCase()}

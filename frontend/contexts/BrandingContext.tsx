@@ -30,11 +30,11 @@ export const BrandingProvider = ({ children }: { children: React.ReactNode }) =>
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    fetch(apiUrl('/api/settings'))
+    fetch(apiUrl('/api/settings'), { cache: 'no-store' })
       .then(res => res.json())
       .then(data => {
         if (data.data) {
-          setSettings(prev => ({ ...prev, ...data.data }));
+          setSettings({ ...defaultSettings, ...data.data });
         }
       })
       .catch(err => console.error('Failed to load branding:', err))
