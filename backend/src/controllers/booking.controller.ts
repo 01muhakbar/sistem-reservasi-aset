@@ -7,6 +7,7 @@ import { id as localeId } from 'date-fns/locale';
 
 const prisma = new PrismaClient();
 import { createNotification } from '../services/notification.service';
+import { recordAuditLog } from '../services/audit.service';
 
 // Create a new booking with bundled schedules (Hari H and Gladi Resik)
 export const createBundledBooking = async (req: Request, res: Response): Promise<void> => {
@@ -241,14 +242,19 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
 export const approveBooking = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
-    const { kasubdit_id } = req.body; // Mocking kasubdit ID for now
+    const actorId = (req as any).user?.id || req.body.kasubdit_id;
 
-    if (!kasubdit_id) {
+    if (!actorId) {
       res.status(400).json({ error: 'kasubdit_id diperlukan.' });
       return;
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const existingBooking = await tx.bookings.findUnique({
+        where: { id: id as string },
+        select: { status: true, nomor_surat: true },
+      });
+
       // 1. Tarik tahun berjalan
       const currentYear = new Date().getFullYear();
 
@@ -288,10 +294,20 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
       await tx.activityLogs.create({
         data: {
           booking_id: id as string,
-          actor_id: kasubdit_id,
+          actor_id: actorId,
           action_type: 'APPROVED',
           details: 'Kasubdit menyetujui jadwal gladi dan hari H.'
         }
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'APPROVE_BOOKING',
+        targetEntity: 'Booking',
+        targetId: updatedBooking.id,
+        oldValue: existingBooking ? { status: existingBooking.status, nomor_surat: existingBooking.nomor_surat } : undefined,
+        newValue: { status: updatedBooking.status, nomor_surat: updatedBooking.nomor_surat },
+        req,
       });
 
       return updatedBooking;
@@ -373,13 +389,19 @@ export const rejectBooking = async (req: Request, res: Response): Promise<void> 
   try {
     const id = String(req.params.id);
     const { admin_notes, kasubdit_id } = req.body;
+    const actorId = (req as any).user?.id || kasubdit_id;
 
-    if (!kasubdit_id || !admin_notes) {
+    if (!actorId || !admin_notes) {
       res.status(400).json({ error: 'kasubdit_id dan admin_notes (catatan penolakan) diperlukan.' });
       return;
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const existingBooking = await tx.bookings.findUnique({
+        where: { id: id as string },
+        select: { status: true },
+      });
+
       const updatedBooking = await tx.bookings.update({
         where: { id: id as string },
         data: { status: 'rejected', admin_notes }
@@ -393,10 +415,20 @@ export const rejectBooking = async (req: Request, res: Response): Promise<void> 
       await tx.activityLogs.create({
         data: {
           booking_id: id as string,
-          actor_id: kasubdit_id,
+          actor_id: actorId,
           action_type: 'REJECTED',
           details: `Kasubdit menolak pengajuan. Catatan: ${admin_notes}`
         }
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'REJECT_BOOKING',
+        targetEntity: 'Booking',
+        targetId: updatedBooking.id,
+        oldValue: existingBooking ? { status: existingBooking.status } : undefined,
+        newValue: { status: updatedBooking.status, admin_notes },
+        req,
       });
 
       return updatedBooking;
@@ -422,8 +454,9 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
   try {
     const id = String(req.params.id);
     const { kasubdit_id, reason } = req.body;
+    const actorId = (req as any).user?.id || kasubdit_id;
 
-    if (!kasubdit_id) {
+    if (!actorId) {
       res.status(400).json({ error: 'kasubdit_id diperlukan.' });
       return;
     }
@@ -434,6 +467,11 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const existingBooking = await tx.bookings.findUnique({
+        where: { id: id as string },
+        select: { status: true },
+      });
+
       const updatedBooking = await tx.bookings.update({
         where: { id: id as string },
         data: { status: 'revoked', admin_notes: `Dibatalkan paksa (Force Majeure). Alasan: ${reason}` }
@@ -446,10 +484,20 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
       await tx.activityLogs.create({
         data: {
           booking_id: id as string,
-          actor_id: kasubdit_id,
+          actor_id: actorId,
           action_type: 'REVOKED',
           details: `Kasubdit membatalkan jadwal yang telah disetujui (Force Majeure). Alasan: ${reason}`
         }
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'REVOKE_BOOKING',
+        targetEntity: 'Booking',
+        targetId: updatedBooking.id,
+        oldValue: existingBooking ? { status: existingBooking.status } : undefined,
+        newValue: { status: updatedBooking.status, reason },
+        req,
       });
 
       return updatedBooking;

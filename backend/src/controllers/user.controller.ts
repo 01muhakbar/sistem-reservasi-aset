@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
+import { recordAuditLog } from '../services/audit.service';
 
 const prisma = new PrismaClient();
 
@@ -38,7 +39,7 @@ export const getKycDocument = async (req: Request, res: Response): Promise<void>
     const authUser = (req as any).user;
     const targetUserId = String(req.params.userId);
 
-    if (!authUser || (authUser.role !== 'kasubdit' && authUser.id !== targetUserId)) {
+    if (!authUser || (!['kasubdit', 'auditor'].includes(authUser.role) && authUser.id !== targetUserId)) {
       res.status(403).json({ error: 'Akses ditolak. Anda tidak memiliki izin melihat dokumen identitas ini.' });
       return;
     }
@@ -81,15 +82,35 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { status } = req.body; // VERIFIED or REJECTED
+    const actorId = (req as any).user.id;
 
     if (!['VERIFIED', 'REJECTED'].includes(status)) {
       res.status(400).json({ error: 'Status KYC tidak valid.' });
       return;
     }
 
-    const user = await prisma.users.update({
-      where: { id: id as string },
-      data: { kyc_status: status as KycStatus }
+    const user = await prisma.$transaction(async (tx) => {
+      const existing = await tx.users.findUnique({
+        where: { id: id as string },
+        select: { id: true, email: true, kyc_status: true },
+      });
+
+      const updated = await tx.users.update({
+        where: { id: id as string },
+        data: { kyc_status: status as KycStatus }
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: status === 'VERIFIED' ? 'APPROVE_KYC' : 'REJECT_KYC',
+        targetEntity: 'User',
+        targetId: updated.id,
+        oldValue: existing ? { kyc_status: existing.kyc_status, email: existing.email } : undefined,
+        newValue: { kyc_status: updated.kyc_status, email: updated.email },
+        req,
+      });
+
+      return updated;
     });
 
     res.status(200).json({ message: `Status KYC akun berhasil diperbarui menjadi ${status}.`, data: { id: user.id, kyc_status: user.kyc_status } });

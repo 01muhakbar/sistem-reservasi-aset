@@ -113,20 +113,8 @@ export default function AdminDashboard() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [activeTab, setActiveTab] = useState('all');
   const [revokeDropdownOpen, setRevokeDropdownOpen] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'bookings' | 'kyc' | 'settings' | 'quickblock'>('bookings');
-  
-  // Settings Mode States
-  const [settingsTab, setSettingsTab] = useState<'sop' | 'branding' | 'tata_naskah'>('sop');
-  const [sopText, setSopText] = useState('');
-  const [savingSop, setSavingSop] = useState(false);
-  const [brandingPrimary, setBrandingPrimary] = useState('Baruga');
-  const [brandingSecondary, setBrandingSecondary] = useState('Reserve');
-  const [brandingLogo, setBrandingLogo] = useState<File | null>(null);
-  const [brandingPreviewLogo, setBrandingPreviewLogo] = useState<string | null>(null);
-  const [savingBranding, setSavingBranding] = useState(false);
-  const [kodeKlasifikasi, setKodeKlasifikasi] = useState('UN.4.1.6.3/BRG.TA.03.06');
-  const [savingKlasifikasi, setSavingKlasifikasi] = useState(false);
-  
+  const [viewMode, setViewMode] = useState<'bookings' | 'kyc' | 'quickblock'>('bookings');
+
   const [pendingKycUsers, setPendingKycUsers] = useState<any[]>([]);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
@@ -189,114 +177,9 @@ export default function AdminDashboard() {
       .catch(err => console.error(err));
   };
 
-  const fetchSop = () => {
-    fetch(apiUrl('/api/settings/sop_text'))
-      .then(res => res.json())
-      .then(data => {
-        if (data.data?.value) setSopText(data.data.value);
-      })
-      .catch(err => console.error(err));
-  };
-
-  const fetchBranding = () => {
-    fetch(apiUrl('/api/settings'))
-      .then(res => res.json())
-      .then(data => {
-        if (data.data) {
-          setBrandingPrimary(data.data.brand_primary || 'Baruga');
-          setBrandingSecondary(data.data.brand_secondary || 'Reserve');
-          setBrandingPreviewLogo(data.data.brand_logo ? apiUrl(data.data.brand_logo) : null);
-        }
-      })
-      .catch(err => console.error(err));
-      
-    fetch(apiUrl('/api/settings/kode_klasifikasi_surat'))
-      .then(res => res.json())
-      .then(data => {
-        if (data.data?.value) setKodeKlasifikasi(data.data.value);
-      })
-      .catch(err => console.error(err));
-  };
-
   useEffect(() => {
     if (viewMode === 'kyc') fetchKycUsers();
-    if (viewMode === 'settings') {
-      fetchSop();
-      fetchBranding();
-    }
   }, [viewMode]);
-
-  const handleSaveBranding = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingBranding(true);
-    try {
-      const formData = new FormData();
-      formData.append('brand_primary', brandingPrimary);
-      formData.append('brand_secondary', brandingSecondary);
-      if (brandingLogo) {
-        formData.append('file', brandingLogo);
-      }
-
-      const res = await fetch(apiUrl('/api/settings/branding'), {
-        method: 'PUT',
-        credentials: 'include',
-        body: formData,
-      });
-
-      if (res.ok) {
-        setToast({ show: true, message: 'Jenama berhasil diperbarui! Silakan refresh halaman.', type: 'success' });
-        setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
-      } else {
-        throw new Error('Gagal menyimpan.');
-      }
-    } catch (err) {
-      setToast({ show: true, message: 'Gagal memperbarui identitas jenama.', type: 'error' });
-      setTimeout(() => setToast({ show: false, message: '', type: 'error' }), 3000);
-    }
-    setSavingBranding(false);
-  };
-
-  const handleSaveSop = async () => {
-    setSavingSop(true);
-    try {
-      const res = await fetch(apiUrl('/api/settings/sop_text'), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: sopText }),
-        credentials: 'include'
-      });
-      if (res.ok) {
-        showToast('SOP berhasil diperbarui.');
-      } else {
-        showToast('Gagal memperbarui SOP.', 'error');
-      }
-    } catch (err) {
-      showToast('Terjadi kesalahan jaringan.', 'error');
-    }
-    setSavingSop(false);
-  };
-
-  const handleSaveKlasifikasi = async () => {
-    setSavingKlasifikasi(true);
-    try {
-      const res = await fetch(apiUrl('/api/settings/kode_klasifikasi_surat'), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: kodeKlasifikasi }),
-        credentials: 'include'
-      });
-      if (res.ok) {
-        setToast({ show: true, message: 'Kode klasifikasi berhasil disimpan.', type: 'success' });
-        setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
-      } else {
-        throw new Error('Gagal');
-      }
-    } catch {
-      setToast({ show: true, message: 'Gagal menyimpan kode klasifikasi.', type: 'error' });
-      setTimeout(() => setToast({ show: false, message: '', type: 'error' }), 3000);
-    }
-    setSavingKlasifikasi(false);
-  };
 
   const handleVerifyKyc = async (id: string, status: 'VERIFIED' | 'REJECTED') => {
     try {
@@ -485,12 +368,6 @@ export default function AdminDashboard() {
           Verifikasi Akun Eksternal {pendingKycUsers.length > 0 && <span className="ml-2 bg-red-500 text-white text-xs px-2 py-0.5 rounded-full">{pendingKycUsers.length}</span>}
         </button>
         <button 
-          onClick={() => setViewMode('settings')}
-          className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'settings' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
-        >
-          Pengaturan Sistem
-        </button>
-        <button 
           onClick={() => setViewMode('quickblock')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'quickblock' ? 'bg-red-600 text-white shadow-lg shadow-red-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
         >
@@ -498,155 +375,7 @@ export default function AdminDashboard() {
         </button>
       </div>
 
-      {viewMode === 'settings' ? (
-        <div className="glass-card rounded-2xl p-6">
-          <div className="flex gap-4 mb-6 border-b border-slate-700 pb-2">
-            <button 
-              onClick={() => setSettingsTab('sop')}
-              className={`pb-2 font-bold ${settingsTab === 'sop' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
-            >
-              Pengaturan SOP
-            </button>
-            <button 
-              onClick={() => setSettingsTab('branding')}
-              className={`pb-2 font-bold ${settingsTab === 'branding' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
-            >
-              Identitas Jenama (Branding)
-            </button>
-            <button 
-              onClick={() => setSettingsTab('tata_naskah')}
-              className={`pb-2 font-bold ${settingsTab === 'tata_naskah' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
-            >
-              Tata Naskah Dinas
-            </button>
-          </div>
-
-          {settingsTab === 'sop' && (
-            <div>
-              <p className="text-slate-400 mb-6 text-sm">Gunakan format <a href="https://www.markdownguide.org/basic-syntax/" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">Markdown</a> untuk menebalkan teks atau membuat daftar. Perubahan akan langsung terlihat di halaman Pengajuan Reservasi.</p>
-              
-              <textarea
-                value={sopText}
-                onChange={(e) => setSopText(e.target.value)}
-                className="w-full h-96 bg-slate-900 border border-slate-700 rounded-xl p-4 text-slate-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent custom-scrollbar mb-4"
-                placeholder="Ketik SOP di sini..."
-              />
-              
-              <div className="flex justify-end">
-                <button
-                  onClick={handleSaveSop}
-                  disabled={savingSop}
-                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
-                >
-                  {savingSop ? 'Menyimpan...' : 'Simpan Perubahan'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {settingsTab === 'branding' && (
-            <div className="space-y-6">
-              <p className="text-slate-400 text-sm">Atur identitas jenama (branding) platform di sini. Preview akan terlihat secara langsung (real-time) di kotak bawah ini.</p>
-              
-              <div className="bg-slate-900 border border-slate-700 p-6 rounded-2xl">
-                <h3 className="text-sm font-bold text-slate-300 mb-4 uppercase tracking-wider">Live Preview Navbar</h3>
-                <div className="bg-[#0F172A] border border-slate-700 rounded-xl p-4 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    {brandingPreviewLogo ? (
-                      <img src={brandingPreviewLogo} alt="Logo Preview" className="w-10 h-10 object-contain rounded-full shadow-lg" />
-                    ) : (
-                      <div className="w-10 h-10 rounded-full premium-gradient flex items-center justify-center font-bold shadow-lg">
-                        {brandingPrimary.substring(0, 3).toUpperCase()}
-                      </div>
-                    )}
-                    <h1 className="text-xl font-bold tracking-tight text-white">{brandingPrimary} <span className="premium-text-gradient">{brandingSecondary}</span></h1>
-                  </div>
-                  <div className="hidden md:flex gap-4 text-slate-400 text-sm">
-                    <span>Menu 1</span>
-                    <span>Menu 2</span>
-                  </div>
-                </div>
-              </div>
-
-              <form onSubmit={handleSaveBranding} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-1">Teks Jenama Utama</label>
-                  <input
-                    type="text"
-                    required
-                    value={brandingPrimary}
-                    onChange={(e) => setBrandingPrimary(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-1">Teks Jenama Sekunder</label>
-                  <input
-                    type="text"
-                    required
-                    value={brandingSecondary}
-                    onChange={(e) => setBrandingSecondary(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-1">Logo Jenama (Maks 2MB, format PNG/SVG/JPG)</label>
-                  <input
-                    type="file"
-                    accept=".png, .svg, .jpg, .jpeg"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) {
-                        setBrandingLogo(file);
-                        const objectUrl = URL.createObjectURL(file);
-                        setBrandingPreviewLogo(objectUrl);
-                      }
-                    }}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-slate-800 file:text-blue-400 hover:file:bg-slate-700"
-                  />
-                </div>
-                <div className="flex justify-end pt-4">
-                  <button
-                    type="submit"
-                    disabled={savingBranding}
-                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
-                  >
-                    {savingBranding ? 'Menyimpan...' : 'Simpan Permanen'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {settingsTab === 'tata_naskah' && (
-            <div>
-              <p className="text-slate-400 mb-6 text-sm">Sesuaikan Kode Klasifikasi Tata Naskah Dinas untuk dokumen legalitas otomatis (Surat Izin dan BAP).</p>
-              
-              <div className="mb-4">
-                <label className="block text-sm font-medium text-slate-300 mb-2">Kode Klasifikasi Institusi</label>
-                <input
-                  type="text"
-                  value={kodeKlasifikasi}
-                  onChange={(e) => setKodeKlasifikasi(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                  placeholder="Contoh: UN.4.1.6.3/BRG.TA.03.06"
-                />
-                <p className="text-xs text-slate-500 mt-2">Nomor urut akan di-generate otomatis oleh sistem (contoh: 001/{kodeKlasifikasi || 'UN...'})</p>
-              </div>
-              
-              <div className="flex justify-end">
-                <button
-                  onClick={handleSaveKlasifikasi}
-                  disabled={savingKlasifikasi}
-                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
-                >
-                  {savingKlasifikasi ? 'Menyimpan...' : 'Simpan Perubahan'}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      ) : viewMode === 'kyc' ? (
+      {viewMode === 'kyc' ? (
         <div className="glass-card rounded-2xl">
           <table className="w-full text-left border-collapse">
             <thead>

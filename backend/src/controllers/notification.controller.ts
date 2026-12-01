@@ -4,6 +4,13 @@ import { addSSEClient } from '../services/notification.service';
 
 const prisma = new PrismaClient();
 
+const mapRoleTarget = (role: string): RoleTarget | null => {
+  if (role === 'kasubdit') return 'KASUBDIT';
+  if (role === 'pengelola') return 'PENGELOLA';
+  if (['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(role)) return 'PENGGUNA';
+  return null;
+};
+
 // GET /api/notifications/stream
 export const streamNotifications = (req: Request, res: Response) => {
   res.writeHead(200, {
@@ -24,10 +31,7 @@ export const streamNotifications = (req: Request, res: Response) => {
   addSSEClient(user.id, res);
 
   // Map application roles to RoleTarget enum
-  let roleTarget: string | null = null;
-  if (user.role === 'kasubdit') roleTarget = 'KASUBDIT';
-  else if (user.role === 'pengelola') roleTarget = 'PENGELOLA';
-  else if (['mahasiswa', 'fakultas', 'umum_komersial'].includes(user.role)) roleTarget = 'PENGGUNA';
+  const roleTarget = mapRoleTarget(user.role);
 
   if (roleTarget) {
     addSSEClient(roleTarget, res);
@@ -46,10 +50,7 @@ export const getUnreadCount = async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    let roleTarget: RoleTarget | null = null;
-    if (user.role === 'kasubdit') roleTarget = 'KASUBDIT';
-    else if (user.role === 'pengelola') roleTarget = 'PENGELOLA';
-    else if (['mahasiswa', 'fakultas', 'umum_komersial'].includes(user.role)) roleTarget = 'PENGGUNA';
+    const roleTarget = mapRoleTarget(user.role);
 
     const conditions: any[] = [];
     if (roleTarget) {
@@ -79,10 +80,7 @@ export const getNotifications = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    let roleTarget: RoleTarget | null = null;
-    if (user.role === 'kasubdit') roleTarget = 'KASUBDIT';
-    else if (user.role === 'pengelola') roleTarget = 'PENGELOLA';
-    else if (['mahasiswa', 'fakultas', 'umum_komersial'].includes(user.role)) roleTarget = 'PENGGUNA';
+    const roleTarget = mapRoleTarget(user.role);
 
     const conditions: any[] = [];
     if (roleTarget) {

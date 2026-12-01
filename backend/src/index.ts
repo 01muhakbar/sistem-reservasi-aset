@@ -15,6 +15,8 @@ import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVen
 import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
 import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
+import { listUsers, createStaffUser, updateUserAccess } from './controllers/itAdmin.controller';
+import { getAuditLogs, getExecutiveOverview } from './controllers/reports.controller';
 import { requireAuth, requireRole } from './middlewares/auth.middleware';
 import { requireVerifiedKYC } from './middlewares/kyc.middleware';
 import { publicAuthLimiter, loginLimiter } from './middlewares/rateLimiter';
@@ -165,20 +167,20 @@ app.post('/api/auth/logout', logout);
 
 // Schedule Routes
 app.get('/api/schedules/availability', getSchedules);
-app.post('/api/schedules/lock', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, lockSchedule);
+app.post('/api/schedules/lock', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, lockSchedule);
 app.post('/api/schedules/quick-block', requireAuth, requireRole(['kasubdit']), quickBlock);
 
-app.get('/api/bookings/my-bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), getMyBookings);
+app.get('/api/bookings/my-bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), getMyBookings);
 app.get('/api/bookings/track/:bookingCode', trackBooking);
 app.get('/api/bookings/:id/pdf', requireAuth, getPdfBooking);
 
 app.get('/api/bookings', requireAuth, requireRole(['kasubdit']), getBookings);
-app.post('/api/bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, createBundledBooking);
-app.put('/api/bookings/:id/finalize', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, finalizeBooking);
+app.post('/api/bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, createBundledBooking);
+app.put('/api/bookings/:id/finalize', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, finalizeBooking);
 app.put('/api/bookings/:id/approve', requireAuth, requireRole(['kasubdit']), approveBooking);
 app.put('/api/bookings/:id/reject', requireAuth, requireRole(['kasubdit']), rejectBooking);
 app.put('/api/bookings/:id/revoke', requireAuth, requireRole(['kasubdit']), revokeBooking);
-app.post('/api/bookings/:id/reschedule', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, rescheduleBooking);
+app.post('/api/bookings/:id/reschedule', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, rescheduleBooking);
 
 // Notification Routes
 
@@ -207,11 +209,20 @@ app.get('/api/bap/verify/:token', getBapByToken);
 app.put('/api/bap/finalize/:token', finalizeBap);
 app.get('/api/bap/:schedule_id/download', requireAuth, downloadBapPdf);
 
-// Settings
+// Settings (Public Read, IT_ADMIN Write - Segregation of Duties)
 app.get('/api/settings', getAllSystemSettings);
-app.put('/api/settings/branding', requireAuth, requireRole(['kasubdit']), brandingUpload.single('file'), updateBrandingSettings);
+app.put('/api/settings/branding', requireAuth, requireRole(['it_admin']), brandingUpload.single('file'), updateBrandingSettings);
 app.get('/api/settings/:key', getSettings);
-app.put('/api/settings/:key', requireAuth, requireRole(['kasubdit']), updateSettings);
+app.put('/api/settings/:key', requireAuth, requireRole(['it_admin']), updateSettings);
+
+// IT Admin Routes (Staff & User Access Management)
+app.get('/api/it-admin/users', requireAuth, requireRole(['it_admin']), listUsers);
+app.post('/api/it-admin/users/staff', requireAuth, requireRole(['it_admin']), createStaffUser);
+app.patch('/api/it-admin/users/:id', requireAuth, requireRole(['it_admin']), updateUserAccess);
+
+// Governance Reports & Audit Log Routes (IT_ADMIN & AUDITOR)
+app.get('/api/reports/audit-logs', requireAuth, requireRole(['it_admin', 'auditor']), getAuditLogs);
+app.get('/api/reports/overview', requireAuth, requireRole(['auditor', 'kasubdit', 'it_admin']), getExecutiveOverview);
 
 
 // Helper for frontend to get default user and venue

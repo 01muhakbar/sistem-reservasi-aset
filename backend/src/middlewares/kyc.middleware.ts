@@ -4,7 +4,7 @@ import { Request, Response, NextFunction } from 'express';
 const prisma = new PrismaClient();
 
 /**
- * Ensures external/commercial users (`umum_komersial`) have VERIFIED KYC before booking transactions.
+ * Ensures external/commercial users (`umum_komersial`) are active and have VERIFIED KYC before booking transactions.
  */
 export const requireVerifiedKYC = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -16,11 +16,11 @@ export const requireVerifiedKYC = async (req: Request, res: Response, next: Next
 
     const user = await prisma.users.findUnique({
       where: { id: authUser.id },
-      select: { id: true, role: true, kyc_status: true },
+      select: { id: true, role: true, kyc_status: true, is_active: true },
     });
 
-    if (!user) {
-      res.status(401).json({ error: 'Akun tidak ditemukan.' });
+    if (!user || !user.is_active) {
+      res.status(403).json({ error: 'Akun tidak aktif atau tidak ditemukan.' });
       return;
     }
 

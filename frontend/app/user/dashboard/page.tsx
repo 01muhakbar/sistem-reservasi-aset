@@ -35,7 +35,7 @@ export default function UserDashboard() {
   };
 
   useEffect(() => {
-    if (!isAuthenticated || !['mahasiswa', 'fakultas', 'umum_komersial'].includes(user?.role || '')) {
+    if (!isAuthenticated || !['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '')) {
       router.push('/login');
       return;
     }

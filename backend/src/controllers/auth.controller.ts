@@ -2,17 +2,19 @@ import { PrismaClient, KycStatus, Role } from '@prisma/client';
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
   ENABLE_MOCK_SSO,
   FRONTEND_URL,
-  JWT_RESET_SECRET,
   JWT_SECRET,
   getAuthCookieOptions,
 } from '../config/env';
+import { sendPasswordResetEmail } from '../services/mail.service';
 
 const prisma = new PrismaClient();
+const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
 
 const cleanupUploadedFile = (req: Request) => {
   if (req.file?.path && fs.existsSync(req.file.path)) {
@@ -57,7 +59,12 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    if (['kasubdit', 'pengelola'].includes(user.role)) {
+    if (!user.is_active) {
+      res.status(403).json({ error: 'Akun Anda telah dinonaktifkan. Hubungi administrator.' });
+      return;
+    }
+
+    if (STAFF_ROLES.includes(user.role)) {
       res.status(403).json({ error: 'Akun staf dan pengelola wajib masuk melalui Portal Staf Baruga.' });
       return;
     }
@@ -91,8 +98,13 @@ export const loginStaff = async (req: Request, res: Response): Promise<void> => 
       return;
     }
 
-    if (!['kasubdit', 'pengelola'].includes(user.role)) {
-      res.status(403).json({ error: 'Akses ditolak. Portal ini khusus untuk Pengelola dan Kasubdit.' });
+    if (!user.is_active) {
+      res.status(403).json({ error: 'Akun staf Anda telah dinonaktifkan. Hubungi IT Admin.' });
+      return;
+    }
+
+    if (!STAFF_ROLES.includes(user.role)) {
+      res.status(403).json({ error: 'Akses ditolak. Portal ini khusus untuk Staf dan Pengelola Baruga.' });
       return;
     }
 
@@ -192,35 +204,44 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
   }
 };
 
-// 4. Lupa Kata Sandi
+// 4. Lupa Kata Sandi (SMTP + SHA-256 PasswordResetToken)
 export const forgotPassword = async (req: Request, res: Response): Promise<void> => {
   try {
     const { email } = req.body;
+    if (!email) {
+      res.status(400).json({ error: 'Email wajib diisi.' });
+      return;
+    }
+
     const user = await prisma.users.findUnique({ where: { email } });
 
-    if (!user || user.role !== Role.umum_komersial) {
-      // Always return success to prevent email enumeration
+    if (!user || !user.is_active || !user.password_hash) {
+      // Always return success to prevent account enumeration
       res.status(200).json({ message: 'Jika email terdaftar, instruksi pemulihan telah dikirim.' });
       return;
     }
 
-    // Generate Short-lived Token (15 mins)
-    const resetToken = jwt.sign({ id: user.id }, JWT_RESET_SECRET, { expiresIn: '15m' });
-    
-    await prisma.users.update({
-      where: { id: user.id },
-      data: {
-        reset_password_token: resetToken,
-        reset_password_expires: new Date(Date.now() + 15 * 60 * 1000)
-      }
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
+
+    await prisma.$transaction(async (tx) => {
+      await tx.passwordResetToken.updateMany({
+        where: { user_id: user.id, used_at: null },
+        data: { used_at: new Date() },
+      });
+
+      await tx.passwordResetToken.create({
+        data: {
+          user_id: user.id,
+          token_hash: tokenHash,
+          expires_at: expiresAt,
+        },
+      });
     });
 
-    // Mock Email Dispatch
-    const resetLink = `${FRONTEND_URL}/reset-password?token=${resetToken}`;
-    console.log(`\n======================================================`);
-    console.log(`[MOCK EMAIL SMTP] Password Recovery for ${email}`);
-    console.log(`Link: ${resetLink}`);
-    console.log(`======================================================\n`);
+    const resetLink = `${FRONTEND_URL}/reset-password?token=${rawToken}`;
+    await sendPasswordResetEmail(user.email, user.name, resetLink);
 
     res.status(200).json({ message: 'Jika email terdaftar, instruksi pemulihan telah dikirim.' });
   } catch (error: any) {
@@ -237,42 +258,44 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // Verify Token
-    const decoded = jwt.verify(token, JWT_RESET_SECRET) as { id: string };
-    
-    const user = await prisma.users.findFirst({
+    if (String(new_password).length < 8) {
+      res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
+      return;
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(String(token)).digest('hex');
+
+    const resetRecord = await prisma.passwordResetToken.findFirst({
       where: {
-        id: decoded.id,
-        reset_password_token: token,
-        reset_password_expires: { gt: new Date() } // Must not be expired
-      }
+        token_hash: tokenHash,
+        used_at: null,
+        expires_at: { gt: new Date() },
+      },
+      include: { user: true },
     });
 
-    if (!user) {
+    if (!resetRecord || !resetRecord.user.is_active) {
       res.status(400).json({ error: 'Sesi pemulihan tidak valid atau telah kedaluwarsa.' });
       return;
     }
 
-    // Hash New Password
-    const salt = await bcrypt.genSalt(10);
-    const password_hash = await bcrypt.hash(new_password, salt);
+    const password_hash = await bcrypt.hash(String(new_password), 12);
 
-    await prisma.users.update({
-      where: { id: user.id },
-      data: {
-        password_hash,
-        reset_password_token: null,
-        reset_password_expires: null
-      }
+    await prisma.$transaction(async (tx) => {
+      await tx.users.update({
+        where: { id: resetRecord.user_id },
+        data: { password_hash },
+      });
+
+      await tx.passwordResetToken.update({
+        where: { id: resetRecord.id },
+        data: { used_at: new Date() },
+      });
     });
 
     res.status(200).json({ message: 'Kata sandi berhasil diatur ulang. Silakan login kembali.' });
   } catch (error: any) {
-    if (error.name === 'TokenExpiredError') {
-      res.status(400).json({ error: 'Token pemulihan kedaluwarsa.' });
-    } else {
-      res.status(500).json({ error: error.message });
-    }
+    res.status(500).json({ error: error.message });
   }
 };
 
@@ -281,8 +304,8 @@ export const getMe = async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = (req as any).user.id;
     const user = await prisma.users.findUnique({ where: { id: userId } });
-    if (!user) {
-      res.status(404).json({ error: 'User tidak ditemukan.' });
+    if (!user || !user.is_active) {
+      res.status(403).json({ error: 'Akun tidak aktif atau tidak ditemukan.' });
       return;
     }
     res.status(200).json({
@@ -291,7 +314,8 @@ export const getMe = async (req: Request, res: Response): Promise<void> => {
         name: user.name,
         email: user.email,
         role: user.role,
-        kyc_status: user.kyc_status
+        kyc_status: user.kyc_status,
+        is_active: user.is_active
       }
     });
   } catch (error: any) {

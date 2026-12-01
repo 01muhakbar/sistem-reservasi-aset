@@ -48,7 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
-    const isStaff = !!user?.role && ['kasubdit', 'pengelola'].includes(user.role);
+    const isStaff = !!user?.role && ['kasubdit', 'pengelola', 'it_admin', 'auditor'].includes(user.role);
     try {
       await fetch(apiUrl('/api/auth/logout'), {
         method: 'POST',

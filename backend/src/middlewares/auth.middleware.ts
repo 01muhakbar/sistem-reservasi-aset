@@ -1,8 +1,11 @@
+import { PrismaClient } from '@prisma/client';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET } from '../config/env';
 
-export const requireAuth = (req: Request, res: Response, next: NextFunction): void => {
+const prisma = new PrismaClient();
+
+export const requireAuth = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const token = req.cookies?.token || req.headers.authorization?.split(' ')[1];
     if (!token || token === 'null') {
@@ -10,8 +13,18 @@ export const requireAuth = (req: Request, res: Response, next: NextFunction): vo
       return;
     }
 
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
-    (req as any).user = decoded; // Attach user payload to request
+    const decoded = jwt.verify(token, JWT_SECRET) as { id: string; role: string };
+    const user = await prisma.users.findUnique({
+      where: { id: decoded.id },
+      select: { id: true, role: true, is_active: true },
+    });
+
+    if (!user || !user.is_active) {
+      res.status(403).json({ error: 'Akun tidak aktif atau tidak ditemukan.' });
+      return;
+    }
+
+    (req as any).user = { id: user.id, role: user.role };
     next();
   } catch (err) {
     res.status(401).json({ error: 'Sesi tidak valid atau telah kedaluwarsa.' });

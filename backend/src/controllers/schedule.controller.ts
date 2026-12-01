@@ -1,5 +1,6 @@
 import { PrismaClient, UsageType } from '@prisma/client';
 import { Request, Response } from 'express';
+import { recordAuditLog } from '../services/audit.service';
 
 const prisma = new PrismaClient();
 
@@ -90,9 +91,14 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
         res.status(403).json({ error: 'Batas maksimal pemesanan institusi adalah 12 bulan ke depan.' });
         return;
       }
+    } else if (['fakultas', 'internal_institusi', 'umum_komersial'].includes(user.role)) {
+      if (monthsAhead > 6) {
+        res.status(403).json({ error: 'Batas maksimal pemesanan untuk kategori Anda adalah 6 bulan ke depan.' });
+        return;
+      }
     } else {
       if (monthsAhead > 3) {
-        res.status(403).json({ error: 'Batas maksimal pemesanan reguler adalah 3 bulan ke depan.' });
+        res.status(403).json({ error: 'Batas maksimal pemesanan mahasiswa adalah 3 bulan ke depan.' });
         return;
       }
     }
@@ -377,6 +383,22 @@ export const quickBlock = async (req: Request, res: Response): Promise<void> => 
         
         currentDate.setDate(currentDate.getDate() + 1);
       }
+
+      await recordAuditLog(tx, {
+        actorId: user_id,
+        action: 'QUICK_BLOCK_SCHEDULE',
+        targetEntity: 'Booking',
+        targetId: booking.id,
+        newValue: {
+          booking_code: booking.booking_code,
+          event_name,
+          venue_id,
+          start_date,
+          end_date,
+          schedule_count: createdSchedules.length,
+        },
+        req,
+      });
 
       return { booking, schedules: createdSchedules };
     });

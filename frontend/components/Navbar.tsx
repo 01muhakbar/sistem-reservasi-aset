@@ -187,12 +187,20 @@ export default function Navbar() {
           {isAuthenticated && user?.role === 'kasubdit' && (
             <Link href="/admin" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Dashboard Kasubdit</Link>
           )}
-          
+
           {isAuthenticated && user?.role === 'pengelola' && (
             <Link href="/pengelola/dashboard" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Dashboard Pengelola</Link>
           )}
-          
-          {isAuthenticated && (user?.role === 'mahasiswa' || user?.role === 'fakultas' || user?.role === 'umum_komersial') && (
+
+          {isAuthenticated && user?.role === 'it_admin' && (
+            <Link href="/it-admin" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Portal IT Admin</Link>
+          )}
+
+          {isAuthenticated && user?.role === 'auditor' && (
+            <Link href="/executive" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Dashboard Eksekutif</Link>
+          )}
+
+          {isAuthenticated && ['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '') && (
             <Link href="/user/dashboard" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Ruang Kerja Saya</Link>
           )}
         </nav>

@@ -22,15 +22,17 @@ export default function LoginPage() {
   const { user, isAuthenticated, login } = useAuth();
   const router = useRouter();
 
+  const redirectByRole = (role: string) => {
+    if (role === 'kasubdit') router.push('/admin');
+    else if (role === 'pengelola') router.push('/pengelola/dashboard');
+    else if (role === 'it_admin') router.push('/it-admin');
+    else if (role === 'auditor') router.push('/executive');
+    else router.push('/user/dashboard');
+  };
+
   React.useEffect(() => {
     if (isAuthenticated && user) {
-      if (user.role === 'kasubdit') {
-        router.push('/admin');
-      } else if (user.role === 'pengelola') {
-        router.push('/pengelola/dashboard');
-      } else {
-        router.push('/user/dashboard');
-      }
+      redirectByRole(user.role);
     }
   }, [isAuthenticated, user, router]);
 

@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { Request, Response } from 'express';
+import { recordAuditLog } from '../services/audit.service';
 
 const prisma = new PrismaClient();
 
@@ -50,16 +51,34 @@ export const updateSettings = async (req: Request, res: Response): Promise<void>
   try {
     const key = req.params.key as string;
     const { value } = req.body;
+    const actorId = (req as any).user?.id;
 
     if (value === undefined) {
       res.status(400).json({ error: 'Value diperlukan.' });
       return;
     }
 
-    const updatedSetting = await prisma.settings.upsert({
-      where: { key },
-      update: { value },
-      create: { key, value }
+    const updatedSetting = await prisma.$transaction(async (tx) => {
+      const existing = await tx.settings.findUnique({ where: { key } });
+      const updated = await tx.settings.upsert({
+        where: { key },
+        update: { value },
+        create: { key, value }
+      });
+
+      if (actorId) {
+        await recordAuditLog(tx, {
+          actorId,
+          action: 'UPDATE_SYSTEM_CONFIG',
+          targetEntity: 'SystemConfig',
+          targetId: key,
+          oldValue: existing ? { value: existing.value } : undefined,
+          newValue: { value: updated.value },
+          req,
+        });
+      }
+
+      return updated;
     });
 
     res.status(200).json({ message: 'Setting berhasil diperbarui.', data: updatedSetting });
@@ -125,6 +144,22 @@ export const updateBrandingSettings = async (req: Request, res: Response): Promi
           where: { key: 'brand_logo' },
           update: { value: logoUrl },
           create: { key: 'brand_logo', value: logoUrl }
+        });
+      }
+
+      const actorId = (req as any).user?.id;
+      if (actorId) {
+        await recordAuditLog(tx, {
+          actorId,
+          action: 'UPDATE_SYSTEM_CONFIG',
+          targetEntity: 'SystemConfig',
+          targetId: 'branding',
+          newValue: {
+            ...(brand_primary ? { brand_primary } : {}),
+            ...(brand_secondary ? { brand_secondary } : {}),
+            ...(logoUrl ? { brand_logo: logoUrl } : {}),
+          },
+          req,
         });
       }
     });

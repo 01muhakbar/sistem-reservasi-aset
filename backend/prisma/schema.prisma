@@ -13,9 +13,12 @@ datasource db {
 enum Role {
   mahasiswa
   fakultas
+  internal_institusi
   umum_komersial
   kasubdit
   pengelola
+  it_admin
+  auditor
 }
 
 enum KycStatus {
@@ -106,11 +109,16 @@ model Users {
   reset_password_token   String?
   reset_password_expires DateTime?
   reputation_flag        ReputationFlag @default(clear)
-  
+  is_active              Boolean        @default(true)
+  created_at             DateTime       @default(now())
+  updated_at             DateTime       @default(now()) @updatedAt
+
   bookings              Bookings[]
   activityLogs          ActivityLogs[]
   inspections           InspectionReports[]
   notifications         Notifications[]
+  auditLogs             AuditLog[]
+  resetTokens           PasswordResetToken[]
 }
 
 model Venues {
@@ -131,6 +139,7 @@ model Bookings {
   event_description  String?       @db.Text
   whatsapp_number    String?
   document_url       String?
+  recommendation_letter_url String?
   event_start_date   DateTime?
   event_end_date     DateTime?
   actual_event_start String?
@@ -279,4 +288,31 @@ model SystemSettings {
 model DocumentCounters {
   year     Int @id
   sequence Int
+}
+
+model AuditLog {
+  id            String   @id @default(uuid())
+  actor_id      String
+  actor         Users    @relation(fields: [actor_id], references: [id])
+  action        String
+  target_entity String
+  target_id     String
+  old_value     Json?
+  new_value     Json?
+  ip_address    String?
+  user_agent    String?
+  created_at    DateTime @default(now())
+
+  @@index([target_entity, target_id])
+  @@index([actor_id, created_at])
+}
+
+model PasswordResetToken {
+  id         String    @id @default(uuid())
+  user_id    String
+  user       Users     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  token_hash String    @unique
+  expires_at DateTime
+  used_at    DateTime?
+  created_at DateTime  @default(now())
 }

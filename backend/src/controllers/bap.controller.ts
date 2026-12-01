@@ -5,6 +5,7 @@ import PDFDocument from 'pdfkit';
 import path from 'path';
 import fs from 'fs';
 import { FRONTEND_URL } from '../config/env';
+import { recordAuditLog } from '../services/audit.service';
 
 const prisma = new PrismaClient();
 
@@ -114,17 +115,31 @@ export const finalizeBap = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    const updatedSchedule = await prisma.schedules.update({
-      where: { bap_token: token },
-      data: {
-        bap_status: 'COMPLETED',
-        signature_pengguna,
-        bap_signed_at: new Date()
-      },
-      include: {
-        booking: { include: { user: true } },
-        venue: true
-      }
+    const updatedSchedule = await prisma.$transaction(async (tx) => {
+      const updated = await tx.schedules.update({
+        where: { bap_token: token },
+        data: {
+          bap_status: 'COMPLETED',
+          signature_pengguna,
+          bap_signed_at: new Date()
+        },
+        include: {
+          booking: { include: { user: true } },
+          venue: true
+        }
+      });
+
+      await recordAuditLog(tx, {
+        actorId: updated.booking.user_id,
+        action: 'SIGN_BAP',
+        targetEntity: 'Schedule',
+        targetId: updated.id,
+        oldValue: { bap_status: 'IN_PROGRESS' },
+        newValue: { bap_status: 'COMPLETED', booking_id: updated.booking_id },
+        req,
+      });
+
+      return updated;
     });
 
     // Notify via WhatsApp (Mock)
@@ -159,7 +174,7 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
     }
 
     // Otorisasi Akses
-    const isPengguna = ['mahasiswa', 'fakultas', 'umum_komersial'].includes(user.role);
+    const isPengguna = ['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user.role);
     if (isPengguna) {
       if (user.id !== bapData.booking.user_id) {
         res.status(403).json({ error: 'Akses ditolak. BAP ini bukan milik instansi Anda.' });
