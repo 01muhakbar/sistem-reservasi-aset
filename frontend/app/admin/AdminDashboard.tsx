@@ -90,8 +90,12 @@ export default function AdminDashboard() {
   const router = useRouter();
 
   useEffect(() => {
-    if (!isAuthenticated || user?.role !== 'kasubdit') {
-      router.push('/login');
+    if (!isAuthenticated) {
+      router.push('/staff/login');
+      return;
+    }
+    if (user?.role !== 'kasubdit') {
+      router.push(user?.role === 'pengelola' ? '/pengelola/dashboard' : '/user/dashboard');
     }
   }, [isAuthenticated, user, router]);
 

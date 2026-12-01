@@ -22,8 +22,12 @@ export default function PengelolaDashboard() {
   const [waDropdownOpen, setWaDropdownOpen] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isAuthenticated || user?.role !== 'pengelola') {
-      router.push('/login');
+    if (!isAuthenticated) {
+      router.push('/staff/login');
+      return;
+    }
+    if (user?.role !== 'pengelola') {
+      router.push(user?.role === 'kasubdit' ? '/admin' : '/user/dashboard');
       return;
     }
     fetchRoster();

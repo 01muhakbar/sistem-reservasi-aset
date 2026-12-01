@@ -217,7 +217,15 @@ app.put('/api/settings/:key', requireAuth, requireRole(['kasubdit']), updateSett
 // Helper for frontend to get default user and venue
 app.get('/api/seed-data', async (req, res) => {
   try {
-    const user = await prisma.users.findFirst({ where: { role: 'mahasiswa' } });
+    const user = await prisma.users.findFirst({
+      where: { role: 'mahasiswa' },
+      select: {
+        id: true,
+        name: true,
+        role: true,
+        department_or_faculty: true,
+      },
+    });
     const venue = await prisma.venues.findFirst();
     res.json({ user, venue });
   } catch (err: any) {

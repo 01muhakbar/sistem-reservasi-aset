@@ -48,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
+    const isStaff = !!user?.role && ['kasubdit', 'pengelola'].includes(user.role);
     try {
       await fetch(apiUrl('/api/auth/logout'), {
         method: 'POST',
@@ -57,7 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.error(err);
     }
     setUser(null);
-    window.location.href = '/login';
+    window.location.href = isStaff ? '/staff/login' : '/login';
   };
 
   if (!mounted) return <div className="min-h-screen bg-slate-950 flex items-center justify-center"><div className="w-8 h-8 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin"></div></div>;
