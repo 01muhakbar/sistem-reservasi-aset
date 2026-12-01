@@ -8,6 +8,10 @@ const prisma = new PrismaClient();
 export const getSettings = async (req: Request, res: Response): Promise<void> => {
   try {
     const key = req.params.key as string;
+    if (key.startsWith('smtp_')) {
+      res.status(403).json({ error: 'Akses ditolak.' });
+      return;
+    }
     const setting = await prisma.settings.findUnique({
       where: { key }
     });
@@ -50,6 +54,10 @@ Pihak rektorat berhak mencabut izin penggunaan sewaktu-waktu tanpa kompensasi fi
 export const updateSettings = async (req: Request, res: Response): Promise<void> => {
   try {
     const key = req.params.key as string;
+    if (key.startsWith('smtp_')) {
+      res.status(400).json({ error: 'Gunakan endpoint /api/it-admin/smtp untuk pengaturan SMTP.' });
+      return;
+    }
     const { value } = req.body;
     const actorId = (req as any).user?.id;
 

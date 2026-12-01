@@ -39,6 +39,17 @@ export default function ItAdminPage() {
   const [savingBranding, setSavingBranding] = useState(false);
   const [kodeKlasifikasi, setKodeKlasifikasi] = useState('UN.4.1.6.3/BRG.TA.03.06');
   const [savingKlasifikasi, setSavingKlasifikasi] = useState(false);
+  const [smtpConfig, setSmtpConfig] = useState({
+    host: '',
+    port: 465,
+    secure: true,
+    user: '',
+    pass: '',
+    from: '',
+    has_password: false,
+    source: 'none',
+  });
+  const [savingSmtp, setSavingSmtp] = useState(false);
   const [smtpTestEmail, setSmtpTestEmail] = useState('');
   const [testingSmtp, setTestingSmtp] = useState(false);
 
@@ -83,10 +94,11 @@ export default function ItAdminPage() {
 
   const fetchSettingsData = async () => {
     try {
-      const [sopRes, brandRes, kodeRes] = await Promise.all([
+      const [sopRes, brandRes, kodeRes, smtpRes] = await Promise.all([
         fetch(apiUrl('/api/settings/sop_text')),
         fetch(apiUrl('/api/settings')),
         fetch(apiUrl('/api/settings/kode_klasifikasi_surat')),
+        fetch(apiUrl('/api/it-admin/smtp'), { credentials: 'include' }),
       ]);
       const sopJson = await sopRes.json();
       if (sopJson.data?.value) setSopText(sopJson.data.value);
@@ -100,6 +112,23 @@ export default function ItAdminPage() {
 
       const kodeJson = await kodeRes.json();
       if (kodeJson.data?.value) setKodeKlasifikasi(kodeJson.data.value);
+
+      if (smtpRes.ok) {
+        const smtpJson = await smtpRes.json();
+        if (smtpJson.data) {
+          setSmtpConfig((prev) => ({
+            ...prev,
+            host: smtpJson.data.host || '',
+            port: smtpJson.data.port || 465,
+            secure: smtpJson.data.secure ?? true,
+            user: smtpJson.data.user || '',
+            from: smtpJson.data.from || '',
+            has_password: Boolean(smtpJson.data.has_password),
+            source: smtpJson.data.source || 'none',
+            pass: '',
+          }));
+        }
+      }
     } catch (err) {
       console.error(err);
     }
@@ -190,6 +219,41 @@ export default function ItAdminPage() {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
     setSavingKlasifikasi(false);
+  };
+
+  const handleSaveSmtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSmtp(true);
+    try {
+      const res = await fetch(apiUrl('/api/it-admin/smtp'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          host: smtpConfig.host,
+          port: Number(smtpConfig.port),
+          secure: smtpConfig.secure,
+          user: smtpConfig.user,
+          pass: smtpConfig.pass,
+          from: smtpConfig.from,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(data.message || 'Konfigurasi SMTP berhasil disimpan.');
+        setSmtpConfig((prev) => ({
+          ...prev,
+          pass: '',
+          has_password: Boolean(data.data?.has_password),
+          source: data.data?.source || 'database',
+        }));
+      } else {
+        showToast(data.error || 'Gagal menyimpan konfigurasi SMTP.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setSavingSmtp(false);
   };
 
   const handleTestSmtp = async (e: React.FormEvent) => {
@@ -330,7 +394,7 @@ export default function ItAdminPage() {
               onClick={() => setSettingsTab('smtp')}
               className={`pb-2 font-bold ${settingsTab === 'smtp' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
-              Uji SMTP Email
+              Konfigurasi & Uji SMTP
             </button>
           </div>
 
@@ -430,31 +494,178 @@ export default function ItAdminPage() {
           )}
 
           {settingsTab === 'smtp' && (
-            <form onSubmit={handleTestSmtp} className="space-y-4">
-              <p className="text-slate-400 text-sm">
-                Uji koneksi server SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` di Environment Variables Hostinger) untuk memastikan email Lupa Kata Sandi terkirim.
-              </p>
-              <div>
-                <label className="block text-sm font-medium text-slate-300 mb-2">Kirim Email Uji Ke</label>
-                <input
-                  type="email"
-                  required
-                  value={smtpTestEmail}
-                  onChange={(e) => setSmtpTestEmail(e.target.value)}
-                  placeholder="emailanda@gmail.com"
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={testingSmtp || !smtpTestEmail}
-                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
-                >
-                  {testingSmtp ? 'Mengirim...' : 'Kirim Email Tes SMTP'}
-                </button>
-              </div>
-            </form>
+            <div className="space-y-8">
+              <form onSubmit={handleSaveSmtp} className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-white">Pengaturan Server SMTP Email</h3>
+                    <p className="text-slate-400 text-xs mt-1">
+                      Simpan konfigurasi SMTP langsung di database (password dienkripsi AES-256-GCM) tanpa perlu redeploy Hostinger.
+                    </p>
+                  </div>
+                  <span
+                    className={`self-start px-3 py-1 rounded-full text-xs font-semibold ${
+                      smtpConfig.source === 'database'
+                        ? 'bg-green-500/15 text-green-400 border border-green-500/30'
+                        : smtpConfig.source === 'env'
+                          ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+                          : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                    }`}
+                  >
+                    {smtpConfig.source === 'database'
+                      ? 'Aktif: Database (Terenkripsi)'
+                      : smtpConfig.source === 'env'
+                        ? 'Aktif: Environment Hostinger'
+                        : 'Belum Dikonfigurasi'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSmtpConfig((prev) => ({ ...prev, host: 'smtp.hostinger.com', port: 465, secure: true }))
+                    }
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                  >
+                    Preset Hostinger (smtp.hostinger.com:465)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSmtpConfig((prev) => ({ ...prev, host: 'smtp.gmail.com', port: 465, secure: true }))
+                    }
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                  >
+                    Preset Gmail (smtp.gmail.com:465)
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="md:col-span-2">
+                    <label className="block text-sm font-medium text-slate-300 mb-1.5">SMTP Host</label>
+                    <input
+                      type="text"
+                      required
+                      value={smtpConfig.host}
+                      onChange={(e) => setSmtpConfig({ ...smtpConfig, host: e.target.value })}
+                      placeholder="smtp.hostinger.com"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-300 mb-1.5">SMTP Port</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={65535}
+                      value={smtpConfig.port}
+                      onChange={(e) => {
+                        const portVal = Number(e.target.value || 465);
+                        setSmtpConfig({ ...smtpConfig, port: portVal, secure: portVal === 465 });
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-300 mb-1.5">SMTP User (Email Pengirim)</label>
+                    <input
+                      type="email"
+                      required
+                      value={smtpConfig.user}
+                      onChange={(e) => setSmtpConfig({ ...smtpConfig, user: e.target.value })}
+                      placeholder="noreply@domainanda.com"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-300 mb-1.5">
+                      SMTP Password / App Password
+                      {smtpConfig.has_password && (
+                        <span className="ml-2 text-xs text-green-400 font-normal">(Tersimpan)</span>
+                      )}
+                    </label>
+                    <input
+                      type="password"
+                      required={!smtpConfig.has_password}
+                      value={smtpConfig.pass}
+                      onChange={(e) => setSmtpConfig({ ...smtpConfig, pass: e.target.value })}
+                      placeholder={
+                        smtpConfig.has_password
+                          ? 'Kosongkan jika tidak ingin mengubah password'
+                          : 'Masukkan password email / app password'
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-300 mb-1.5">Sender Header (SMTP From)</label>
+                    <input
+                      type="text"
+                      value={smtpConfig.from}
+                      onChange={(e) => setSmtpConfig({ ...smtpConfig, from: e.target.value })}
+                      placeholder="Baruga Reserve <noreply@domainanda.com>"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                    />
+                  </div>
+                  <div className="flex items-center gap-3 pt-6">
+                    <input
+                      id="smtp_secure"
+                      type="checkbox"
+                      checked={smtpConfig.secure}
+                      onChange={(e) => setSmtpConfig({ ...smtpConfig, secure: e.target.checked })}
+                      className="w-4 h-4 rounded border-slate-700 bg-slate-900 text-blue-500"
+                    />
+                    <label htmlFor="smtp_secure" className="text-sm text-slate-300 cursor-pointer">
+                      Gunakan SSL/TLS (centang untuk port 465, matikan untuk port 587)
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingSmtp}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                  >
+                    {savingSmtp ? 'Menyimpan...' : 'Simpan Konfigurasi SMTP'}
+                  </button>
+                </div>
+              </form>
+
+              <form onSubmit={handleTestSmtp} className="space-y-4 border-t border-slate-800 pt-6">
+                <div>
+                  <h3 className="text-base font-bold text-white">Uji Pengiriman Email</h3>
+                  <p className="text-slate-400 text-xs mt-1">
+                    Kirim email percobaan menggunakan konfigurasi SMTP aktif di atas untuk memastikan Lupa Kata Sandi berjalan lancar.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="email"
+                    required
+                    value={smtpTestEmail}
+                    onChange={(e) => setSmtpTestEmail(e.target.value)}
+                    placeholder="emailanda@gmail.com"
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={testingSmtp || !smtpTestEmail}
+                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 shrink-0"
+                  >
+                    {testingSmtp ? 'Mengirim...' : 'Kirim Email Tes SMTP'}
+                  </button>
+                </div>
+              </form>
+            </div>
           )}
         </div>
       )}

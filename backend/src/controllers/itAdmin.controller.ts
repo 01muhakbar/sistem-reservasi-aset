@@ -2,7 +2,7 @@ import { KycStatus, PrismaClient, Role } from '@prisma/client';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { recordAuditLog } from '../services/audit.service';
-import { sendSmtpTestEmail } from '../services/mail.service';
+import { getMaskedSmtpConfig, saveSmtpConfig, sendSmtpTestEmail } from '../services/mail.service';
 
 const prisma = new PrismaClient();
 const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
@@ -177,6 +177,65 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
     res.status(200).json({ message: 'Akses pengguna berhasil diperbarui.', data: updatedUser });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memperbarui akses pengguna.' });
+  }
+};
+
+// GET /api/it-admin/smtp
+export const getSmtpSettings = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const config = await getMaskedSmtpConfig();
+    res.status(200).json({ data: config });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal mengambil konfigurasi SMTP.' });
+  }
+};
+
+// PUT /api/it-admin/smtp
+export const updateSmtpSettings = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const { host, port, secure, user, pass, from } = req.body;
+
+    if (!host || !user) {
+      res.status(400).json({ error: 'SMTP Host dan SMTP User wajib diisi.' });
+      return;
+    }
+
+    const parsedPort = Number(port || 465);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      res.status(400).json({ error: 'SMTP Port tidak valid.' });
+      return;
+    }
+
+    await saveSmtpConfig({
+      host: String(host),
+      port: parsedPort,
+      secure: Boolean(secure),
+      user: String(user),
+      pass: pass ? String(pass) : undefined,
+      from: from ? String(from) : undefined,
+    });
+
+    await recordAuditLog(prisma, {
+      actorId,
+      action: 'UPDATE_SMTP_CONFIG',
+      targetEntity: 'SystemConfig',
+      targetId: 'smtp',
+      newValue: {
+        host: String(host).trim(),
+        port: parsedPort,
+        secure: Boolean(secure),
+        user: String(user).trim(),
+        from: from ? String(from).trim() : String(user).trim(),
+        password_updated: Boolean(pass && String(pass).trim()),
+      },
+      req,
+    });
+
+    const updatedMasked = await getMaskedSmtpConfig();
+    res.status(200).json({ message: 'Konfigurasi SMTP berhasil disimpan dan dienkripsi.', data: updatedMasked });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message || 'Gagal menyimpan konfigurasi SMTP.' });
   }
 };
 

@@ -15,7 +15,7 @@ import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVen
 import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
 import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
-import { listUsers, createStaffUser, updateUserAccess, testSmtpConnection } from './controllers/itAdmin.controller';
+import { listUsers, createStaffUser, updateUserAccess, getSmtpSettings, updateSmtpSettings, testSmtpConnection } from './controllers/itAdmin.controller';
 import { getAuditLogs, getExecutiveOverview } from './controllers/reports.controller';
 import { requireAuth, requireRole } from './middlewares/auth.middleware';
 import { requireVerifiedKYC } from './middlewares/kyc.middleware';
@@ -219,6 +219,8 @@ app.put('/api/settings/:key', requireAuth, requireRole(['it_admin']), updateSett
 app.get('/api/it-admin/users', requireAuth, requireRole(['it_admin']), listUsers);
 app.post('/api/it-admin/users/staff', requireAuth, requireRole(['it_admin']), createStaffUser);
 app.patch('/api/it-admin/users/:id', requireAuth, requireRole(['it_admin']), updateUserAccess);
+app.get('/api/it-admin/smtp', requireAuth, requireRole(['it_admin']), getSmtpSettings);
+app.put('/api/it-admin/smtp', requireAuth, requireRole(['it_admin']), updateSmtpSettings);
 app.post('/api/it-admin/test-smtp', requireAuth, requireRole(['it_admin']), testSmtpConnection);
 
 // Governance Reports & Audit Log Routes (IT_ADMIN & AUDITOR)

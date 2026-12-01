@@ -1,16 +1,167 @@
+import { PrismaClient } from '@prisma/client';
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
+import { JWT_SECRET } from '../config/env';
 
-function getSmtpConfig() {
-  const host = process.env.SMTP_HOST?.trim();
-  const port = Number(process.env.SMTP_PORT || 465);
-  const secure = process.env.SMTP_SECURE !== undefined
+const prisma = new PrismaClient();
+const SMTP_KEYS = ['smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_pass_enc', 'smtp_from'] as const;
+
+export interface EffectiveSmtpConfig {
+  host?: string;
+  port: number;
+  secure: boolean;
+  user?: string;
+  pass?: string;
+  from: string;
+  source: 'database' | 'env' | 'none';
+}
+
+function getEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(JWT_SECRET).digest();
+}
+
+function encryptSecret(plainText: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptSecret(payload: string): string | undefined {
+  try {
+    const parts = payload.split(':');
+    if (parts.length !== 3) return undefined;
+    const [ivHex, tagHex, dataHex] = parts;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getEncryptionKey(),
+      Buffer.from(ivHex, 'hex')
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getEffectiveSmtpConfig(): Promise<EffectiveSmtpConfig> {
+  const rows = await prisma.settings.findMany({
+    where: { key: { in: [...SMTP_KEYS] } },
+  });
+  const map = rows.reduce<Record<string, string>>((acc, row) => {
+    acc[row.key] = row.value;
+    return acc;
+  }, {});
+
+  const dbHost = map.smtp_host?.trim();
+  const dbUser = map.smtp_user?.trim();
+  const dbPass = map.smtp_pass_enc ? decryptSecret(map.smtp_pass_enc) : undefined;
+
+  if (dbHost && dbUser && dbPass) {
+    const port = Number(map.smtp_port || 465);
+    const secure = map.smtp_secure !== undefined ? map.smtp_secure === 'true' : port === 465;
+    return {
+      host: dbHost,
+      port,
+      secure,
+      user: dbUser,
+      pass: dbPass,
+      from: map.smtp_from?.trim() || dbUser,
+      source: 'database',
+    };
+  }
+
+  const envHost = process.env.SMTP_HOST?.trim();
+  const envUser = process.env.SMTP_USER?.trim();
+  const envPass = process.env.SMTP_PASS;
+  const envPort = Number(process.env.SMTP_PORT || 465);
+  const envSecure = process.env.SMTP_SECURE !== undefined
     ? process.env.SMTP_SECURE === 'true'
-    : port === 465;
-  const user = process.env.SMTP_USER?.trim();
-  const pass = process.env.SMTP_PASS;
-  const from = process.env.SMTP_FROM?.trim() || user || 'noreply@baruga-unhas.ac.id';
+    : envPort === 465;
 
-  return { host, port, secure, user, pass, from };
+  if (envHost && envUser && envPass) {
+    return {
+      host: envHost,
+      port: envPort,
+      secure: envSecure,
+      user: envUser,
+      pass: envPass,
+      from: process.env.SMTP_FROM?.trim() || envUser,
+      source: 'env',
+    };
+  }
+
+  return {
+    host: dbHost || envHost || '',
+    port: Number(map.smtp_port || process.env.SMTP_PORT || 465),
+    secure: map.smtp_secure !== undefined ? map.smtp_secure === 'true' : envSecure,
+    user: dbUser || envUser || '',
+    pass: undefined,
+    from: map.smtp_from?.trim() || process.env.SMTP_FROM?.trim() || dbUser || envUser || 'noreply@baruga-unhas.ac.id',
+    source: 'none',
+  };
+}
+
+export async function getMaskedSmtpConfig() {
+  const cfg = await getEffectiveSmtpConfig();
+  return {
+    host: cfg.host || '',
+    port: cfg.port,
+    secure: cfg.secure,
+    user: cfg.user || '',
+    from: cfg.from || '',
+    has_password: Boolean(cfg.pass),
+    source: cfg.source,
+  };
+}
+
+export async function saveSmtpConfig(input: {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass?: string;
+  from?: string;
+}) {
+  const host = input.host.trim();
+  const user = input.user.trim();
+  const port = Number(input.port || 465);
+  const secure = Boolean(input.secure);
+  const from = (input.from || '').trim() || user;
+
+  const existingPassRow = await prisma.settings.findUnique({ where: { key: 'smtp_pass_enc' } });
+  const existingDecryptedPass = existingPassRow ? decryptSecret(existingPassRow.value) : undefined;
+  const newPlainPass = input.pass && input.pass.trim().length > 0 ? input.pass : existingDecryptedPass;
+
+  if (!newPlainPass) {
+    throw new Error('Password / App Password SMTP wajib diisi saat konfigurasi pertama kali.');
+  }
+
+  const encryptedPass = encryptSecret(newPlainPass);
+
+  const entries: Array<{ key: string; value: string }> = [
+    { key: 'smtp_host', value: host },
+    { key: 'smtp_port', value: String(port) },
+    { key: 'smtp_secure', value: String(secure) },
+    { key: 'smtp_user', value: user },
+    { key: 'smtp_pass_enc', value: encryptedPass },
+    { key: 'smtp_from', value: from },
+  ];
+
+  await prisma.$transaction(
+    entries.map((entry) =>
+      prisma.settings.upsert({
+        where: { key: entry.key },
+        update: { value: entry.value },
+        create: { key: entry.key, value: entry.value },
+      })
+    )
+  );
 }
 
 /**
@@ -22,7 +173,7 @@ export async function sendPasswordResetEmail(
   recipientName: string,
   resetLink: string
 ): Promise<void> {
-  const { host, port, secure, user, pass, from } = getSmtpConfig();
+  const { host, port, secure, user, pass, from } = await getEffectiveSmtpConfig();
 
   if (!host || !user || !pass) {
     if (process.env.NODE_ENV !== 'production') {
@@ -65,11 +216,11 @@ export async function sendPasswordResetEmail(
 /**
  * Verifies SMTP connectivity and sends a diagnostic test email (IT Admin only).
  */
-export async function sendSmtpTestEmail(toEmail: string): Promise<{ host: string; port: number; secure: boolean }> {
-  const { host, port, secure, user, pass, from } = getSmtpConfig();
+export async function sendSmtpTestEmail(toEmail: string): Promise<{ host: string; port: number; secure: boolean; source: string }> {
+  const { host, port, secure, user, pass, from, source } = await getEffectiveSmtpConfig();
 
   if (!host || !user || !pass) {
-    throw new Error('Variabel SMTP_HOST, SMTP_USER, dan SMTP_PASS belum diisi di Environment Variables server.');
+    throw new Error('Konfigurasi SMTP (Host, User, dan Password) belum diisi.');
   }
 
   const transporter = nodemailer.createTransport({
@@ -84,8 +235,8 @@ export async function sendSmtpTestEmail(toEmail: string): Promise<{ host: string
     from,
     to: toEmail,
     subject: 'Uji Koneksi SMTP - Baruga Reserve',
-    text: `Koneksi SMTP berhasil! Host: ${host}:${port} (secure=${secure}).`,
+    text: `Koneksi SMTP berhasil! Host: ${host}:${port} (secure=${secure}, sumber=${source}).`,
   });
 
-  return { host, port, secure };
+  return { host, port, secure, source };
 }
