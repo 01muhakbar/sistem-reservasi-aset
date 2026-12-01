@@ -15,12 +15,19 @@ function run(command, cwd, extraEnv = {}) {
   });
 }
 
-if (!fs.existsSync(path.join(backendDir, 'node_modules'))) {
-  run('npm install --no-audit --no-fund', backendDir);
+if (!fs.existsSync(path.join(backendDir, 'node_modules', 'typescript'))) {
+  run('npm install --include=dev --no-audit --no-fund', backendDir, {
+    NODE_ENV: 'development',
+  });
 }
 
-if (!fs.existsSync(path.join(frontendDir, 'node_modules'))) {
-  run('npm install --no-audit --no-fund', frontendDir);
+if (
+  !fs.existsSync(path.join(frontendDir, 'node_modules', 'typescript')) ||
+  !fs.existsSync(path.join(frontendDir, 'node_modules', '@tailwindcss', 'postcss'))
+) {
+  run('npm install --include=dev --no-audit --no-fund', frontendDir, {
+    NODE_ENV: 'development',
+  });
 }
 
 run('npm run build', backendDir);
@@ -33,6 +40,7 @@ const resolvedFrontendApiUrl =
     : '';
 
 run('npm run build', frontendDir, {
+  NODE_ENV: 'production',
   UNIFIED_SERVER: 'true',
   NEXT_PUBLIC_API_URL: resolvedFrontendApiUrl,
 });
