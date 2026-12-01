@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import { apiUrl } from '@/utils/api';
+import { buildLoginRedirectUrl } from '@/utils/urlState';
 
 export default function ExecutiveDashboardPage() {
   const { user, isAuthenticated } = useAuth();
@@ -14,7 +15,7 @@ export default function ExecutiveDashboardPage() {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push('/staff/login');
+      router.push(buildLoginRedirectUrl('/staff/login'));
       return;
     }
     if (user?.role !== 'auditor') {

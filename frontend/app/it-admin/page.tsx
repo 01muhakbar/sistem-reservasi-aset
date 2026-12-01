@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import { apiUrl } from '@/utils/api';
+import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 
 const ROLE_OPTIONS = [
   'mahasiswa',
@@ -21,8 +22,27 @@ export default function ItAdminPage() {
   const { user, isAuthenticated } = useAuth();
   const router = useRouter();
 
-  const [tab, setTab] = useState<'settings' | 'users' | 'audit'>('settings');
-  const [settingsTab, setSettingsTab] = useState<'sop' | 'branding' | 'tata_naskah' | 'smtp'>('sop');
+  const [tab, setTab] = useState<'settings' | 'users' | 'audit'>(() => {
+    const q = getQueryParam('tab');
+    return q === 'users' || q === 'audit' ? q : 'settings';
+  });
+  const [settingsTab, setSettingsTab] = useState<'sop' | 'branding' | 'tata_naskah' | 'smtp'>(() => {
+    const q = getQueryParam('sub');
+    return q === 'branding' || q === 'tata_naskah' || q === 'smtp' ? q : 'sop';
+  });
+
+  const handleTabChange = (nextTab: 'settings' | 'users' | 'audit') => {
+    setTab(nextTab);
+    setQueryParams({
+      tab: nextTab,
+      sub: nextTab === 'settings' ? settingsTab : null,
+    });
+  };
+
+  const handleSettingsSubTabChange = (nextSub: 'sop' | 'branding' | 'tata_naskah' | 'smtp') => {
+    setSettingsTab(nextSub);
+    setQueryParams({ tab: 'settings', sub: nextSub });
+  };
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
     message: '',
@@ -76,7 +96,7 @@ export default function ItAdminPage() {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push('/staff/login');
+      router.push(buildLoginRedirectUrl('/staff/login'));
       return;
     }
     if (user?.role !== 'it_admin') {
@@ -344,7 +364,7 @@ export default function ItAdminPage() {
 
       <div className="flex flex-wrap gap-3 mb-6">
         <button
-          onClick={() => setTab('settings')}
+          onClick={() => handleTabChange('settings')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${
             tab === 'settings' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           }`}
@@ -352,7 +372,7 @@ export default function ItAdminPage() {
           Pengaturan Sistem
         </button>
         <button
-          onClick={() => setTab('users')}
+          onClick={() => handleTabChange('users')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${
             tab === 'users' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           }`}
@@ -360,7 +380,7 @@ export default function ItAdminPage() {
           Manajemen Pengguna & Staf
         </button>
         <button
-          onClick={() => setTab('audit')}
+          onClick={() => handleTabChange('audit')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${
             tab === 'audit' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           }`}
@@ -373,25 +393,25 @@ export default function ItAdminPage() {
         <div className="glass-card rounded-2xl p-6">
           <div className="flex gap-4 mb-6 border-b border-slate-700 pb-2">
             <button
-              onClick={() => setSettingsTab('sop')}
+              onClick={() => handleSettingsSubTabChange('sop')}
               className={`pb-2 font-bold ${settingsTab === 'sop' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
               Pengaturan SOP
             </button>
             <button
-              onClick={() => setSettingsTab('branding')}
+              onClick={() => handleSettingsSubTabChange('branding')}
               className={`pb-2 font-bold ${settingsTab === 'branding' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
               Identitas Jenama (Branding)
             </button>
             <button
-              onClick={() => setSettingsTab('tata_naskah')}
+              onClick={() => handleSettingsSubTabChange('tata_naskah')}
               className={`pb-2 font-bold ${settingsTab === 'tata_naskah' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
               Tata Naskah Dinas
             </button>
             <button
-              onClick={() => setSettingsTab('smtp')}
+              onClick={() => handleSettingsSubTabChange('smtp')}
               className={`pb-2 font-bold ${settingsTab === 'smtp' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
               Konfigurasi & Uji SMTP

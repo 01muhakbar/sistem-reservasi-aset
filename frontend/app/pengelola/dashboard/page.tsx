@@ -7,6 +7,7 @@ import BapModal from '../components/BapModal';
 import GatepassModal from '../components/GatepassModal';
 import { generatePengelolaWAMessage } from '../../../utils/whatsappHelper';
 import { apiUrl } from '@/utils/api';
+import { buildLoginRedirectUrl } from '@/utils/urlState';
 
 export default function PengelolaDashboard() {
   const { user, isAuthenticated } = useAuth();
@@ -23,7 +24,7 @@ export default function PengelolaDashboard() {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push('/staff/login');
+      router.push(buildLoginRedirectUrl('/staff/login'));
       return;
     }
     if (user?.role !== 'pengelola') {

@@ -4,6 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
+import { getQueryParam, getSafeRedirectPath, setQueryParams } from '@/utils/urlState';
 
 const isMockSsoEnabled = process.env.NEXT_PUBLIC_ENABLE_MOCK_SSO === 'true';
 
@@ -13,7 +14,15 @@ export default function LoginPage() {
   const [loadingPub, setLoadingPub] = useState(false);
   const [loadingSSO, setLoadingSSO] = useState(false);
   const [error, setError] = useState('');
-  const [mobileTab, setMobileTab] = useState<'campus' | 'public'>('public');
+  const [mobileTab, setMobileTab] = useState<'campus' | 'public'>(() => {
+    const mode = getQueryParam('mode');
+    return mode === 'campus' || mode === 'public' ? mode : 'public';
+  });
+
+  const handleMobileTabChange = (nextMode: 'campus' | 'public') => {
+    setMobileTab(nextMode);
+    setQueryParams({ mode: nextMode });
+  };
 
   // SSO Modal states
   const [showSSOModal, setShowSSOModal] = useState(false);
@@ -23,6 +32,11 @@ export default function LoginPage() {
   const router = useRouter();
 
   const redirectByRole = (role: string) => {
+    const safeRedirect = getSafeRedirectPath();
+    if (safeRedirect) {
+      router.push(safeRedirect);
+      return;
+    }
     if (role === 'kasubdit') router.push('/admin');
     else if (role === 'pengelola') router.push('/pengelola/dashboard');
     else if (role === 'it_admin') router.push('/it-admin');
@@ -52,13 +66,7 @@ export default function LoginPage() {
       const data = await res.json();
       if (res.ok) {
         login(data.data);
-        if (data.data.role === 'kasubdit') {
-          router.push('/admin');
-        } else if (data.data.role === 'pengelola') {
-          router.push('/pengelola/dashboard');
-        } else {
-          router.push('/user/dashboard');
-        }
+        redirectByRole(data.data.role);
       } else {
         setError(data.error || 'Login gagal.');
       }
@@ -93,13 +101,7 @@ export default function LoginPage() {
       if (res.ok) {
         setShowSSOModal(false);
         login(data.data);
-        if (data.data.role === 'kasubdit') {
-          router.push('/admin');
-        } else if (data.data.role === 'pengelola') {
-          router.push('/pengelola/dashboard');
-        } else {
-          router.push('/user/dashboard');
-        }
+        redirectByRole(data.data.role);
       } else {
         setError(data.error || 'SSO Login gagal.');
       }
@@ -116,7 +118,7 @@ export default function LoginPage() {
         <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-900/80 border border-slate-800">
           <button
             type="button"
-            onClick={() => setMobileTab('campus')}
+            onClick={() => handleMobileTabChange('campus')}
             className={`py-2.5 px-3 rounded-xl text-sm font-semibold transition-all ${
               mobileTab === 'campus'
                 ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
@@ -127,7 +129,7 @@ export default function LoginPage() {
           </button>
           <button
             type="button"
-            onClick={() => setMobileTab('public')}
+            onClick={() => handleMobileTabChange('public')}
             className={`py-2.5 px-3 rounded-xl text-sm font-semibold transition-all ${
               mobileTab === 'public'
                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'

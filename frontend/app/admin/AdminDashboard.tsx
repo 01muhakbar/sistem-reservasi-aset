@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import PDFViewer from './PDFViewer';
 import { generateWAMessage } from '../../utils/whatsappHelper';
 import { apiUrl } from '@/utils/api';
+import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 function QuickBlockForm() {
   const [formData, setFormData] = useState({ eventName: '', startDate: '', endDate: '', venueId: '' });
   const [loading, setLoading] = useState(false);
@@ -91,7 +92,7 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push('/staff/login');
+      router.push(buildLoginRedirectUrl('/staff/login'));
       return;
     }
     if (user?.role !== 'kasubdit') {
@@ -111,9 +112,28 @@ export default function AdminDashboard() {
   const [revokeReason, setRevokeReason] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [activeTab, setActiveTab] = useState('all');
+  const [activeTab, setActiveTab] = useState(() => {
+    const q = getQueryParam('status');
+    return q && ['all', 'pending', 'approved', 'rejected', 'revoked'].includes(q) ? q : 'all';
+  });
   const [revokeDropdownOpen, setRevokeDropdownOpen] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'bookings' | 'kyc' | 'quickblock'>('bookings');
+  const [viewMode, setViewMode] = useState<'bookings' | 'kyc' | 'quickblock'>(() => {
+    const q = getQueryParam('view');
+    return q === 'kyc' || q === 'quickblock' ? q : 'bookings';
+  });
+
+  const handleViewModeChange = (nextView: 'bookings' | 'kyc' | 'quickblock') => {
+    setViewMode(nextView);
+    setQueryParams({
+      view: nextView,
+      status: nextView === 'bookings' ? activeTab : null,
+    });
+  };
+
+  const handleStatusTabChange = (nextStatus: string) => {
+    setActiveTab(nextStatus);
+    setQueryParams({ view: viewMode, status: nextStatus });
+  };
 
   const [pendingKycUsers, setPendingKycUsers] = useState<any[]>([]);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -356,19 +376,19 @@ export default function AdminDashboard() {
       {/* Mode Switcher */}
       <div className="flex gap-4 mb-6">
         <button 
-          onClick={() => setViewMode('bookings')}
+          onClick={() => handleViewModeChange('bookings')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'bookings' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
         >
           Persetujuan Jadwal
         </button>
         <button 
-          onClick={() => setViewMode('kyc')}
+          onClick={() => handleViewModeChange('kyc')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'kyc' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
         >
           Verifikasi Akun Eksternal {pendingKycUsers.length > 0 && <span className="ml-2 bg-red-500 text-white text-xs px-2 py-0.5 rounded-full">{pendingKycUsers.length}</span>}
         </button>
         <button 
-          onClick={() => setViewMode('quickblock')}
+          onClick={() => handleViewModeChange('quickblock')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'quickblock' ? 'bg-red-600 text-white shadow-lg shadow-red-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
         >
           Kunci Tanggal Institusi
@@ -426,7 +446,7 @@ export default function AdminDashboard() {
           {['all', 'pending', 'approved', 'rejected', 'revoked'].map(tab => (
             <button
               key={tab}
-              onClick={() => setActiveTab(tab)}
+              onClick={() => handleStatusTabChange(tab)}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${activeTab === tab ? 'bg-blue-500/20 text-blue-400 shadow-sm' : 'text-slate-400 hover:text-slate-300 hover:bg-slate-800'}`}
             >
               {tab === 'all' ? 'Semua' : tab.charAt(0).toUpperCase() + tab.slice(1)}

@@ -301,6 +301,8 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
 
 // 6. Get Current User (Me) - Untuk Frontend Load Sesi
 export const getMe = async (req: Request, res: Response): Promise<void> => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
   try {
     const userId = (req as any).user.id;
     const user = await prisma.users.findUnique({ where: { id: userId } });

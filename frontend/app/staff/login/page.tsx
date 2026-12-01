@@ -4,6 +4,7 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
+import { getSafeRedirectPath } from '@/utils/urlState';
 
 export default function StaffLoginPage() {
   const [email, setEmail] = useState('');
@@ -15,6 +16,11 @@ export default function StaffLoginPage() {
   const router = useRouter();
 
   const redirectByRole = (role: string) => {
+    const safeRedirect = getSafeRedirectPath();
+    if (safeRedirect) {
+      router.push(safeRedirect);
+      return;
+    }
     if (role === 'kasubdit') router.push('/admin');
     else if (role === 'pengelola') router.push('/pengelola/dashboard');
     else if (role === 'it_admin') router.push('/it-admin');

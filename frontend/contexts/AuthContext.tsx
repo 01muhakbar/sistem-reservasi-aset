@@ -24,23 +24,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    // Load from HttpOnly Cookie by hitting /api/auth/me
-    const fetchMe = async () => {
+    // Load from HttpOnly Cookie by hitting /api/auth/me (retry once on transient 502/503/network hiccup)
+    const fetchMe = async (attempt = 0): Promise<void> => {
       try {
         const res = await fetch(apiUrl('/api/auth/me'), {
-          credentials: 'include'
+          credentials: 'include',
+          cache: 'no-store',
         });
         if (res.ok) {
           const data = await res.json();
           setUser(data.data);
+          return;
+        }
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 1) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          return fetchMe(attempt + 1);
         }
       } catch (err) {
+        if (attempt < 1) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          return fetchMe(attempt + 1);
+        }
         console.error('Failed to fetch user session', err);
       } finally {
-        setMounted(true);
+        if (attempt === 0 || mounted) {
+          // handled below after await
+        }
       }
     };
-    fetchMe();
+
+    fetchMe().finally(() => setMounted(true));
   }, []);
 
   const login = (userData: User) => {

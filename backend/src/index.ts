@@ -162,7 +162,11 @@ app.post('/api/auth/login-sso', publicAuthLimiter, loginSSO);
 app.post('/api/auth/register-public', publicAuthLimiter, handleKycUpload, registerPublic);
 app.post('/api/auth/forgot-password', publicAuthLimiter, forgotPassword);
 app.post('/api/auth/reset-password', publicAuthLimiter, resetPassword);
-app.get('/api/auth/me', requireAuth, getMe);
+app.get('/api/auth/me', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+}, requireAuth, getMe);
 app.post('/api/auth/logout', logout);
 
 // Schedule Routes

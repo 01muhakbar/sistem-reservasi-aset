@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import { apiUrl } from '@/utils/api';
+import { buildLoginRedirectUrl } from '@/utils/urlState';
 
 export default function UserDashboard() {
   const { user, isAuthenticated } = useAuth();
@@ -35,8 +36,16 @@ export default function UserDashboard() {
   };
 
   useEffect(() => {
-    if (!isAuthenticated || !['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '')) {
-      router.push('/login');
+    if (!isAuthenticated) {
+      router.push(buildLoginRedirectUrl('/login'));
+      return;
+    }
+    if (!['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '')) {
+      if (user?.role === 'kasubdit') router.push('/admin');
+      else if (user?.role === 'pengelola') router.push('/pengelola/dashboard');
+      else if (user?.role === 'it_admin') router.push('/it-admin');
+      else if (user?.role === 'auditor') router.push('/executive');
+      else router.push('/login');
       return;
     }
     fetchBookings();

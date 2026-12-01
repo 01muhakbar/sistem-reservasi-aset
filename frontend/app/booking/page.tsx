@@ -7,6 +7,7 @@ import DatePicker from "react-datepicker";
 import "react-datepicker/dist/react-datepicker.css";
 import { differenceInCalendarDays, format } from "date-fns";
 import { apiUrl } from "@/utils/api";
+import { buildLoginRedirectUrl } from "@/utils/urlState";
 export default function BookingPage() {
   const { user, isAuthenticated } = useAuth();
   const router = useRouter();
@@ -19,7 +20,7 @@ export default function BookingPage() {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push('/login');
+      router.push(buildLoginRedirectUrl('/login'));
     }
     
     // Ambil default venue ID
