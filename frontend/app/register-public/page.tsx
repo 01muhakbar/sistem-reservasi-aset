@@ -24,25 +24,15 @@ export default function RegisterPublicPage() {
     }
 
     try {
-      // 1. Upload File (Mock)
-      const formDataUpload = new FormData();
-      formDataUpload.append('file', file);
-      
-      const uploadRes = await fetch(apiUrl('/api/upload'), {
-        method: 'POST',
-        body: formDataUpload,
-        credentials: 'include'
-      });
-      
-      if (!uploadRes.ok) throw new Error('Gagal mengunggah file KTP/NIB.');
-      const uploadData = await uploadRes.json();
-      const identity_doc_url = uploadData.data.url;
+      const registrationPayload = new FormData();
+      registrationPayload.append('name', formData.name);
+      registrationPayload.append('email', formData.email);
+      registrationPayload.append('password', formData.password);
+      registrationPayload.append('file', file);
 
-      // 2. Register
       const res = await fetch(apiUrl('/api/auth/register-public'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...formData, identity_doc_url }),
+        body: registrationPayload,
         credentials: 'include'
       });
 

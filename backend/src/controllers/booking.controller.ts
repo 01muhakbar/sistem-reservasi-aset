@@ -41,8 +41,8 @@ export const createBundledBooking = async (req: Request, res: Response): Promise
       res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
       return;
     }
-    if (user.role === 'umum_komersial' && user.kyc_status === 'PENDING') {
-      res.status(403).json({ error: 'Akun Anda sedang ditinjau. Anda belum bisa melakukan pemesanan (Pending KYC).' });
+    if (user.role === 'umum_komersial' && user.kyc_status !== 'VERIFIED') {
+      res.status(403).json({ error: `Akses ditolak. Status verifikasi identitas Anda saat ini: ${user.kyc_status}.` });
       return;
     }
 

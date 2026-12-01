@@ -2,11 +2,27 @@ import { PrismaClient, KycStatus, Role } from '@prisma/client';
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
-import { FRONTEND_URL, getAuthCookieOptions } from '../config/env';
+import fs from 'fs';
+import path from 'path';
+import {
+  ENABLE_MOCK_SSO,
+  FRONTEND_URL,
+  JWT_RESET_SECRET,
+  JWT_SECRET,
+  getAuthCookieOptions,
+} from '../config/env';
 
 const prisma = new PrismaClient();
-const JWT_SECRET = process.env.JWT_SECRET || 'baruga_secret_key_123';
-const JWT_RESET_SECRET = process.env.JWT_RESET_SECRET || 'baruga_reset_secret_321';
+
+const cleanupUploadedFile = (req: Request) => {
+  if (req.file?.path && fs.existsSync(req.file.path)) {
+    try {
+      fs.unlinkSync(req.file.path);
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+};
 
 // Set JWT Cookie Helper
 const sendTokenResponse = (user: any, statusCode: number, res: Response, message: string) => {
@@ -26,7 +42,7 @@ const sendTokenResponse = (user: any, statusCode: number, res: Response, message
   });
 };
 
-// 1. Login Publik (Lokal/Bcrypt)
+// 1. Login Publik (Lokal/Bcrypt - Khusus Eksternal & Non-Staf)
 export const loginPublic = async (req: Request, res: Response): Promise<void> => {
   try {
     const { email, password } = req.body;
@@ -41,6 +57,11 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
+    if (['kasubdit', 'pengelola'].includes(user.role)) {
+      res.status(403).json({ error: 'Akun staf dan pengelola wajib masuk melalui Portal Staf Baruga.' });
+      return;
+    }
+
     const isMatch = await bcrypt.compare(password, user.password_hash);
     if (!isMatch) {
       res.status(401).json({ error: 'Kredensial tidak valid.' });
@@ -48,18 +69,60 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
     }
 
     // Walaupun KYC Pending, mereka tetap boleh login ke Dashboard,
-    // tapi tidak boleh booking (dicek di middleware booking).
-    
+    // tapi tidak boleh booking (dicek di middleware KYC).
     sendTokenResponse(user, 200, res, 'Login sukses.');
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
 };
 
-// 2. Login Internal (SSO Mock)
+// 1b. Login Portal Staf (Khusus Kasubdit & Pengelola)
+export const loginStaff = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { email, password } = req.body;
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email dan password harus diisi.' });
+      return;
+    }
+
+    const user = await prisma.users.findUnique({ where: { email } });
+    if (!user || !user.password_hash) {
+      res.status(401).json({ error: 'Kredensial staf tidak valid.' });
+      return;
+    }
+
+    if (!['kasubdit', 'pengelola'].includes(user.role)) {
+      res.status(403).json({ error: 'Akses ditolak. Portal ini khusus untuk Pengelola dan Kasubdit.' });
+      return;
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password_hash);
+    if (!isMatch) {
+      res.status(401).json({ error: 'Kredensial staf tidak valid.' });
+      return;
+    }
+
+    sendTokenResponse(user, 200, res, 'Login staf sukses.');
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// 2. Login Internal (SSO Mock - Dinonaktifkan di Production)
 export const loginSSO = async (req: Request, res: Response): Promise<void> => {
   try {
+    if (process.env.NODE_ENV === 'production' || !ENABLE_MOCK_SSO) {
+      res.status(403).json({
+        error: 'Autentikasi SSO resmi sedang dalam tahap integrasi. Gunakan jalur login resmi.',
+      });
+      return;
+    }
+
     const { email } = req.body; // Mock identifier from Neosia/Sikola
+    if (!email) {
+      res.status(400).json({ error: 'Email SSO wajib diisi.' });
+      return;
+    }
     
     // Simulate lookup in internal DB, or auto-provision
     let user = await prisma.users.findUnique({ where: { email } });
@@ -90,15 +153,20 @@ export const loginSSO = async (req: Request, res: Response): Promise<void> => {
 // 3. Register Publik (KYC)
 export const registerPublic = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, email, password, identity_doc_url } = req.body;
+    const { name, email, password } = req.body;
+    const storedIdentityFile = req.file
+      ? path.basename(req.file.filename)
+      : req.body.identity_doc_url;
 
-    if (!name || !email || !password || !identity_doc_url) {
+    if (!name || !email || !password || !storedIdentityFile) {
+      cleanupUploadedFile(req);
       res.status(400).json({ error: 'Seluruh field (termasuk dokumen NIB/KTP) wajib diisi.' });
       return;
     }
 
     const existingUser = await prisma.users.findUnique({ where: { email } });
     if (existingUser) {
+      cleanupUploadedFile(req);
       res.status(400).json({ error: 'Email sudah terdaftar.' });
       return;
     }
@@ -113,12 +181,13 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
         password_hash,
         role: Role.umum_komersial,
         kyc_status: KycStatus.PENDING,
-        identity_doc_url,
+        identity_doc_url: storedIdentityFile,
       }
     });
 
     sendTokenResponse(newUser, 201, res, 'Registrasi berhasil. Menunggu verifikasi Kasubdit.');
   } catch (error: any) {
+    cleanupUploadedFile(req);
     res.status(500).json({ error: error.message });
   }
 };

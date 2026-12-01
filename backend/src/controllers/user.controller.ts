@@ -1,5 +1,8 @@
 import { PrismaClient, KycStatus } from '@prisma/client';
 import { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
 
 const prisma = new PrismaClient();
 
@@ -17,7 +20,57 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
         identity_doc_url: true
       }
     });
-    res.status(200).json({ data: users });
+
+    const sanitizedUsers = users.map((user) => ({
+      ...user,
+      identity_doc_url: user.identity_doc_url ? `/api/kyc/documents/${user.id}` : null,
+    }));
+
+    res.status(200).json({ data: sanitizedUsers });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// Serve Private KYC Document (Kasubdit or Account Owner only)
+export const getKycDocument = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const authUser = (req as any).user;
+    const targetUserId = String(req.params.userId);
+
+    if (!authUser || (authUser.role !== 'kasubdit' && authUser.id !== targetUserId)) {
+      res.status(403).json({ error: 'Akses ditolak. Anda tidak memiliki izin melihat dokumen identitas ini.' });
+      return;
+    }
+
+    const user = await prisma.users.findUnique({
+      where: { id: targetUserId },
+      select: { id: true, identity_doc_url: true },
+    });
+
+    if (!user || !user.identity_doc_url) {
+      res.status(404).json({ error: 'Dokumen identitas tidak ditemukan.' });
+      return;
+    }
+
+    const safeFilename = path.basename(user.identity_doc_url);
+    const privateFilePath = path.join(PRIVATE_KYC_DIR, safeFilename);
+
+    if (fs.existsSync(privateFilePath)) {
+      res.sendFile(privateFilePath);
+      return;
+    }
+
+    // Legacy fallback if an older record was stored under /uploads/
+    if (user.identity_doc_url.startsWith('/uploads/')) {
+      const legacyFilePath = path.join(PUBLIC_UPLOAD_DIR, safeFilename);
+      if (fs.existsSync(legacyFilePath)) {
+        res.sendFile(legacyFilePath);
+        return;
+      }
+    }
+
+    res.status(404).json({ error: 'Berkas dokumen tidak ditemukan di server.' });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }

@@ -6,7 +6,19 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import cookieParser from 'cookie-parser';
-import { CORS_ORIGINS } from './config/env';
+import { CORS_ORIGINS, PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from './config/env';
+import { createBundledBooking, approveBooking, getBookings, finalizeBooking, rejectBooking, revokeBooking, getMyBookings, getPdfBooking, trackBooking, rescheduleBooking } from './controllers/booking.controller';
+import { getSchedules, lockSchedule, quickBlock } from './controllers/schedule.controller';
+import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
+import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
+import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus } from './controllers/operations.controller';
+import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings } from './controllers/settings.controller';
+import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
+import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
+import { requireAuth, requireRole } from './middlewares/auth.middleware';
+import { requireVerifiedKYC } from './middlewares/kyc.middleware';
+import { publicAuthLimiter, loginLimiter } from './middlewares/rateLimiter';
+import { startCronJobs } from './cron';
 
 dotenv.config();
 
@@ -56,23 +68,22 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(cookieParser());
-const uploadDir = process.env.UPLOAD_DIR
-  ? path.resolve(process.env.UPLOAD_DIR)
-  : process.env.NODE_ENV === 'production'
-    ? path.resolve(process.cwd(), 'uploads')
-    : path.join(__dirname, '../../uploads');
+const uploadDir = PUBLIC_UPLOAD_DIR;
 const bapUploadDir = path.join(uploadDir, 'bap');
 const brandingUploadDir = path.join(uploadDir, 'branding');
 
 app.use('/uploads', express.static(uploadDir));
 app.use('/uploads/bap', express.static(bapUploadDir));
 
-// Ensure uploads directories exist
+// Ensure public and isolated private upload directories exist
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
 if (!fs.existsSync(brandingUploadDir)) {
   fs.mkdirSync(brandingUploadDir, { recursive: true });
+}
+if (!fs.existsSync(PRIVATE_KYC_DIR)) {
+  fs.mkdirSync(PRIVATE_KYC_DIR, { recursive: true });
 }
 
 const storage = multer.diskStorage({
@@ -93,8 +104,39 @@ const brandingStorage = multer.diskStorage({
 });
 const brandingUpload = multer({ storage: brandingStorage });
 
-// Upload Endpoint
-app.post('/api/upload', upload.single('file'), (req, res) => {
+const kycStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, PRIVATE_KYC_DIR),
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    cb(null, 'kyc-' + uniqueSuffix + path.extname(file.originalname).toLowerCase());
+  }
+});
+const kycUpload = multer({
+  storage: kycStorage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowedExt = ['.pdf', '.jpg', '.jpeg', '.png'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!allowedExt.includes(ext)) {
+      cb(new Error('Format dokumen identitas harus PDF, JPG, JPEG, atau PNG.'));
+      return;
+    }
+    cb(null, true);
+  }
+});
+
+const handleKycUpload: express.RequestHandler = (req, res, next) => {
+  kycUpload.single('file')(req, res, (err: any) => {
+    if (err) {
+      res.status(400).json({ error: err.message || 'Gagal mengunggah dokumen KYC.' });
+      return;
+    }
+    next();
+  });
+};
+
+// Upload Endpoint (Authenticated for booking proposals/documents)
+app.post('/api/upload', requireAuth, upload.single('file'), (req, res) => {
   if (!req.file) {
     res.status(400).json({ error: 'No file uploaded' });
     return;
@@ -107,25 +149,15 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date() });
 });
 
-import { createBundledBooking, approveBooking, getBookings, finalizeBooking, rejectBooking, revokeBooking, getMyBookings, getPdfBooking, trackBooking, rescheduleBooking } from './controllers/booking.controller';
-import { getSchedules, lockSchedule, quickBlock } from './controllers/schedule.controller';
-import { loginPublic, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
-import { getPendingKycUsers, verifyKyc } from './controllers/user.controller';
-import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus } from './controllers/operations.controller';
-import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings } from './controllers/settings.controller';
-import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
-import { requireAuth, requireRole } from './middlewares/auth.middleware';
-import { publicAuthLimiter } from './middlewares/rateLimiter';
-import { startCronJobs } from './cron';
-
 // Jalankan Garbage Collection (Cron Jobs)
 startCronJobs();
 
 // Routes
 // Auth Routes
-app.post('/api/auth/login-public', publicAuthLimiter, loginPublic);
-app.post('/api/auth/login-sso', loginSSO);
-app.post('/api/auth/register-public', publicAuthLimiter, registerPublic);
+app.post('/api/auth/login-public', loginLimiter, loginPublic);
+app.post('/api/auth/staff/login', loginLimiter, loginStaff);
+app.post('/api/auth/login-sso', publicAuthLimiter, loginSSO);
+app.post('/api/auth/register-public', publicAuthLimiter, handleKycUpload, registerPublic);
 app.post('/api/auth/forgot-password', publicAuthLimiter, forgotPassword);
 app.post('/api/auth/reset-password', publicAuthLimiter, resetPassword);
 app.get('/api/auth/me', requireAuth, getMe);
@@ -133,7 +165,7 @@ app.post('/api/auth/logout', logout);
 
 // Schedule Routes
 app.get('/api/schedules/availability', getSchedules);
-app.post('/api/schedules/lock', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), lockSchedule);
+app.post('/api/schedules/lock', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, lockSchedule);
 app.post('/api/schedules/quick-block', requireAuth, requireRole(['kasubdit']), quickBlock);
 
 app.get('/api/bookings/my-bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), getMyBookings);
@@ -141,12 +173,12 @@ app.get('/api/bookings/track/:bookingCode', trackBooking);
 app.get('/api/bookings/:id/pdf', requireAuth, getPdfBooking);
 
 app.get('/api/bookings', requireAuth, requireRole(['kasubdit']), getBookings);
-app.post('/api/bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), createBundledBooking);
-app.put('/api/bookings/:id/finalize', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), finalizeBooking);
+app.post('/api/bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, createBundledBooking);
+app.put('/api/bookings/:id/finalize', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, finalizeBooking);
 app.put('/api/bookings/:id/approve', requireAuth, requireRole(['kasubdit']), approveBooking);
 app.put('/api/bookings/:id/reject', requireAuth, requireRole(['kasubdit']), rejectBooking);
 app.put('/api/bookings/:id/revoke', requireAuth, requireRole(['kasubdit']), revokeBooking);
-app.post('/api/bookings/:id/reschedule', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), rescheduleBooking);
+app.post('/api/bookings/:id/reschedule', requireAuth, requireRole(['mahasiswa', 'fakultas', 'umum_komersial']), requireVerifiedKYC, rescheduleBooking);
 
 // Notification Routes
 
@@ -160,8 +192,7 @@ app.delete('/api/notifications/:id', requireAuth, deleteNotification);
 // KYC Routes
 app.get('/api/users/kyc/pending', requireAuth, requireRole(['kasubdit']), getPendingKycUsers);
 app.put('/api/users/kyc/:id/verify', requireAuth, requireRole(['kasubdit']), verifyKyc);
-
-import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
+app.get('/api/kyc/documents/:userId', requireAuth, getKycDocument);
 
 // Operations & Inventory (Pengelola)
 app.get('/api/operations/daily-roster', requireAuth, requireRole(['pengelola', 'kasubdit']), getDailyRoster);

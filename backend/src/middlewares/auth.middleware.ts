@@ -1,11 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'baruga_secret_key_123';
+import { JWT_SECRET } from '../config/env';
 
 export const requireAuth = (req: Request, res: Response, next: NextFunction): void => {
   try {
-    const token = req.cookies?.token || req.headers.authorization?.split(' ')[1] || (req.query.token as string);
+    const token = req.cookies?.token || req.headers.authorization?.split(' ')[1];
     if (!token || token === 'null') {
       res.status(401).json({ error: 'Akses ditolak. Sesi tidak ditemukan.' });
       return;
