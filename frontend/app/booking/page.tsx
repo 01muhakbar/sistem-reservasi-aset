@@ -253,6 +253,41 @@ export default function BookingPage() {
     setFormData({ ...formData, whatsappNumber: val });
   };
 
+  const isUnverifiedExternal = user?.role === 'umum_komersial' && user?.kyc_status !== 'VERIFIED';
+
+  if (isAuthenticated && isUnverifiedExternal) {
+    const isRejected = user?.kyc_status === 'REJECTED';
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-16">
+        <div className={`glass-card rounded-3xl p-8 text-center border ${isRejected ? 'border-red-500/30' : 'border-amber-500/30'}`}>
+          <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-5 ${isRejected ? 'bg-red-500/10 text-red-400 border border-red-500/20' : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'}`}>
+            <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.67 1.73-3L13.73 4c-.77-1.33-2.69-1.33-3.46 0L3.34 16c-.77 1.33.19 3 1.73 3z" />
+            </svg>
+          </div>
+          <span className={`inline-block px-3 py-1 rounded-full text-xs font-semibold mb-4 ${isRejected ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'}`}>
+            Status KYC: {user?.kyc_status}
+          </span>
+          <h1 className="text-2xl font-bold text-white mb-3">
+            {isRejected ? 'Verifikasi Identitas Ditolak' : 'Menunggu Verifikasi Identitas (KYC)'}
+          </h1>
+          <p className="text-slate-400 text-sm leading-relaxed mb-8">
+            {isRejected
+              ? 'Pengajuan verifikasi dokumen KTP/NIB Anda ditolak oleh Kasubdit sehingga Anda belum dapat mengajukan pemesanan fasilitas.'
+              : 'Akun eksternal Anda sedang dalam proses peninjauan dokumen KTP/NIB oleh Kasubdit. Anda baru dapat mengajukan pemesanan setelah status verifikasi menjadi VERIFIED.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push('/user/dashboard')}
+            className="premium-gradient px-6 py-3 rounded-xl font-semibold text-white shadow-lg shadow-blue-500/20 hover:opacity-90 transition-opacity"
+          >
+            Kembali ke Ruang Kerja Saya
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-3xl mx-auto px-4 py-12">
       <div className="mb-8">

@@ -110,6 +110,46 @@ export default function UserDashboard() {
         <p className="text-slate-400">Kelola riwayat pengajuan dan unduh dokumen legalitas Anda.</p>
       </div>
 
+      {user?.role === 'umum_komersial' && (
+        <div
+          className={`mb-6 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+            user.kyc_status === 'VERIFIED'
+              ? 'bg-green-500/10 border-green-500/30 text-green-300'
+              : user.kyc_status === 'REJECTED'
+                ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+          }`}
+        >
+          <div>
+            <div className="font-semibold text-sm flex items-center gap-2">
+              <span>
+                {user.kyc_status === 'VERIFIED'
+                  ? 'Identitas Terverifikasi (KYC VERIFIED)'
+                  : user.kyc_status === 'REJECTED'
+                    ? 'Verifikasi Identitas Ditolak (KYC REJECTED)'
+                    : `Menunggu Verifikasi Identitas (KYC ${user.kyc_status})`}
+              </span>
+            </div>
+            <p className="text-xs opacity-85 mt-1">
+              {user.kyc_status === 'VERIFIED'
+                ? 'Dokumen legalitas Anda telah disetujui Kasubdit. Anda sudah dapat mengajukan pemesanan fasilitas.'
+                : user.kyc_status === 'REJECTED'
+                  ? 'Dokumen KTP/NIB Anda ditolak oleh Kasubdit. Silakan hubungi pengelola/Kasubdit untuk klarifikasi.'
+                  : 'Dokumen KTP/NIB Anda sedang ditinjau Kasubdit. Fitur pengajuan booking akan terbuka otomatis setelah diverifikasi.'}
+            </p>
+          </div>
+          {user.kyc_status === 'VERIFIED' && (
+            <button
+              type="button"
+              onClick={() => router.push('/booking')}
+              className="shrink-0 bg-green-600 hover:bg-green-700 text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors"
+            >
+              + Ajukan Pemesanan
+            </button>
+          )}
+        </div>
+      )}
+
       {errorNotes && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
           <div className="glass-card max-w-md w-full rounded-2xl p-6 relative">
