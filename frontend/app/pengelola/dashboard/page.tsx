@@ -6,6 +6,7 @@ import InventoryModal from '../components/InventoryModal';
 import BapModal from '../components/BapModal';
 import GatepassModal from '../components/GatepassModal';
 import { generatePengelolaWAMessage } from '../../../utils/whatsappHelper';
+import { apiUrl } from '@/utils/api';
 
 export default function PengelolaDashboard() {
   const { user, isAuthenticated } = useAuth();
@@ -43,7 +44,7 @@ export default function PengelolaDashboard() {
   const fetchRoster = async () => {
     setLoading(true);
     try {
-      const res = await fetch('http://localhost:5000/api/operations/daily-roster', {
+      const res = await fetch(apiUrl('/api/operations/daily-roster'), {
         credentials: 'include'
       });
       const data = await res.json();
@@ -178,7 +179,7 @@ export default function PengelolaDashboard() {
 
                     {schedule.bap_status === 'COMPLETED' ? (
                       <a 
-                        href={`http://localhost:5000/api/bap/${schedule.id}/download`}
+                        href={apiUrl(`/api/bap/${schedule.id}/download`)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="w-full bg-green-500/10 hover:bg-green-500 hover:text-white text-green-400 text-center text-sm font-medium py-2.5 rounded-xl border border-green-500/20 transition-all flex items-center justify-center gap-2"

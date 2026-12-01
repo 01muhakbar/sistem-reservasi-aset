@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import PDFDocument from 'pdfkit';
 import path from 'path';
 import fs from 'fs';
+import { FRONTEND_URL } from '../config/env';
 
 const prisma = new PrismaClient();
 
@@ -37,7 +38,7 @@ export const initBap = async (req: Request, res: Response): Promise<void> => {
       }
     });
 
-    const signUrl = `http://localhost:3000/bap/sign/${token}`;
+    const signUrl = `${FRONTEND_URL}/bap/sign/${token}`;
     const waMessage = encodeURIComponent(`Halo Panitia, inspeksi fasilitas telah kami lakukan. Mohon klik tautan berikut untuk meninjau hasil inspeksi dan membubuhkan tanda tangan digital Anda sebagai bukti serah terima (Clear Area): ${signUrl}. Tautan ini kedaluwarsa dalam 2 jam.`);
     
     // We expect the frontend to open this URL
@@ -59,7 +60,7 @@ export const initBap = async (req: Request, res: Response): Promise<void> => {
 // GET /api/bap/verify/:token
 export const getBapByToken = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { token } = req.params;
+    const token = String(req.params.token);
 
     const schedule = await prisma.schedules.findUnique({
       where: { bap_token: token },
@@ -92,7 +93,7 @@ export const getBapByToken = async (req: Request, res: Response): Promise<void> 
 // PUT /api/bap/finalize/:token
 export const finalizeBap = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { token } = req.params;
+    const token = String(req.params.token);
     const { signature_pengguna } = req.body;
 
     if (!signature_pengguna) {
@@ -138,7 +139,7 @@ export const finalizeBap = async (req: Request, res: Response): Promise<void> =>
 // GET /api/bap/:schedule_id/download
 export const downloadBapPdf = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { schedule_id } = req.params;
+    const schedule_id = String(req.params.schedule_id);
 
     const user = (req as any).user;
 

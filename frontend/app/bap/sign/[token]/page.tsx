@@ -2,6 +2,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import SignatureCanvas from 'react-signature-canvas';
+import { apiUrl } from '@/utils/api';
 
 export default function BapSignPage() {
   const { token } = useParams();
@@ -19,7 +20,7 @@ export default function BapSignPage() {
 
   const fetchBapData = async () => {
     try {
-      const res = await fetch(`http://localhost:5000/api/bap/verify/${token}`);
+      const res = await fetch(apiUrl(`/api/bap/verify/${token}`));
       const data = await res.json();
       if (res.ok) {
         setSchedule(data.data);
@@ -42,7 +43,7 @@ export default function BapSignPage() {
     const signatureData = sigCanvas.current.getTrimmedCanvas().toDataURL('image/png');
 
     try {
-      const res = await fetch(`http://localhost:5000/api/bap/finalize/${token}`, {
+      const res = await fetch(apiUrl(`/api/bap/finalize/${token}`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ signature_pengguna: signatureData })
@@ -86,7 +87,7 @@ export default function BapSignPage() {
         
         {pdfUrl && (
           <a 
-            href={`http://localhost:5000${pdfUrl}`} 
+            href={apiUrl(pdfUrl)} 
             target="_blank" 
             rel="noopener noreferrer"
             className="inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-medium transition-all shadow-lg shadow-blue-500/20"

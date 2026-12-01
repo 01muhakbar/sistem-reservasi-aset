@@ -2,6 +2,7 @@ import { PrismaClient, KycStatus, Role } from '@prisma/client';
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import { FRONTEND_URL, getAuthCookieOptions } from '../config/env';
 
 const prisma = new PrismaClient();
 const JWT_SECRET = process.env.JWT_SECRET || 'baruga_secret_key_123';
@@ -11,12 +12,7 @@ const JWT_RESET_SECRET = process.env.JWT_RESET_SECRET || 'baruga_reset_secret_32
 const sendTokenResponse = (user: any, statusCode: number, res: Response, message: string) => {
   const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '1d' });
   
-  res.cookie('token', token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'strict',
-    maxAge: 24 * 60 * 60 * 1000 // 1 day
-  });
+  res.cookie('token', token, getAuthCookieOptions(true));
 
   res.status(statusCode).json({
     message,
@@ -151,7 +147,7 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
     });
 
     // Mock Email Dispatch
-    const resetLink = `http://localhost:3000/reset-password?token=${resetToken}`;
+    const resetLink = `${FRONTEND_URL}/reset-password?token=${resetToken}`;
     console.log(`\n======================================================`);
     console.log(`[MOCK EMAIL SMTP] Password Recovery for ${email}`);
     console.log(`Link: ${resetLink}`);
@@ -236,6 +232,6 @@ export const getMe = async (req: Request, res: Response): Promise<void> => {
 
 // 7. Logout
 export const logout = (req: Request, res: Response): void => {
-  res.clearCookie('token');
+  res.clearCookie('token', getAuthCookieOptions());
   res.status(200).json({ message: 'Logout berhasil.' });
 };

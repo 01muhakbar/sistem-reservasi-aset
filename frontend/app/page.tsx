@@ -1,5 +1,6 @@
 'use client';
 import React, { useState, useEffect } from 'react';
+import { apiUrl } from '@/utils/api';
 
 export default function CalendarPage() {
   const [allSchedules, setAllSchedules] = useState<any[]>([]);
@@ -18,7 +19,7 @@ export default function CalendarPage() {
   const [isTracking, setIsTracking] = useState(false);
 
   useEffect(() => {
-    fetch('http://localhost:5000/api/schedules/availability')
+    fetch(apiUrl('/api/schedules/availability'))
       .then(res => res.json())
       .then(data => {
         const schedules = data.data || [];
@@ -84,7 +85,7 @@ export default function CalendarPage() {
     setTrackResult(null);
 
     try {
-      const res = await fetch(`http://localhost:5000/api/bookings/track/${trackCode}`);
+      const res = await fetch(apiUrl(`/api/bookings/track/${trackCode}`));
       const data = await res.json();
       
       if (res.ok) {

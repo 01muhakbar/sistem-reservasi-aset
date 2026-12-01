@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import DatePicker from "react-datepicker";
 import "react-datepicker/dist/react-datepicker.css";
 import { differenceInCalendarDays, format } from "date-fns";
+import { apiUrl } from "@/utils/api";
 export default function BookingPage() {
   const { user, isAuthenticated } = useAuth();
   const router = useRouter();
@@ -22,7 +23,7 @@ export default function BookingPage() {
     }
     
     // Ambil default venue ID
-    fetch('http://localhost:5000/api/seed-data')
+    fetch(apiUrl('/api/seed-data'))
       .then(res => res.json())
       .then(data => {
         if (data.venue) {
@@ -32,7 +33,7 @@ export default function BookingPage() {
       .catch(err => console.error(err));
 
     // Fetch SOP
-    fetch('http://localhost:5000/api/settings/sop_text')
+    fetch(apiUrl('/api/settings/sop_text'))
       .then(res => res.json())
       .then(data => {
         if (data.data?.value) setSopText(data.data.value);
@@ -41,7 +42,7 @@ export default function BookingPage() {
       
     if (reschedule_id || draft_id) {
       const targetId = reschedule_id || draft_id;
-      fetch(`http://localhost:5000/api/bookings/my-bookings`, { credentials: 'include' })
+      fetch(apiUrl('/api/bookings/my-bookings'), { credentials: 'include' })
         .then(res => res.json())
         .then(data => {
           const target = data.data?.find((b: any) => b.id === targetId);
@@ -187,8 +188,8 @@ export default function BookingPage() {
       }
 
       const endpoint = reschedule_id 
-        ? `http://localhost:5000/api/bookings/${reschedule_id}/reschedule` 
-        : 'http://localhost:5000/api/schedules/lock';
+        ? apiUrl(`/api/bookings/${reschedule_id}/reschedule`) 
+        : apiUrl('/api/schedules/lock');
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -719,7 +720,7 @@ export default function BookingPage() {
                     const uploadData = new FormData();
                     uploadData.append('file', fileToUpload);
                     
-                    const uploadRes = await fetch('http://localhost:5000/api/upload', {
+                    const uploadRes = await fetch(apiUrl('/api/upload'), {
                       method: 'POST',
                       body: uploadData,
                       credentials: 'include'
@@ -729,7 +730,7 @@ export default function BookingPage() {
                     const { url } = await uploadRes.json();
 
                     // Finalize Booking
-                    const res = await fetch(`http://localhost:5000/api/bookings/${bookingId}/finalize`, {
+                    const res = await fetch(apiUrl(`/api/bookings/${bookingId}/finalize`), {
                       method: 'PUT',
                       headers: { 
                         'Content-Type': 'application/json'

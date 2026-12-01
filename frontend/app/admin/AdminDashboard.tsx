@@ -4,6 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import PDFViewer from './PDFViewer';
 import { generateWAMessage } from '../../utils/whatsappHelper';
+import { apiUrl } from '@/utils/api';
 function QuickBlockForm() {
   const [formData, setFormData] = useState({ eventName: '', startDate: '', endDate: '', venueId: '' });
   const [loading, setLoading] = useState(false);
@@ -11,7 +12,7 @@ function QuickBlockForm() {
   const [venues, setVenues] = useState<any[]>([]);
 
   useEffect(() => {
-    fetch('http://localhost:5000/api/seed-data')
+    fetch(apiUrl('/api/seed-data'))
       .then(res => res.json())
       .then(data => {
         if (data.venue) {
@@ -27,7 +28,7 @@ function QuickBlockForm() {
     setLoading(true);
     setMsg('');
     try {
-      const res = await fetch('http://localhost:5000/api/schedules/quick-block', {
+      const res = await fetch(apiUrl('/api/schedules/quick-block'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -128,7 +129,7 @@ export default function AdminDashboard() {
   const handleDownloadPDF = async (bookingId: string) => {
     setDownloadingId(bookingId);
     try {
-      const res = await fetch(`http://localhost:5000/api/bookings/${bookingId}/pdf`, {
+      const res = await fetch(apiUrl(`/api/bookings/${bookingId}/pdf`), {
         credentials: 'include'
       });
       if (res.ok) {
@@ -154,7 +155,7 @@ export default function AdminDashboard() {
   const handleDownloadBAP = async (scheduleId: string, bookingCode: string) => {
     setDownloadingId(`bap-${scheduleId}`);
     try {
-      const res = await fetch(`http://localhost:5000/api/bap/${scheduleId}/download`, {
+      const res = await fetch(apiUrl(`/api/bap/${scheduleId}/download`), {
         credentials: 'include'
       });
       if (res.ok) {
@@ -178,14 +179,14 @@ export default function AdminDashboard() {
   };
 
   const fetchKycUsers = () => {
-    fetch('http://localhost:5000/api/users/kyc/pending', { credentials: 'include' })
+    fetch(apiUrl('/api/users/kyc/pending'), { credentials: 'include' })
       .then(res => res.json())
       .then(data => setPendingKycUsers(data.data || []))
       .catch(err => console.error(err));
   };
 
   const fetchSop = () => {
-    fetch('http://localhost:5000/api/settings/sop_text')
+    fetch(apiUrl('/api/settings/sop_text'))
       .then(res => res.json())
       .then(data => {
         if (data.data?.value) setSopText(data.data.value);
@@ -194,18 +195,18 @@ export default function AdminDashboard() {
   };
 
   const fetchBranding = () => {
-    fetch('http://localhost:5000/api/settings')
+    fetch(apiUrl('/api/settings'))
       .then(res => res.json())
       .then(data => {
         if (data.data) {
           setBrandingPrimary(data.data.brand_primary || 'Baruga');
           setBrandingSecondary(data.data.brand_secondary || 'Reserve');
-          setBrandingPreviewLogo(data.data.brand_logo ? `http://localhost:5000${data.data.brand_logo}` : null);
+          setBrandingPreviewLogo(data.data.brand_logo ? apiUrl(data.data.brand_logo) : null);
         }
       })
       .catch(err => console.error(err));
       
-    fetch('http://localhost:5000/api/settings/kode_klasifikasi_surat')
+    fetch(apiUrl('/api/settings/kode_klasifikasi_surat'))
       .then(res => res.json())
       .then(data => {
         if (data.data?.value) setKodeKlasifikasi(data.data.value);
@@ -232,7 +233,7 @@ export default function AdminDashboard() {
         formData.append('file', brandingLogo);
       }
 
-      const res = await fetch('http://localhost:5000/api/settings/branding', {
+      const res = await fetch(apiUrl('/api/settings/branding'), {
         method: 'PUT',
         credentials: 'include',
         body: formData,
@@ -254,7 +255,7 @@ export default function AdminDashboard() {
   const handleSaveSop = async () => {
     setSavingSop(true);
     try {
-      const res = await fetch('http://localhost:5000/api/settings/sop_text', {
+      const res = await fetch(apiUrl('/api/settings/sop_text'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: sopText }),
@@ -274,7 +275,7 @@ export default function AdminDashboard() {
   const handleSaveKlasifikasi = async () => {
     setSavingKlasifikasi(true);
     try {
-      const res = await fetch('http://localhost:5000/api/settings/kode_klasifikasi_surat', {
+      const res = await fetch(apiUrl('/api/settings/kode_klasifikasi_surat'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: kodeKlasifikasi }),
@@ -295,7 +296,7 @@ export default function AdminDashboard() {
 
   const handleVerifyKyc = async (id: string, status: 'VERIFIED' | 'REJECTED') => {
     try {
-      const res = await fetch(`http://localhost:5000/api/users/kyc/${id}/verify`, {
+      const res = await fetch(apiUrl(`/api/users/kyc/${id}/verify`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
@@ -331,7 +332,7 @@ export default function AdminDashboard() {
     if (debouncedSearch) query.append('search', debouncedSearch);
     if (activeTab !== 'all') query.append('status', activeTab);
 
-    fetch(`http://localhost:5000/api/bookings?${query.toString()}`, {
+    fetch(apiUrl(`/api/bookings?${query.toString()}`), {
       credentials: 'include'
     })
       .then(res => res.json())
@@ -367,10 +368,10 @@ export default function AdminDashboard() {
 
   const handleApprove = async (id: string) => {
     try {
-      const seedRes = await fetch('http://localhost:5000/api/seed-data');
+      const seedRes = await fetch(apiUrl('/api/seed-data'));
       const seedData = await seedRes.json();
       
-      const res = await fetch(`http://localhost:5000/api/bookings/${id}/approve`, {
+      const res = await fetch(apiUrl(`/api/bookings/${id}/approve`), {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json'
@@ -394,7 +395,7 @@ export default function AdminDashboard() {
     if (!rejectModalData) return;
 
     try {
-      const res = await fetch(`http://localhost:5000/api/bookings/${rejectModalData.id}/reject`, {
+      const res = await fetch(apiUrl(`/api/bookings/${rejectModalData.id}/reject`), {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json'
@@ -419,10 +420,10 @@ export default function AdminDashboard() {
 
   const handleRevoke = async (id: string) => {
     try {
-      const seedRes = await fetch('http://localhost:5000/api/seed-data');
+      const seedRes = await fetch(apiUrl('/api/seed-data'));
       const seedData = await seedRes.json();
       
-      const res = await fetch(`http://localhost:5000/api/bookings/${id}/revoke`, {
+      const res = await fetch(apiUrl(`/api/bookings/${id}/revoke`), {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json'
@@ -1032,7 +1033,7 @@ export default function AdminDashboard() {
                     <div className="bg-slate-100 border-b border-slate-200 p-3 flex justify-between items-center text-slate-600 text-sm">
                       <span className="font-mono truncate max-w-md">{reviewBooking.document_url.split('/').pop()}</span>
                       <a 
-                        href={`http://localhost:5000${encodeURI(reviewBooking.document_url)}`}
+                        href={apiUrl(encodeURI(reviewBooking.document_url))}
                         target="_blank" 
                         rel="noreferrer"
                         className="flex items-center gap-2 px-3 py-1.5 bg-blue-500 text-white font-medium rounded-lg hover:bg-blue-600 transition-colors shadow-sm"
@@ -1044,7 +1045,7 @@ export default function AdminDashboard() {
                       </a>
                     </div>
                     {/* PDF Viewer using dynamically imported component */}
-                    <PDFViewer url={`http://localhost:5000${encodeURI(reviewBooking.document_url)}`} />
+                    <PDFViewer url={apiUrl(encodeURI(reviewBooking.document_url))} />
                   </div>
                 ) : (
                   <div className="flex items-center justify-center h-full text-slate-500">

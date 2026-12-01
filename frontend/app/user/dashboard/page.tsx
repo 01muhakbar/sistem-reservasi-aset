@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
+import { apiUrl } from '@/utils/api';
 
 export default function UserDashboard() {
   const { user, isAuthenticated } = useAuth();
@@ -19,7 +20,7 @@ export default function UserDashboard() {
   };
 
   const fetchBookings = () => {
-    fetch('http://localhost:5000/api/bookings/my-bookings', {
+    fetch(apiUrl('/api/bookings/my-bookings'), {
       credentials: 'include'
     })
       .then(res => res.json())
@@ -56,7 +57,7 @@ export default function UserDashboard() {
 
   const handleDownloadPDF = async (id: string) => {
     try {
-      const res = await fetch(`http://localhost:5000/api/bookings/${id}/pdf`, {
+      const res = await fetch(apiUrl(`/api/bookings/${id}/pdf`), {
         credentials: 'include'
       });
       if (!res.ok) throw new Error('Gagal mengunduh PDF');
@@ -79,7 +80,7 @@ export default function UserDashboard() {
 
   const handleDownloadBAP = async (scheduleId: string, bookingCode: string) => {
     try {
-      const res = await fetch(`http://localhost:5000/api/bap/${scheduleId}/download`, {
+      const res = await fetch(apiUrl(`/api/bap/${scheduleId}/download`), {
         credentials: 'include'
       });
       if (!res.ok) throw new Error('Gagal mengunduh BAP');

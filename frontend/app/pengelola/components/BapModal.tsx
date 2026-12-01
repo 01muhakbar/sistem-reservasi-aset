@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import SignatureCanvas from 'react-signature-canvas';
+import { apiUrl } from '@/utils/api';
 
 export default function BapModal({ schedule, onClose }: { schedule: any, onClose: () => void }) {
   const [statusKerusakan, setStatusKerusakan] = useState<'AMAN' | 'RUSAK RINGAN' | 'RUSAK BERAT'>('AMAN');
@@ -24,7 +25,7 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
     const signatureData = sigCanvas.current.getTrimmedCanvas().toDataURL('image/png');
 
     try {
-      const res = await fetch('http://localhost:5000/api/bap/init', {
+      const res = await fetch(apiUrl('/api/bap/init'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

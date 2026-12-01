@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '../../../contexts/AuthContext';
+import { apiUrl } from '@/utils/api';
 
 export default function TrackPage() {
   const { id } = useParams();
@@ -23,7 +24,7 @@ export default function TrackPage() {
     setIsLoading(true);
     setTrackError('');
     try {
-      const res = await fetch(`http://localhost:5000/api/bookings/track/${trackCode}`);
+      const res = await fetch(apiUrl(`/api/bookings/track/${trackCode}`));
       const data = await res.json();
       
       if (res.ok) {
@@ -140,7 +141,7 @@ export default function TrackPage() {
                   <button 
                     onClick={async () => {
                       try {
-                        const res = await fetch(`http://localhost:5000/api/bookings/${trackResult.id}/pdf`, {
+                        const res = await fetch(apiUrl(`/api/bookings/${trackResult.id}/pdf`), {
                           credentials: 'include'
                         });
                         if (res.ok) {

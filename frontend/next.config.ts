@@ -1,11 +1,17 @@
 import type { NextConfig } from "next";
 
+const backendInternalUrl = (
+  process.env.BACKEND_INTERNAL_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  'http://localhost:5000'
+).replace(/\/+$/, '');
+
 const nextConfig: NextConfig = {
   async rewrites() {
     return [
       {
         source: '/uploads/:path*',
-        destination: 'http://localhost:5000/uploads/:path*'
+        destination: `${backendInternalUrl}/uploads/:path*`
       }
     ];
   }

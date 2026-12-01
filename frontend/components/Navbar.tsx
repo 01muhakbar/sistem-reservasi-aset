@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
+import { apiUrl } from '@/utils/api';
 
 function NotificationBell() {
   const [unreadCount, setUnreadCount] = useState(0);
@@ -14,7 +15,7 @@ function NotificationBell() {
 
   useEffect(() => {
     // Initial fetch
-    fetch('http://localhost:5000/api/notifications', { credentials: 'include' })
+    fetch(apiUrl('/api/notifications'), { credentials: 'include' })
       .then(res => res.json())
       .then(data => {
         if (data.data) {
@@ -25,7 +26,7 @@ function NotificationBell() {
       .catch(err => console.error(err));
 
     // SSE Stream
-    const eventSource = new EventSource('http://localhost:5000/api/notifications/stream', { withCredentials: true });
+    const eventSource = new EventSource(apiUrl('/api/notifications/stream'), { withCredentials: true });
     
     eventSource.onmessage = (event) => {
       try {
@@ -58,7 +59,7 @@ function NotificationBell() {
 
   const handleRead = async (id: string, url: string) => {
     try {
-      await fetch(`http://localhost:5000/api/notifications/${id}/read`, {
+      await fetch(apiUrl(`/api/notifications/${id}/read`), {
         method: 'PATCH',
         credentials: 'include'
       });
@@ -74,7 +75,7 @@ function NotificationBell() {
   const handleDelete = async (e: React.MouseEvent, id: string, isRead: boolean) => {
     e.stopPropagation();
     try {
-      await fetch(`http://localhost:5000/api/notifications/${id}`, {
+      await fetch(apiUrl(`/api/notifications/${id}`), {
         method: 'DELETE',
         credentials: 'include'
       });
@@ -95,7 +96,7 @@ function NotificationBell() {
       setUnreadCount(0);
       setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
       try {
-        await fetch('http://localhost:5000/api/notifications/read-all', {
+        await fetch(apiUrl('/api/notifications/read-all'), {
           method: 'PATCH',
           credentials: 'include'
         });
@@ -169,7 +170,7 @@ export default function Navbar() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
         <div className="flex items-center gap-3">
           {settings.brand_logo ? (
-            <img src={`http://localhost:5000${settings.brand_logo}`} alt="Logo" className="w-10 h-10 object-contain rounded-full shadow-lg" />
+            <img src={apiUrl(settings.brand_logo)} alt="Logo" className="w-10 h-10 object-contain rounded-full shadow-lg" />
           ) : (
             <div className="w-10 h-10 rounded-full premium-gradient flex items-center justify-center font-bold shadow-lg">
               {settings.brand_primary.substring(0, 3).toUpperCase()}

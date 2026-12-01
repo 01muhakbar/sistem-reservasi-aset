@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { apiUrl } from '@/utils/api';
 
 export default function GatepassModal({ schedule, onClose }: { schedule: any, onClose: () => void }) {
   const [vendors, setVendors] = useState<any[]>(schedule.booking?.vendors || []);
@@ -8,7 +9,7 @@ export default function GatepassModal({ schedule, onClose }: { schedule: any, on
   const handleDownloadPDF = async () => {
     setIsDownloading(true);
     try {
-      const res = await fetch(`http://localhost:5000/api/bookings/${schedule.booking_id}/pdf`, {
+      const res = await fetch(apiUrl(`/api/bookings/${schedule.booking_id}/pdf`), {
         credentials: 'include'
       });
       if (res.ok) {
@@ -33,7 +34,7 @@ export default function GatepassModal({ schedule, onClose }: { schedule: any, on
   const handleVendorStatusChange = async (vendor: any, newStatus: 'DI_LOKASI' | 'SELESAI') => {
     setLoadingId(vendor.id);
     try {
-      const res = await fetch(`http://localhost:5000/api/operations/vendors/${vendor.id}/status`, {
+      const res = await fetch(apiUrl(`/api/operations/vendors/${vendor.id}/status`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ check_in_status: newStatus }),

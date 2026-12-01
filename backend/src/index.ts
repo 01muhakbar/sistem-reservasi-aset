@@ -6,6 +6,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import cookieParser from 'cookie-parser';
+import { CORS_ORIGINS } from './config/env';
 
 dotenv.config();
 
@@ -45,23 +46,31 @@ prisma.$use(async (params, next) => {
 
 const PORT = process.env.PORT || 5000;
 
+if (process.env.NODE_ENV === 'production' || process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+}
+
 app.use(cors({
-  origin: 'http://localhost:3000',
+  origin: CORS_ORIGINS,
   credentials: true,
 }));
 app.use(express.json());
 app.use(cookieParser());
-app.use('/uploads', express.static(path.join(__dirname, '../../uploads')));
-app.use('/uploads/bap', express.static(path.join(__dirname, '../../uploads/bap')));
+const uploadDir = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : process.env.NODE_ENV === 'production'
+    ? path.resolve(process.cwd(), 'uploads')
+    : path.join(__dirname, '../../uploads');
+const bapUploadDir = path.join(uploadDir, 'bap');
+const brandingUploadDir = path.join(uploadDir, 'branding');
 
-// Ensure uploads directory exists
-const uploadDir = path.join(__dirname, '../../uploads');
+app.use('/uploads', express.static(uploadDir));
+app.use('/uploads/bap', express.static(bapUploadDir));
+
+// Ensure uploads directories exist
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
-
-// Ensure branding uploads directory exists
-const brandingUploadDir = path.join(__dirname, '../../uploads/branding');
 if (!fs.existsSync(brandingUploadDir)) {
   fs.mkdirSync(brandingUploadDir, { recursive: true });
 }

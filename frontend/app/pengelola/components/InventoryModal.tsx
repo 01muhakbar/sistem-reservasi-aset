@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiUrl } from '@/utils/api';
 
 export default function InventoryModal({ schedule, onClose }: { schedule: any, onClose: () => void }) {
   const [inventories, setInventories] = useState<any[]>([]);
@@ -21,7 +22,7 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
 
   const fetchInventories = async () => {
     try {
-      const res = await fetch('http://localhost:5000/api/operations/inventories', { credentials: 'include' });
+      const res = await fetch(apiUrl('/api/operations/inventories'), { credentials: 'include' });
       const data = await res.json();
       if (res.ok) setInventories(data.data || []);
     } catch (err) {
@@ -38,7 +39,7 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
     setError('');
     setSuccessMsg('');
     try {
-      const res = await fetch('http://localhost:5000/api/operations/inventories/allocate', {
+      const res = await fetch(apiUrl('/api/operations/inventories/allocate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

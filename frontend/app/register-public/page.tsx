@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { apiUrl } from '@/utils/api';
 
 export default function RegisterPublicPage() {
   const [formData, setFormData] = useState({ name: '', email: '', password: '' });
@@ -27,7 +28,7 @@ export default function RegisterPublicPage() {
       const formDataUpload = new FormData();
       formDataUpload.append('file', file);
       
-      const uploadRes = await fetch('http://localhost:5000/api/upload', {
+      const uploadRes = await fetch(apiUrl('/api/upload'), {
         method: 'POST',
         body: formDataUpload,
         credentials: 'include'
@@ -38,7 +39,7 @@ export default function RegisterPublicPage() {
       const identity_doc_url = uploadData.data.url;
 
       // 2. Register
-      const res = await fetch('http://localhost:5000/api/auth/register-public', {
+      const res = await fetch(apiUrl('/api/auth/register-public'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...formData, identity_doc_url }),
