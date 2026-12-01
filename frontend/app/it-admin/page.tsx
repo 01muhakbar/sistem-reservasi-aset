@@ -22,7 +22,7 @@ export default function ItAdminPage() {
   const router = useRouter();
 
   const [tab, setTab] = useState<'settings' | 'users' | 'audit'>('settings');
-  const [settingsTab, setSettingsTab] = useState<'sop' | 'branding' | 'tata_naskah'>('sop');
+  const [settingsTab, setSettingsTab] = useState<'sop' | 'branding' | 'tata_naskah' | 'smtp'>('sop');
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
     message: '',
@@ -39,6 +39,8 @@ export default function ItAdminPage() {
   const [savingBranding, setSavingBranding] = useState(false);
   const [kodeKlasifikasi, setKodeKlasifikasi] = useState('UN.4.1.6.3/BRG.TA.03.06');
   const [savingKlasifikasi, setSavingKlasifikasi] = useState(false);
+  const [smtpTestEmail, setSmtpTestEmail] = useState('');
+  const [testingSmtp, setTestingSmtp] = useState(false);
 
   // User management states
   const [usersList, setUsersList] = useState<any[]>([]);
@@ -190,6 +192,25 @@ export default function ItAdminPage() {
     setSavingKlasifikasi(false);
   };
 
+  const handleTestSmtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTestingSmtp(true);
+    try {
+      const res = await fetch(apiUrl('/api/it-admin/test-smtp'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ to_email: smtpTestEmail }),
+      });
+      const data = await res.json();
+      if (res.ok) showToast(data.message || 'Email uji SMTP berhasil dikirim.');
+      else showToast(data.error || 'Gagal mengirim email uji SMTP.', 'error');
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setTestingSmtp(false);
+  };
+
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreatingStaff(true);
@@ -305,6 +326,12 @@ export default function ItAdminPage() {
             >
               Tata Naskah Dinas
             </button>
+            <button
+              onClick={() => setSettingsTab('smtp')}
+              className={`pb-2 font-bold ${settingsTab === 'smtp' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
+            >
+              Uji SMTP Email
+            </button>
           </div>
 
           {settingsTab === 'sop' && (
@@ -400,6 +427,34 @@ export default function ItAdminPage() {
                 </button>
               </div>
             </div>
+          )}
+
+          {settingsTab === 'smtp' && (
+            <form onSubmit={handleTestSmtp} className="space-y-4">
+              <p className="text-slate-400 text-sm">
+                Uji koneksi server SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` di Environment Variables Hostinger) untuk memastikan email Lupa Kata Sandi terkirim.
+              </p>
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-2">Kirim Email Uji Ke</label>
+                <input
+                  type="email"
+                  required
+                  value={smtpTestEmail}
+                  onChange={(e) => setSmtpTestEmail(e.target.value)}
+                  placeholder="emailanda@gmail.com"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={testingSmtp || !smtpTestEmail}
+                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                >
+                  {testingSmtp ? 'Mengirim...' : 'Kirim Email Tes SMTP'}
+                </button>
+              </div>
+            </form>
           )}
         </div>
       )}

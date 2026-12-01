@@ -78,9 +78,9 @@ export default function ResetPasswordPage() {
           <div>
             <label className="block text-sm font-medium text-slate-300 mb-1.5">Kata Sandi Baru</label>
             <input 
-              type="password" required
+              type="password" required minLength={8}
               className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-              placeholder="••••••••"
+              placeholder="Minimal 8 karakter"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={!token || !!message}
@@ -89,9 +89,9 @@ export default function ResetPasswordPage() {
           <div>
             <label className="block text-sm font-medium text-slate-300 mb-1.5">Konfirmasi Kata Sandi Baru</label>
             <input 
-              type="password" required
+              type="password" required minLength={8}
               className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-              placeholder="••••••••"
+              placeholder="Minimal 8 karakter"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               disabled={!token || !!message}

@@ -2,6 +2,7 @@ import { KycStatus, PrismaClient, Role } from '@prisma/client';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { recordAuditLog } from '../services/audit.service';
+import { sendSmtpTestEmail } from '../services/mail.service';
 
 const prisma = new PrismaClient();
 const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
@@ -176,5 +177,36 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
     res.status(200).json({ message: 'Akses pengguna berhasil diperbarui.', data: updatedUser });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memperbarui akses pengguna.' });
+  }
+};
+
+// POST /api/it-admin/test-smtp
+export const testSmtpConnection = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const { to_email } = req.body;
+
+    if (!to_email) {
+      res.status(400).json({ error: 'Alamat email tujuan (to_email) wajib diisi.' });
+      return;
+    }
+
+    const result = await sendSmtpTestEmail(String(to_email));
+
+    await recordAuditLog(prisma, {
+      actorId,
+      action: 'TEST_SMTP',
+      targetEntity: 'SystemConfig',
+      targetId: 'smtp',
+      newValue: { to_email, host: result.host, port: result.port },
+      req,
+    });
+
+    res.status(200).json({
+      message: `Email uji berhasil dikirim ke ${to_email} via ${result.host}:${result.port}.`,
+      data: result,
+    });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message || 'Gagal menghubungkan ke server SMTP.' });
   }
 };

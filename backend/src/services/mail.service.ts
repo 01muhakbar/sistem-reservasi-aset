@@ -1,5 +1,18 @@
 import nodemailer from 'nodemailer';
 
+function getSmtpConfig() {
+  const host = process.env.SMTP_HOST?.trim();
+  const port = Number(process.env.SMTP_PORT || 465);
+  const secure = process.env.SMTP_SECURE !== undefined
+    ? process.env.SMTP_SECURE === 'true'
+    : port === 465;
+  const user = process.env.SMTP_USER?.trim();
+  const pass = process.env.SMTP_PASS;
+  const from = process.env.SMTP_FROM?.trim() || user || 'noreply@baruga-unhas.ac.id';
+
+  return { host, port, secure, user, pass, from };
+}
+
 /**
  * Sends a password recovery email via configured SMTP credentials.
  * Falls back to safe dev-only logging when SMTP is unconfigured locally.
@@ -9,12 +22,7 @@ export async function sendPasswordResetEmail(
   recipientName: string,
   resetLink: string
 ): Promise<void> {
-  const host = process.env.SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT || 587);
-  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  const from = process.env.SMTP_FROM || user || 'noreply@baruga-unhas.ac.id';
+  const { host, port, secure, user, pass, from } = getSmtpConfig();
 
   if (!host || !user || !pass) {
     if (process.env.NODE_ENV !== 'production') {
@@ -52,4 +60,32 @@ export async function sendPasswordResetEmail(
       </div>
     `,
   });
+}
+
+/**
+ * Verifies SMTP connectivity and sends a diagnostic test email (IT Admin only).
+ */
+export async function sendSmtpTestEmail(toEmail: string): Promise<{ host: string; port: number; secure: boolean }> {
+  const { host, port, secure, user, pass, from } = getSmtpConfig();
+
+  if (!host || !user || !pass) {
+    throw new Error('Variabel SMTP_HOST, SMTP_USER, dan SMTP_PASS belum diisi di Environment Variables server.');
+  }
+
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+  });
+
+  await transporter.verify();
+  await transporter.sendMail({
+    from,
+    to: toEmail,
+    subject: 'Uji Koneksi SMTP - Baruga Reserve',
+    text: `Koneksi SMTP berhasil! Host: ${host}:${port} (secure=${secure}).`,
+  });
+
+  return { host, port, secure };
 }

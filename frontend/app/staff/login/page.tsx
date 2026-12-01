@@ -64,7 +64,7 @@ export default function StaffLoginPage() {
             🛡️
           </div>
           <h2 className="text-2xl font-bold text-white mb-2">Portal Pengelola & Staf Baruga</h2>
-          <p className="text-slate-400 text-sm">Akses khusus Kasubdit dan Pengelola Fasilitas.</p>
+          <p className="text-slate-400 text-sm">Akses khusus Kasubdit, Pengelola, IT Admin, dan Auditor.</p>
         </div>
 
         {error && (
@@ -96,6 +96,11 @@ export default function StaffLoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
+            <div className="text-right mt-2">
+              <Link href="/forgot-password" className="text-sm text-blue-400 hover:text-blue-300 transition-colors">
+                Lupa Kata Sandi?
+              </Link>
+            </div>
           </div>
 
           <button
