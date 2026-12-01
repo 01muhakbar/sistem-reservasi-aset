@@ -85,6 +85,25 @@ async function main() {
     }
   });
   console.log('Inventories created');
+  // System Settings Seed
+  await prisma.systemSettings.upsert({
+    where: { key: 'brand_primary' },
+    update: {},
+    create: {
+      key: 'brand_primary',
+      value: 'Baruga'
+    }
+  });
+
+  await prisma.systemSettings.upsert({
+    where: { key: 'brand_secondary' },
+    update: {},
+    create: {
+      key: 'brand_secondary',
+      value: 'Reserve'
+    }
+  });
+  console.log('SystemSettings seeded');
 
   console.log('Seeding completed!');
 }

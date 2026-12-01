@@ -3,10 +3,24 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import PDFViewer from './PDFViewer';
+import { generateWAMessage } from '../../utils/whatsappHelper';
 function QuickBlockForm() {
-  const [formData, setFormData] = useState({ eventName: '', startDate: '', endDate: '', venueId: 'VENUE-01' });
+  const [formData, setFormData] = useState({ eventName: '', startDate: '', endDate: '', venueId: '' });
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
+  const [venues, setVenues] = useState<any[]>([]);
+
+  useEffect(() => {
+    fetch('http://localhost:5000/api/seed-data')
+      .then(res => res.json())
+      .then(data => {
+        if (data.venue) {
+          setVenues([data.venue]);
+          setFormData(prev => ({ ...prev, venueId: data.venue.id }));
+        }
+      })
+      .catch(err => console.error(err));
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,7 +41,7 @@ function QuickBlockForm() {
       const data = await res.json();
       if (res.ok) {
         setMsg('Berhasil mengunci tanggal institusi.');
-        setFormData({ eventName: '', startDate: '', endDate: '', venueId: 'VENUE-01' });
+        setFormData({ eventName: '', startDate: '', endDate: '', venueId: venues[0]?.id || '' });
       } else {
         setMsg(data.error || 'Terjadi kesalahan.');
       }
@@ -43,7 +57,10 @@ function QuickBlockForm() {
       <div>
         <label className="block text-sm text-slate-300 mb-1">Pilih Fasilitas</label>
         <select className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white" value={formData.venueId} onChange={e => setFormData({...formData, venueId: e.target.value})}>
-          <option value="VENUE-01">Gedung Baruga A.P. Pettarani</option>
+          {venues.map(v => (
+            <option key={v.id} value={v.id}>{v.name}</option>
+          ))}
+          {venues.length === 0 && <option value="">Memuat...</option>}
         </select>
       </div>
       <div>
@@ -68,7 +85,7 @@ function QuickBlockForm() {
 }
 
 export default function AdminDashboard() {
-  const { user, token, isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
@@ -91,9 +108,20 @@ export default function AdminDashboard() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [activeTab, setActiveTab] = useState('all');
   const [revokeDropdownOpen, setRevokeDropdownOpen] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'bookings' | 'kyc' | 'sop'>('bookings');
+  const [viewMode, setViewMode] = useState<'bookings' | 'kyc' | 'settings' | 'quickblock'>('bookings');
+  
+  // Settings Mode States
+  const [settingsTab, setSettingsTab] = useState<'sop' | 'branding' | 'tata_naskah'>('sop');
   const [sopText, setSopText] = useState('');
   const [savingSop, setSavingSop] = useState(false);
+  const [brandingPrimary, setBrandingPrimary] = useState('Baruga');
+  const [brandingSecondary, setBrandingSecondary] = useState('Reserve');
+  const [brandingLogo, setBrandingLogo] = useState<File | null>(null);
+  const [brandingPreviewLogo, setBrandingPreviewLogo] = useState<string | null>(null);
+  const [savingBranding, setSavingBranding] = useState(false);
+  const [kodeKlasifikasi, setKodeKlasifikasi] = useState('UN.4.1.6.3/BRG.TA.03.06');
+  const [savingKlasifikasi, setSavingKlasifikasi] = useState(false);
+  
   const [pendingKycUsers, setPendingKycUsers] = useState<any[]>([]);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
@@ -123,6 +151,32 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleDownloadBAP = async (scheduleId: string, bookingCode: string) => {
+    setDownloadingId(`bap-${scheduleId}`);
+    try {
+      const res = await fetch(`http://localhost:5000/api/bap/${scheduleId}/download`, {
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `BAP_${bookingCode}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast('BAP berhasil diunduh.', 'success');
+      } else {
+        showToast('Gagal memuat BAP. Pastikan BAP telah diselesaikan.', 'error');
+      }
+    } catch (e) {
+      showToast('Terjadi kesalahan jaringan saat mengunduh BAP.', 'error');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const fetchKycUsers = () => {
     fetch('http://localhost:5000/api/users/kyc/pending', { credentials: 'include' })
       .then(res => res.json())
@@ -139,10 +193,63 @@ export default function AdminDashboard() {
       .catch(err => console.error(err));
   };
 
+  const fetchBranding = () => {
+    fetch('http://localhost:5000/api/settings')
+      .then(res => res.json())
+      .then(data => {
+        if (data.data) {
+          setBrandingPrimary(data.data.brand_primary || 'Baruga');
+          setBrandingSecondary(data.data.brand_secondary || 'Reserve');
+          setBrandingPreviewLogo(data.data.brand_logo ? `http://localhost:5000${data.data.brand_logo}` : null);
+        }
+      })
+      .catch(err => console.error(err));
+      
+    fetch('http://localhost:5000/api/settings/kode_klasifikasi_surat')
+      .then(res => res.json())
+      .then(data => {
+        if (data.data?.value) setKodeKlasifikasi(data.data.value);
+      })
+      .catch(err => console.error(err));
+  };
+
   useEffect(() => {
     if (viewMode === 'kyc') fetchKycUsers();
-    if (viewMode === 'sop') fetchSop();
+    if (viewMode === 'settings') {
+      fetchSop();
+      fetchBranding();
+    }
   }, [viewMode]);
+
+  const handleSaveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingBranding(true);
+    try {
+      const formData = new FormData();
+      formData.append('brand_primary', brandingPrimary);
+      formData.append('brand_secondary', brandingSecondary);
+      if (brandingLogo) {
+        formData.append('file', brandingLogo);
+      }
+
+      const res = await fetch('http://localhost:5000/api/settings/branding', {
+        method: 'PUT',
+        credentials: 'include',
+        body: formData,
+      });
+
+      if (res.ok) {
+        setToast({ show: true, message: 'Jenama berhasil diperbarui! Silakan refresh halaman.', type: 'success' });
+        setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
+      } else {
+        throw new Error('Gagal menyimpan.');
+      }
+    } catch (err) {
+      setToast({ show: true, message: 'Gagal memperbarui identitas jenama.', type: 'error' });
+      setTimeout(() => setToast({ show: false, message: '', type: 'error' }), 3000);
+    }
+    setSavingBranding(false);
+  };
 
   const handleSaveSop = async () => {
     setSavingSop(true);
@@ -162,6 +269,28 @@ export default function AdminDashboard() {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
     setSavingSop(false);
+  };
+
+  const handleSaveKlasifikasi = async () => {
+    setSavingKlasifikasi(true);
+    try {
+      const res = await fetch('http://localhost:5000/api/settings/kode_klasifikasi_surat', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: kodeKlasifikasi }),
+        credentials: 'include'
+      });
+      if (res.ok) {
+        setToast({ show: true, message: 'Kode klasifikasi berhasil disimpan.', type: 'success' });
+        setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
+      } else {
+        throw new Error('Gagal');
+      }
+    } catch {
+      setToast({ show: true, message: 'Gagal menyimpan kode klasifikasi.', type: 'error' });
+      setTimeout(() => setToast({ show: false, message: '', type: 'error' }), 3000);
+    }
+    setSavingKlasifikasi(false);
   };
 
   const handleVerifyKyc = async (id: string, status: 'VERIFIED' | 'REJECTED') => {
@@ -218,6 +347,19 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     fetchBookings();
+  }, [debouncedSearch, activeTab]);
+
+  useEffect(() => {
+    const handleSystemDataUpdated = () => {
+      fetchBookings();
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('systemDataUpdated', handleSystemDataUpdated);
+      return () => {
+        window.removeEventListener('systemDataUpdated', handleSystemDataUpdated);
+      };
+    }
   }, [debouncedSearch, activeTab]);
 
   const pendingCount = bookings.filter(b => b.status === 'pending').length;
@@ -338,10 +480,10 @@ export default function AdminDashboard() {
           Verifikasi Akun Eksternal {pendingKycUsers.length > 0 && <span className="ml-2 bg-red-500 text-white text-xs px-2 py-0.5 rounded-full">{pendingKycUsers.length}</span>}
         </button>
         <button 
-          onClick={() => setViewMode('sop')}
-          className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'sop' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
+          onClick={() => setViewMode('settings')}
+          className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'settings' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
         >
-          Pengaturan SOP
+          Pengaturan Sistem
         </button>
         <button 
           onClick={() => setViewMode('quickblock')}
@@ -351,27 +493,153 @@ export default function AdminDashboard() {
         </button>
       </div>
 
-      {viewMode === 'sop' ? (
+      {viewMode === 'settings' ? (
         <div className="glass-card rounded-2xl p-6">
-          <h2 className="text-xl font-bold text-white mb-2">Kelola SOP & Tata Tertib</h2>
-          <p className="text-slate-400 mb-6 text-sm">Gunakan format <a href="https://www.markdownguide.org/basic-syntax/" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">Markdown</a> untuk menebalkan teks atau membuat daftar. Perubahan akan langsung terlihat di halaman Pengajuan Reservasi.</p>
-          
-          <textarea
-            value={sopText}
-            onChange={(e) => setSopText(e.target.value)}
-            className="w-full h-96 bg-slate-900 border border-slate-700 rounded-xl p-4 text-slate-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent custom-scrollbar mb-4"
-            placeholder="Ketik SOP di sini..."
-          />
-          
-          <div className="flex justify-end">
-            <button
-              onClick={handleSaveSop}
-              disabled={savingSop}
-              className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
+          <div className="flex gap-4 mb-6 border-b border-slate-700 pb-2">
+            <button 
+              onClick={() => setSettingsTab('sop')}
+              className={`pb-2 font-bold ${settingsTab === 'sop' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
-              {savingSop ? 'Menyimpan...' : 'Simpan Perubahan'}
+              Pengaturan SOP
+            </button>
+            <button 
+              onClick={() => setSettingsTab('branding')}
+              className={`pb-2 font-bold ${settingsTab === 'branding' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
+            >
+              Identitas Jenama (Branding)
+            </button>
+            <button 
+              onClick={() => setSettingsTab('tata_naskah')}
+              className={`pb-2 font-bold ${settingsTab === 'tata_naskah' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
+            >
+              Tata Naskah Dinas
             </button>
           </div>
+
+          {settingsTab === 'sop' && (
+            <div>
+              <p className="text-slate-400 mb-6 text-sm">Gunakan format <a href="https://www.markdownguide.org/basic-syntax/" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">Markdown</a> untuk menebalkan teks atau membuat daftar. Perubahan akan langsung terlihat di halaman Pengajuan Reservasi.</p>
+              
+              <textarea
+                value={sopText}
+                onChange={(e) => setSopText(e.target.value)}
+                className="w-full h-96 bg-slate-900 border border-slate-700 rounded-xl p-4 text-slate-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent custom-scrollbar mb-4"
+                placeholder="Ketik SOP di sini..."
+              />
+              
+              <div className="flex justify-end">
+                <button
+                  onClick={handleSaveSop}
+                  disabled={savingSop}
+                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
+                >
+                  {savingSop ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {settingsTab === 'branding' && (
+            <div className="space-y-6">
+              <p className="text-slate-400 text-sm">Atur identitas jenama (branding) platform di sini. Preview akan terlihat secara langsung (real-time) di kotak bawah ini.</p>
+              
+              <div className="bg-slate-900 border border-slate-700 p-6 rounded-2xl">
+                <h3 className="text-sm font-bold text-slate-300 mb-4 uppercase tracking-wider">Live Preview Navbar</h3>
+                <div className="bg-[#0F172A] border border-slate-700 rounded-xl p-4 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    {brandingPreviewLogo ? (
+                      <img src={brandingPreviewLogo} alt="Logo Preview" className="w-10 h-10 object-contain rounded-full shadow-lg" />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full premium-gradient flex items-center justify-center font-bold shadow-lg">
+                        {brandingPrimary.substring(0, 3).toUpperCase()}
+                      </div>
+                    )}
+                    <h1 className="text-xl font-bold tracking-tight text-white">{brandingPrimary} <span className="premium-text-gradient">{brandingSecondary}</span></h1>
+                  </div>
+                  <div className="hidden md:flex gap-4 text-slate-400 text-sm">
+                    <span>Menu 1</span>
+                    <span>Menu 2</span>
+                  </div>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveBranding} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Teks Jenama Utama</label>
+                  <input
+                    type="text"
+                    required
+                    value={brandingPrimary}
+                    onChange={(e) => setBrandingPrimary(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Teks Jenama Sekunder</label>
+                  <input
+                    type="text"
+                    required
+                    value={brandingSecondary}
+                    onChange={(e) => setBrandingSecondary(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Logo Jenama (Maks 2MB, format PNG/SVG/JPG)</label>
+                  <input
+                    type="file"
+                    accept=".png, .svg, .jpg, .jpeg"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        setBrandingLogo(file);
+                        const objectUrl = URL.createObjectURL(file);
+                        setBrandingPreviewLogo(objectUrl);
+                      }
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-slate-800 file:text-blue-400 hover:file:bg-slate-700"
+                  />
+                </div>
+                <div className="flex justify-end pt-4">
+                  <button
+                    type="submit"
+                    disabled={savingBranding}
+                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
+                  >
+                    {savingBranding ? 'Menyimpan...' : 'Simpan Permanen'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {settingsTab === 'tata_naskah' && (
+            <div>
+              <p className="text-slate-400 mb-6 text-sm">Sesuaikan Kode Klasifikasi Tata Naskah Dinas untuk dokumen legalitas otomatis (Surat Izin dan BAP).</p>
+              
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-slate-300 mb-2">Kode Klasifikasi Institusi</label>
+                <input
+                  type="text"
+                  value={kodeKlasifikasi}
+                  onChange={(e) => setKodeKlasifikasi(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  placeholder="Contoh: UN.4.1.6.3/BRG.TA.03.06"
+                />
+                <p className="text-xs text-slate-500 mt-2">Nomor urut akan di-generate otomatis oleh sistem (contoh: 001/{kodeKlasifikasi || 'UN...'})</p>
+              </div>
+              
+              <div className="flex justify-end">
+                <button
+                  onClick={handleSaveKlasifikasi}
+                  disabled={savingKlasifikasi}
+                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
+                >
+                  {savingKlasifikasi ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : viewMode === 'kyc' ? (
         <div className="glass-card rounded-2xl">
@@ -445,7 +713,7 @@ export default function AdminDashboard() {
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-800/50 border-b border-slate-700">
-              <th className="text-left p-4 font-semibold text-slate-300 rounded-tl-2xl">Unified ID</th>
+              <th className="text-left p-4 font-semibold text-slate-300 rounded-tl-2xl">Nomor Registrasi / Surat</th>
               <th className="text-left p-4 font-semibold text-slate-300">Kegiatan</th>
               <th className="text-left p-4 font-semibold text-slate-300">Dokumen</th>
               <th className="text-left p-4 font-semibold text-slate-300">Detail Jadwal Bundling</th>
@@ -455,15 +723,52 @@ export default function AdminDashboard() {
           </thead>
           <tbody className="divide-y divide-slate-800/50">
             {bookings.map((booking) => {
-              const mainSchedule = booking.schedules?.find((s: any) => s.usage_type === 'main_event_fullday');
+              const mainSchedules = booking.schedules?.filter((s: any) => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday') || [];
+              mainSchedules.sort((a: any, b: any) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime());
               const rehearsalSchedule = booking.schedules?.find((s: any) => s.usage_type === 'gladi_timeslot');
+              
+              let hariHText = '-';
+              if (mainSchedules.length > 0 || booking.event_start_date) {
+                const actualStart = booking.actual_event_start || '08:00';
+                const actualEnd = booking.actual_event_end || '17:00';
+                const startD = mainSchedules.length > 0 ? new Date(mainSchedules[0].start_time) : new Date(booking.event_start_date);
+                const endD = mainSchedules.length > 0 ? new Date(mainSchedules[mainSchedules.length - 1].start_time) : (booking.event_end_date ? new Date(booking.event_end_date) : startD);
+                const isSameDay = startD.toDateString() === endD.toDateString();
+                const formatOptions: Intl.DateTimeFormatOptions = { day: '2-digit', month: 'long', year: 'numeric' };
+                
+                if (isSameDay) {
+                  hariHText = `${startD.toLocaleDateString('id-ID', formatOptions)} (Blokir Penuh) | Acara: ${actualStart} - ${actualEnd} WITA`;
+                } else {
+                  hariHText = `${startD.toLocaleDateString('id-ID', formatOptions)} s/d ${endD.toLocaleDateString('id-ID', formatOptions)} (${actualStart} - ${actualEnd} WITA)`;
+                }
+              }
               
               return (
               <tr key={booking.id} className="hover:bg-slate-800/30 transition-colors">
                 <td className="p-4">
-                  <span className="font-mono text-sm text-blue-400 bg-blue-400/10 px-2 py-1 rounded">
-                    {booking.booking_code}
-                  </span>
+                  <div className="flex flex-col gap-1">
+                    <button 
+                      onClick={() => {
+                        const text = booking.nomor_surat || (booking.status === 'pending' || booking.status === 'pending_reschedule' ? 'Menunggu Persetujuan' : 'Belum Diterbitkan');
+                        navigator.clipboard.writeText(text);
+                        showToast('Nomor disalin!', 'success');
+                      }}
+                      className="font-mono text-sm text-blue-400 bg-blue-400/10 hover:bg-blue-400/20 px-2 py-1 rounded w-fit text-left cursor-copy transition-colors focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      title="Salin Nomor Registrasi / Surat"
+                    >
+                      {booking.nomor_surat ? booking.nomor_surat : (booking.status === 'pending' || booking.status === 'pending_reschedule' ? 'Menunggu Persetujuan' : 'Belum Diterbitkan')}
+                    </button>
+                    <button 
+                      onClick={() => {
+                        navigator.clipboard.writeText(booking.booking_code);
+                        showToast('ID Tiket disalin!', 'success');
+                      }}
+                      className="text-[10px] text-slate-500 hover:text-slate-300 font-mono text-left cursor-copy transition-colors focus:outline-none"
+                      title="Salin ID Tiket"
+                    >
+                      ID Tiket: {booking.booking_code}
+                    </button>
+                  </div>
                 </td>
                 <td className="p-4">
                   <p className="font-semibold flex items-center gap-2">
@@ -502,6 +807,19 @@ export default function AdminDashboard() {
                       >
                         {downloadingId === booking.id ? 'Mengunduh...' : '📥 Unduh Surat Izin'}
                       </button>
+                      
+                      {booking.schedules?.some((s: any) => s.bap_status === 'COMPLETED') && (
+                        <button 
+                          onClick={() => {
+                            const completedSchedule = booking.schedules.find((s: any) => s.bap_status === 'COMPLETED');
+                            if (completedSchedule) handleDownloadBAP(completedSchedule.id, booking.booking_code);
+                          }}
+                          disabled={downloadingId === `bap-${booking.schedules.find((s: any) => s.bap_status === 'COMPLETED')?.id}`}
+                          className="flex items-center justify-center gap-2 text-sm text-green-400 hover:text-green-300 bg-green-500/10 hover:bg-green-500/20 px-3 py-1.5 rounded-lg transition-colors border border-green-500/20 disabled:opacity-50 mt-2"
+                        >
+                          📄 Unduh BAP (Final)
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <button 
@@ -531,12 +849,18 @@ export default function AdminDashboard() {
                     )}
                     <span className="flex items-center gap-2 group relative pr-6">
                       <div className="w-2 h-2 rounded-full bg-orange-500"></div> 
-                      Gladi: <span className="font-medium">{rehearsalSchedule ? new Date(rehearsalSchedule.start_time).toLocaleDateString('id-ID') : '-'}</span>
-                      {rehearsalSchedule && (
-                        <span className="text-slate-400">
-                          ({new Date(rehearsalSchedule.start_time).toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'})} - {new Date(rehearsalSchedule.end_time).toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'})})
-                        </span>
-                      )}
+                      Gladi: <span className="font-medium">
+                        {rehearsalSchedule ? (
+                          <>
+                            {new Date(rehearsalSchedule.start_time).toLocaleDateString('id-ID', {day: '2-digit', month: 'long', year: 'numeric'})}{' '}
+                            <span className="text-slate-400">
+                              ({new Date(rehearsalSchedule.start_time).toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'})} - {new Date(rehearsalSchedule.end_time).toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'})} WITA)
+                            </span>
+                          </>
+                        ) : (
+                          'Tidak Ada / Persiapan di Hari H'
+                        )}
+                      </span>
                       
                       {/* Tooltip Info */}
                       {rehearsalSchedule && rehearsalSchedule.teardown_buffer_minutes > 0 && (
@@ -558,7 +882,7 @@ export default function AdminDashboard() {
                     </span>
                     <span className="flex items-center gap-2">
                       <div className="w-2 h-2 rounded-full bg-blue-500"></div> 
-                      Hari H: <span className="font-medium">{mainSchedule ? new Date(mainSchedule.start_time).toLocaleDateString('id-ID') : '-'}</span>
+                      Hari H: <span className="font-medium">{hariHText}</span>
                     </span>
                   </div>
                 </td>
@@ -601,51 +925,74 @@ export default function AdminDashboard() {
                   )}
                 </td>
                 <td className="p-4 text-center">
-                  {booking.status === 'pending' || booking.status === 'pending_reschedule' ? (
-                    <div className="flex gap-2">
-                      <button 
-                        onClick={() => handleApprove(booking.id)}
-                        className="premium-gradient flex-1 px-4 py-2 rounded-lg text-sm font-medium hover:opacity-90 transition-opacity shadow-lg shadow-blue-500/20"
-                      >
-                        Approve
+                  <div className="flex flex-col gap-2">
+                    {booking.status === 'pending' || booking.status === 'pending_reschedule' ? (
+                      <div className="flex gap-2">
+                        <button 
+                          onClick={() => handleApprove(booking.id)}
+                          className="premium-gradient flex-1 px-4 py-2 rounded-lg text-sm font-medium hover:opacity-90 transition-opacity shadow-lg shadow-blue-500/20"
+                        >
+                          Approve
+                        </button>
+                        <button 
+                          onClick={() => setRejectModalData({ id: booking.id, notes: '' })}
+                          className="bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white border border-red-500/20 flex-1 px-4 py-2 rounded-lg text-sm font-medium transition-all"
+                        >
+                          Tolak
+                        </button>
+                      </div>
+                    ) : booking.status === 'approved' ? (
+                      <div className="relative">
+                        <button 
+                          onClick={() => setRevokeDropdownOpen(revokeDropdownOpen === booking.id ? null : booking.id)}
+                          className="bg-green-500/10 text-green-500 border border-green-500/20 px-4 py-2 rounded-lg text-sm font-medium w-full flex justify-between items-center"
+                        >
+                          Telah Diverifikasi
+                          <svg className="w-4 h-4 ml-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                          </svg>
+                        </button>
+                        {revokeDropdownOpen === booking.id && (
+                          <div className="absolute top-full mt-1 right-0 w-full bg-slate-800 border border-slate-700 rounded-lg shadow-xl overflow-hidden z-20 animate-in fade-in zoom-in-95 duration-200">
+                            <button 
+                              onClick={() => {
+                                setRevokeModalData({ id: booking.id });
+                                setRevokeDropdownOpen(null);
+                              }}
+                              className="w-full text-left px-4 py-3 text-sm text-red-400 hover:bg-red-500/10 hover:text-red-300 font-medium transition-colors"
+                            >
+                              Cabut Persetujuan (Force Majeure)
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <button disabled className="bg-slate-800 text-slate-500 px-4 py-2 rounded-lg text-sm font-medium cursor-not-allowed w-full">
+                        Telah Selesai
                       </button>
-                      <button 
-                        onClick={() => setRejectModalData({ id: booking.id, notes: '' })}
-                        className="bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white border border-red-500/20 flex-1 px-4 py-2 rounded-lg text-sm font-medium transition-all"
+                    )}
+
+                    {booking.whatsapp_number ? (
+                      <a
+                        href={`https://wa.me/${booking.whatsapp_number}?text=${generateWAMessage(booking.status, booking.event_name)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="bg-green-500/10 text-green-500 hover:bg-green-500 hover:text-white border border-green-500/20 px-4 py-2 rounded-lg text-sm font-medium w-full flex justify-center items-center gap-2 transition-all"
                       >
-                        Tolak
-                      </button>
-                    </div>
-                  ) : booking.status === 'approved' ? (
-                    <div className="relative">
-                      <button 
-                        onClick={() => setRevokeDropdownOpen(revokeDropdownOpen === booking.id ? null : booking.id)}
-                        className="bg-green-500/10 text-green-500 border border-green-500/20 px-4 py-2 rounded-lg text-sm font-medium w-full flex justify-between items-center"
-                      >
-                        Telah Diverifikasi
-                        <svg className="w-4 h-4 ml-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                        <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
+                          <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.888-.788-1.489-1.761-1.663-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z"/>
                         </svg>
+                        Hubungi Panitia
+                      </a>
+                    ) : (
+                      <button disabled className="bg-slate-800 text-slate-500 border border-slate-700 px-4 py-2 rounded-lg text-sm font-medium w-full flex justify-center items-center gap-2 cursor-not-allowed">
+                        <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4 opacity-50">
+                          <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.888-.788-1.489-1.761-1.663-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z"/>
+                        </svg>
+                        Kontak Tidak Tersedia
                       </button>
-                      {revokeDropdownOpen === booking.id && (
-                        <div className="absolute top-full mt-1 right-0 w-full bg-slate-800 border border-slate-700 rounded-lg shadow-xl overflow-hidden z-20 animate-in fade-in zoom-in-95 duration-200">
-                          <button 
-                            onClick={() => {
-                              setRevokeModalData({ id: booking.id });
-                              setRevokeDropdownOpen(null);
-                            }}
-                            className="w-full text-left px-4 py-3 text-sm text-red-400 hover:bg-red-500/10 hover:text-red-300 font-medium transition-colors"
-                          >
-                            Cabut Persetujuan (Force Majeure)
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <button disabled className="bg-slate-800 text-slate-500 px-4 py-2 rounded-lg text-sm font-medium cursor-not-allowed w-full">
-                      Telah Selesai
-                    </button>
-                  )}
+                    )}
+                  </div>
                 </td>
               </tr>
               );

@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../contexts/AuthContext';
+import { useBranding } from '../contexts/BrandingContext';
 
 function NotificationBell() {
   const [unreadCount, setUnreadCount] = useState(0);
@@ -32,6 +33,11 @@ function NotificationBell() {
         if (notif.connected) return;
         setNotifications(prev => [notif, ...prev]);
         setUnreadCount(prev => prev + 1);
+
+        // Dispatch event globally to let dashboards refetch seamlessly without reload
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('systemDataUpdated'));
+        }
       } catch (e) {
         console.error(e);
       }
@@ -156,16 +162,21 @@ function NotificationBell() {
 
 export default function Navbar() {
   const { user, isAuthenticated, logout } = useAuth();
+  const { settings } = useBranding();
 
   return (
     <header suppressHydrationWarning className="glass-card sticky top-0 z-50 border-b border-slate-700">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full premium-gradient flex items-center justify-center font-bold shadow-lg">
-            BRG
-          </div>
+          {settings.brand_logo ? (
+            <img src={`http://localhost:5000${settings.brand_logo}`} alt="Logo" className="w-10 h-10 object-contain rounded-full shadow-lg" />
+          ) : (
+            <div className="w-10 h-10 rounded-full premium-gradient flex items-center justify-center font-bold shadow-lg">
+              {settings.brand_primary.substring(0, 3).toUpperCase()}
+            </div>
+          )}
           <Link href="/">
-            <h1 className="text-xl font-bold tracking-tight">Baruga <span className="premium-text-gradient">Reserve</span></h1>
+            <h1 className="text-xl font-bold tracking-tight">{settings.brand_primary} <span className="premium-text-gradient">{settings.brand_secondary}</span></h1>
           </Link>
         </div>
         <nav className="hidden md:flex space-x-8 items-center">

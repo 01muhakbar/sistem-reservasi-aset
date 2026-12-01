@@ -4,18 +4,21 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 
 export default function UserDashboard() {
-  const { user, token, isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const router = useRouter();
   const [bookings, setBookings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorNotes, setErrorNotes] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
 
-  useEffect(() => {
-    if (!isAuthenticated || !['mahasiswa', 'fakultas', 'umum_komersial'].includes(user?.role || '')) {
-      router.push('/login');
-      return;
-    }
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ show: true, message, type });
+    setTimeout(() => {
+      setToast(prev => ({ ...prev, show: false }));
+    }, 3000);
+  };
 
+  const fetchBookings = () => {
     fetch('http://localhost:5000/api/bookings/my-bookings', {
       credentials: 'include'
     })
@@ -28,7 +31,28 @@ export default function UserDashboard() {
         console.error(err);
         setLoading(false);
       });
-  }, [isAuthenticated, user, router, token]);
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated || !['mahasiswa', 'fakultas', 'umum_komersial'].includes(user?.role || '')) {
+      router.push('/login');
+      return;
+    }
+    fetchBookings();
+  }, [isAuthenticated, user, router]);
+
+  useEffect(() => {
+    const handleSystemDataUpdated = () => {
+      fetchBookings();
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('systemDataUpdated', handleSystemDataUpdated);
+      return () => {
+        window.removeEventListener('systemDataUpdated', handleSystemDataUpdated);
+      };
+    }
+  }, []);
 
   const handleDownloadPDF = async (id: string) => {
     try {
@@ -50,6 +74,29 @@ export default function UserDashboard() {
       }, 1000);
     } catch (e) {
       alert('Terjadi kesalahan saat mengunduh PDF.');
+    }
+  };
+
+  const handleDownloadBAP = async (scheduleId: string, bookingCode: string) => {
+    try {
+      const res = await fetch(`http://localhost:5000/api/bap/${scheduleId}/download`, {
+        credentials: 'include'
+      });
+      if (!res.ok) throw new Error('Gagal mengunduh BAP');
+      
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BAP_${bookingCode}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+      }, 1000);
+    } catch (e) {
+      alert('Terjadi kesalahan saat mengunduh BAP.');
     }
   };
 
@@ -83,7 +130,7 @@ export default function UserDashboard() {
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-800/50 border-b border-slate-700">
-              <th className="p-4 font-semibold text-slate-300 rounded-tl-2xl">Unified ID</th>
+              <th className="p-4 font-semibold text-slate-300 rounded-tl-2xl">Nomor Registrasi / Surat</th>
               <th className="p-4 font-semibold text-slate-300">Kegiatan</th>
               <th className="p-4 font-semibold text-slate-300">Tanggal Pengajuan</th>
               <th className="p-4 font-semibold text-slate-300">Status</th>
@@ -98,12 +145,36 @@ export default function UserDashboard() {
             ) : bookings.map((b: any) => (
               <tr key={b.id} className="hover:bg-slate-800/30 transition-colors">
                 <td className="p-4">
-                  <span className="font-mono text-xs text-blue-400 bg-blue-500/10 px-2 py-1 rounded">{b.booking_code}</span>
+                  <div className="flex flex-col gap-1">
+                    <button 
+                      onClick={() => {
+                        const text = b.nomor_surat || (b.status === 'pending' || b.status === 'pending_reschedule' ? 'Menunggu Persetujuan' : b.status === 'draft' ? 'Draft' : 'Belum Diterbitkan');
+                        navigator.clipboard.writeText(text);
+                        showToast('Nomor disalin!', 'success');
+                      }}
+                      className="font-mono text-xs text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 px-2 py-1 rounded w-fit text-left cursor-copy transition-colors focus:outline-none"
+                      title="Salin Nomor Registrasi / Surat"
+                    >
+                      {b.nomor_surat ? b.nomor_surat : (b.status === 'pending' || b.status === 'pending_reschedule' ? 'Menunggu Persetujuan' : b.status === 'draft' ? 'Draft' : 'Belum Diterbitkan')}
+                    </button>
+                    <button 
+                      onClick={() => {
+                        navigator.clipboard.writeText(b.booking_code);
+                        showToast('ID Tiket disalin!', 'success');
+                      }}
+                      className="text-[10px] text-slate-500 hover:text-slate-400 font-mono text-left cursor-copy transition-colors focus:outline-none mt-1"
+                      title="Salin ID Tiket"
+                    >
+                      ID Tiket: {b.booking_code}
+                    </button>
+                  </div>
                 </td>
                 <td className="p-4 font-medium">{b.event_name}</td>
                 <td className="p-4 text-sm text-slate-400">{new Date(b.created_at).toLocaleDateString('id-ID')}</td>
                 <td className="p-4">
-                  {b.status === 'pending' ? (
+                  {b.status === 'draft' ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/10 text-slate-400 border border-slate-500/20">Draft (Belum Submit)</span>
+                  ) : b.status === 'pending' ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-yellow-500/10 text-yellow-500">Pending</span>
                   ) : b.status === 'approved' ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-green-500/10 text-green-500">Approved</span>
@@ -119,15 +190,29 @@ export default function UserDashboard() {
                 </td>
                 <td className="p-4 text-center">
                   {b.status === 'approved' ? (
-                    <button 
-                      onClick={() => handleDownloadPDF(b.id)}
-                      className="bg-green-500/10 hover:bg-green-500 hover:text-white text-green-500 border border-green-500/20 px-4 py-2 rounded-lg text-xs font-medium transition-all w-full flex items-center justify-center gap-2"
-                    >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                      </svg>
-                      Unduh PDF
-                    </button>
+                    <div className="flex flex-col gap-2">
+                      <button 
+                        onClick={() => handleDownloadPDF(b.id)}
+                        className="bg-green-500/10 hover:bg-green-500 hover:text-white text-green-500 border border-green-500/20 px-4 py-2 rounded-lg text-xs font-medium transition-all w-full flex items-center justify-center gap-2"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                        </svg>
+                        Unduh Surat Izin
+                      </button>
+
+                      {b.schedules?.some((s: any) => s.bap_status === 'COMPLETED') && (
+                        <button 
+                          onClick={() => {
+                            const completedSchedule = b.schedules.find((s: any) => s.bap_status === 'COMPLETED');
+                            if (completedSchedule) handleDownloadBAP(completedSchedule.id, b.booking_code);
+                          }}
+                          className="bg-blue-500/10 hover:bg-blue-500 hover:text-white text-blue-500 border border-blue-500/20 px-4 py-2 rounded-lg text-xs font-medium transition-all w-full flex items-center justify-center gap-2"
+                        >
+                          ✅ Unduh BAP Tanda Terima
+                        </button>
+                      )}
+                    </div>
                   ) : b.status === 'rejected' ? (
                     <button 
                       onClick={() => setErrorNotes(b.admin_notes || 'Ditolak oleh sistem.')}
@@ -145,6 +230,17 @@ export default function UserDashboard() {
                       </svg>
                       Pilih Jadwal Pengganti
                     </button>
+
+                  ) : b.status === 'draft' ? (
+                    <button 
+                      onClick={() => router.push(`/booking?draft_id=${b.id}`)}
+                      className="bg-blue-500 hover:bg-blue-600 text-white border border-blue-500/20 px-4 py-2 rounded-lg text-xs font-bold transition-all w-full flex items-center justify-center gap-2 shadow-lg shadow-blue-500/20"
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+                      </svg>
+                      Lanjutkan Pengajuan
+                    </button>
                   ) : b.status === 'pending_reschedule' ? (
                     <span className="text-xs text-purple-400">Diprioritaskan</span>
                   ) : (
@@ -155,6 +251,32 @@ export default function UserDashboard() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      {/* Premium Toast Notification */}
+      <div className={`fixed bottom-6 right-6 z-50 transform transition-all duration-300 ease-out ${
+          toast.show ? 'translate-y-0 opacity-100 scale-100' : 'translate-y-10 opacity-0 scale-95 pointer-events-none'
+        }`}>
+        <div className={`flex items-start gap-3 px-4 py-3 rounded-xl shadow-lg border backdrop-blur-md ${
+            toast.type === 'success' ? 'bg-green-500/20 text-green-400 border-green-500/30' : 'bg-red-500/20 text-red-400 border-red-500/30'
+          }`}>
+          <div className="mt-0.5">
+            {toast.type === 'success' ? (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+            ) : (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+            )}
+          </div>
+          <div>
+            <h4 className="text-sm font-bold">
+              {toast.type === 'success' ? 'Berhasil' : 'Gagal'}
+            </h4>
+            <p className="text-slate-400 text-sm">{toast.message}</p>
+          </div>
+          <button onClick={() => setToast(prev => ({ ...prev, show: false }))} className="ml-2 text-slate-400 hover:text-white transition-colors">
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+        </div>
       </div>
     </div>
   );

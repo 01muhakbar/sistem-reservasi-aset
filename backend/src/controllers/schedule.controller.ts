@@ -9,7 +9,7 @@ export const getSchedules = async (req: Request, res: Response): Promise<void> =
     const { venue_id, start_date, end_date } = req.query;
 
     const whereClause: any = {
-      status: { in: ['locked', 'confirmed'] } // Only show unavailable slots
+      status: { in: ['locked', 'confirmed', 'locked_temporary'] } // Only show unavailable slots
     };
 
     if (venue_id) {
@@ -64,11 +64,18 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
       actual_event_start,
       actual_event_end,
       vendors,
-      previous_booking_id
+      previous_booking_id,
+      whatsapp_number,
+      is_sop_agreed
     } = req.body;
 
     if (!user_id || !event_name || !main_event_start) {
       res.status(400).json({ error: 'Data jadwal utama wajib diisi.' });
+      return;
+    }
+
+    if (!is_sop_agreed) {
+      res.status(400).json({ error: 'Sistem mendeteksi Anda belum menyetujui SOP dan Tata Tertib.' });
       return;
     }
     const user = (req as any).user;
@@ -188,7 +195,7 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
           where: {
             id: previous_booking_id,
             user_id: user_id,
-            status: 'pending'
+            status: 'draft'
           }
         });
       }
@@ -236,12 +243,15 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
           booking_code,
           user_id,
           event_name,
+          whatsapp_number,
           actual_event_start,
           actual_event_end,
           event_start_date: mainDateObj,
           event_end_date: mainEndDateObj,
-          status: 'pending',
-          external_logistics_status: req.body.pending_vendor_submission ? 'pending' : (vendors && vendors.length > 0 ? 'submitted' : 'not_required')
+          status: 'draft',
+          external_logistics_status: req.body.pending_vendor_submission ? 'pending' : (vendors && vendors.length > 0 ? 'submitted' : 'not_required'),
+          is_sop_agreed: true,
+          sop_agreed_at: new Date()
         }
       });
 
@@ -342,18 +352,33 @@ export const quickBlock = async (req: Request, res: Response): Promise<void> => 
         }
       });
 
-      // Create schedule directly as 'confirmed'
-      const schedule = await tx.schedules.create({
-        data: {
-          booking_id: booking.id,
-          venue_id: venue_id,
-          usage_type: UsageType.main_event_fullday,
-          start_time: startDate,
-          end_time: endDate,
-          status: 'confirmed'
-        }
-      });
-      return { booking, schedule };
+      // Create schedule(s) directly as 'confirmed'
+      let currentDate = new Date(startDate);
+      const end_date_adjusted = new Date(endDate);
+      
+      const createdSchedules = [];
+
+      while (currentDate <= end_date_adjusted) {
+        let currentLoopDate = new Date(currentDate.getTime());
+        let dailyStart = new Date(currentLoopDate.setHours(0, 1, 0, 0));
+        let dailyEnd = new Date(currentLoopDate.setHours(23, 59, 0, 0));
+
+        const schedule = await tx.schedules.create({
+          data: {
+            booking_id: booking.id,
+            venue_id: venue_id,
+            usage_type: UsageType.main_event_fullday,
+            start_time: dailyStart,
+            end_time: dailyEnd,
+            status: 'confirmed'
+          }
+        });
+        createdSchedules.push(schedule);
+        
+        currentDate.setDate(currentDate.getDate() + 1);
+      }
+
+      return { booking, schedules: createdSchedules };
     });
 
     res.status(201).json({ message: 'Berhasil mengunci tanggal institusi.', data: result });

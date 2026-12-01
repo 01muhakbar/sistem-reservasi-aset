@@ -52,11 +52,18 @@ app.use(cors({
 app.use(express.json());
 app.use(cookieParser());
 app.use('/uploads', express.static(path.join(__dirname, '../../uploads')));
+app.use('/uploads/bap', express.static(path.join(__dirname, '../../uploads/bap')));
 
 // Ensure uploads directory exists
 const uploadDir = path.join(__dirname, '../../uploads');
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+// Ensure branding uploads directory exists
+const brandingUploadDir = path.join(__dirname, '../../uploads/branding');
+if (!fs.existsSync(brandingUploadDir)) {
+  fs.mkdirSync(brandingUploadDir, { recursive: true });
 }
 
 const storage = multer.diskStorage({
@@ -67,6 +74,15 @@ const storage = multer.diskStorage({
   }
 });
 const upload = multer({ storage });
+
+const brandingStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, brandingUploadDir),
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    cb(null, 'logo-' + uniqueSuffix + path.extname(file.originalname));
+  }
+});
+const brandingUpload = multer({ storage: brandingStorage });
 
 // Upload Endpoint
 app.post('/api/upload', upload.single('file'), (req, res) => {
@@ -87,7 +103,7 @@ import { getSchedules, lockSchedule, quickBlock } from './controllers/schedule.c
 import { loginPublic, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
 import { getPendingKycUsers, verifyKyc } from './controllers/user.controller';
 import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus } from './controllers/operations.controller';
-import { getSettings, updateSettings } from './controllers/settings.controller';
+import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
 import { requireAuth, requireRole } from './middlewares/auth.middleware';
 import { publicAuthLimiter } from './middlewares/rateLimiter';
@@ -136,6 +152,8 @@ app.delete('/api/notifications/:id', requireAuth, deleteNotification);
 app.get('/api/users/kyc/pending', requireAuth, requireRole(['kasubdit']), getPendingKycUsers);
 app.put('/api/users/kyc/:id/verify', requireAuth, requireRole(['kasubdit']), verifyKyc);
 
+import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
+
 // Operations & Inventory (Pengelola)
 app.get('/api/operations/daily-roster', requireAuth, requireRole(['pengelola', 'kasubdit']), getDailyRoster);
 app.get('/api/operations/inventories', requireAuth, requireRole(['pengelola']), getInventories);
@@ -143,7 +161,15 @@ app.post('/api/operations/inventories/allocate', requireAuth, requireRole(['peng
 app.post('/api/operations/bap', requireAuth, requireRole(['pengelola']), submitBAP);
 app.patch('/api/operations/vendors/:id/status', requireAuth, requireRole(['pengelola', 'kasubdit']), updateVendorStatus);
 
+// BAP (Remote Signature) Routes
+app.post('/api/bap/init', requireAuth, requireRole(['pengelola']), initBap);
+app.get('/api/bap/verify/:token', getBapByToken);
+app.put('/api/bap/finalize/:token', finalizeBap);
+app.get('/api/bap/:schedule_id/download', requireAuth, downloadBapPdf);
+
 // Settings
+app.get('/api/settings', getAllSystemSettings);
+app.put('/api/settings/branding', requireAuth, requireRole(['kasubdit']), brandingUpload.single('file'), updateBrandingSettings);
 app.get('/api/settings/:key', getSettings);
 app.put('/api/settings/:key', requireAuth, requireRole(['kasubdit']), updateSettings);
 

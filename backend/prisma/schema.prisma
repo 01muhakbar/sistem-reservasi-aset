@@ -31,6 +31,7 @@ enum VenueStatus {
 }
 
 enum BookingStatus {
+  draft
   pending
   approved
   rejected
@@ -56,6 +57,12 @@ enum ReputationFlag {
   clear
   warning
   blacklisted
+}
+
+enum BapStatus {
+  LOCKED
+  IN_PROGRESS
+  COMPLETED
 }
 
 enum CleanlinessStatus {
@@ -118,9 +125,11 @@ model Venues {
 model Bookings {
   id                 String        @id @default(uuid())
   booking_code       String        @unique
+  nomor_surat        String?       @unique
   user_id            String
   event_name         String
   event_description  String?       @db.Text
+  whatsapp_number    String?
   document_url       String?
   event_start_date   DateTime?
   event_end_date     DateTime?
@@ -129,6 +138,8 @@ model Bookings {
   status             BookingStatus @default(pending)
   external_logistics_status String @default("not_required")
   admin_notes        String?       @db.Text
+  is_sop_agreed      Boolean       @default(false)
+  sop_agreed_at      DateTime?
   agreed_to_tos      Boolean       @default(false)
   agreed_at          DateTime?
   created_at         DateTime      @default(now())
@@ -143,16 +154,22 @@ model Bookings {
 }
 
 model Schedules {
-  id          String         @id @default(uuid())
-  booking_id  String
-  venue_id    String
-  usage_type  UsageType
+  id                      String         @id @default(uuid())
+  booking_id              String
+  venue_id                String
+  usage_type              UsageType
   start_time              DateTime
   end_time                DateTime
   setup_buffer_minutes    Int            @default(0)
   teardown_buffer_minutes Int            @default(0)
   status                  ScheduleStatus @default(locked)
-  expires_at  DateTime?
+  expires_at              DateTime?
+  bap_status              BapStatus      @default(LOCKED)
+  bap_checklist           Json?
+  signature_pengelola     String?        @db.LongText
+  signature_pengguna      String?        @db.LongText
+  bap_token               String?        @unique
+  bap_signed_at           DateTime?
 
   booking     Bookings       @relation(fields: [booking_id], references: [id], onDelete: Cascade)
   venue       Venues         @relation(fields: [venue_id], references: [id])
@@ -251,4 +268,15 @@ model Notifications {
   created_at  DateTime     @default(now())
 
   user        Users?       @relation(fields: [user_id], references: [id])
+}
+
+model SystemSettings {
+  key        String   @id
+  value      String   @db.Text
+  updated_at DateTime @updatedAt
+}
+
+model DocumentCounters {
+  year     Int @id
+  sequence Int
 }

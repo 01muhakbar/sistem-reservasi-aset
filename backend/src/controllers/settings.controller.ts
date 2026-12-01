@@ -67,3 +67,70 @@ export const updateSettings = async (req: Request, res: Response): Promise<void>
     res.status(500).json({ error: error.message || 'Terjadi kesalahan saat memperbarui setting.' });
   }
 };
+
+// Get all system settings (Public)
+export const getAllSystemSettings = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const settings = await prisma.systemSettings.findMany();
+    const formattedSettings = settings.reduce((acc: any, curr) => {
+      acc[curr.key] = curr.value;
+      return acc;
+    }, {});
+    
+    // Fallbacks if missing
+    if (!formattedSettings['brand_primary']) formattedSettings['brand_primary'] = 'Baruga';
+    if (!formattedSettings['brand_secondary']) formattedSettings['brand_secondary'] = 'Reserve';
+    
+    res.status(200).json({ data: formattedSettings });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal mengambil konfigurasi sistem.' });
+  }
+};
+
+// Update branding settings (Kasubdit)
+export const updateBrandingSettings = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { brand_primary, brand_secondary } = req.body;
+    let logoUrl = undefined;
+    
+    if (req.file) {
+      // Validate file type
+      const allowedMimes = ['image/png', 'image/svg+xml', 'image/jpeg', 'image/jpg'];
+      if (!allowedMimes.includes(req.file.mimetype)) {
+        res.status(400).json({ error: 'Format logo harus PNG, SVG, atau JPG.' });
+        return;
+      }
+      logoUrl = `/uploads/branding/${req.file.filename}`;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (brand_primary) {
+        await tx.systemSettings.upsert({
+          where: { key: 'brand_primary' },
+          update: { value: brand_primary },
+          create: { key: 'brand_primary', value: brand_primary }
+        });
+      }
+      
+      if (brand_secondary) {
+        await tx.systemSettings.upsert({
+          where: { key: 'brand_secondary' },
+          update: { value: brand_secondary },
+          create: { key: 'brand_secondary', value: brand_secondary }
+        });
+      }
+      
+      if (logoUrl) {
+        await tx.systemSettings.upsert({
+          where: { key: 'brand_logo' },
+          update: { value: logoUrl },
+          create: { key: 'brand_logo', value: logoUrl }
+        });
+      }
+    });
+
+    res.status(200).json({ message: 'Identitas jenama berhasil diperbarui.' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memperbarui jenama.' });
+  }
+};

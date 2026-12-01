@@ -16,8 +16,10 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
         booking: {
           status: BookingStatus.approved,
         },
-        start_time: {
+        end_time: {
           gte: now,
+        },
+        start_time: {
           lte: next48Hours,
         },
       },

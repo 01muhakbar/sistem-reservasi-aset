@@ -10,6 +10,7 @@ export const metadata: Metadata = {
 };
 
 import { AuthProvider } from '../contexts/AuthContext';
+import { BrandingProvider } from '../contexts/BrandingContext';
 import Navbar from '../components/Navbar';
 
 export default function RootLayout({
@@ -20,12 +21,14 @@ export default function RootLayout({
   return (
     <html lang="id" suppressHydrationWarning>
       <body suppressHydrationWarning className={`${inter.className} min-h-screen bg-[#0F172A] text-slate-50 flex flex-col`}>
-        <AuthProvider>
-          <Navbar />
-          <main className="flex-grow">
-            {children}
-          </main>
-        </AuthProvider>
+        <BrandingProvider>
+          <AuthProvider>
+            <Navbar />
+            <main className="flex-grow">
+              {children}
+            </main>
+          </AuthProvider>
+        </BrandingProvider>
 
         <footer className="border-t border-slate-800 py-8 text-center text-slate-500 text-sm mt-auto">
           &copy; {new Date().getFullYear()} Universitas Hasanuddin. Hak Cipta Dilindungi.

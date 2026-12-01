@@ -249,10 +249,33 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Update Booking Status
+      // 1. Tarik tahun berjalan
+      const currentYear = new Date().getFullYear();
+
+      // 2. Tarik kode klasifikasi dari tabel Settings
+      const settingKlasifikasi = await tx.settings.findUnique({ where: { key: 'kode_klasifikasi_surat' } });
+      const kodeKlasifikasi = settingKlasifikasi ? settingKlasifikasi.value : 'UN.4.1.6.3/BRG.TA.03.06';
+
+      // 3. Lakukan operasi Upsert Atomik (Mencegah Race Condition)
+      const counter = await tx.documentCounters.upsert({
+        where: { year: currentYear },
+        update: { sequence: { increment: 1 } },
+        create: { year: currentYear, sequence: 1 }
+      });
+
+      // 4. Format Padding Angka (001, 002, dst)
+      const formattedSequence = String(counter.sequence).padStart(3, '0');
+
+      // 5. Rakit Nomor Surat Utuh
+      const nomorSuratResmi = `${formattedSequence}/${kodeKlasifikasi}/${currentYear}`;
+
+      // 6. Update Booking Status & nomor surat
       const updatedBooking = await tx.bookings.update({
         where: { id: id as string },
-        data: { status: 'approved' }
+        data: { 
+          status: 'approved',
+          nomor_surat: nomorSuratResmi
+        }
       });
 
       // 2. Update Schedules Status
@@ -309,7 +332,11 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
     const whereClause: any = {};
 
     if (status && status !== 'all') {
-      whereClause.status = String(status);
+      if (status === 'pending') {
+        whereClause.status = { in: ['pending', 'pending_reschedule'] };
+      } else {
+        whereClause.status = String(status);
+      }
     }
 
     if (search) {
@@ -324,7 +351,7 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
       where: whereClause,
       include: {
         user: { select: { name: true, department_or_faculty: true, reputation_flag: true } },
-        schedules: { select: { usage_type: true, start_time: true, end_time: true, setup_buffer_minutes: true, teardown_buffer_minutes: true } },
+        schedules: { select: { id: true, bap_status: true, usage_type: true, start_time: true, end_time: true, setup_buffer_minutes: true, teardown_buffer_minutes: true } },
         vendors: true
       },
       orderBy: { created_at: 'desc' }
@@ -458,7 +485,7 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
     const bookings = await prisma.bookings.findMany({
       where: { user_id },
       include: {
-        schedules: { select: { usage_type: true, start_time: true, end_time: true } },
+        schedules: { select: { id: true, bap_status: true, usage_type: true, start_time: true, end_time: true } },
         vendors: true
       },
       orderBy: { created_at: 'desc' }
@@ -471,28 +498,47 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
 };
 
 const drawKopSurat = (doc: any) => {
+  const startY = 50;
+  const marginX = 50;
+  const docWidth = 595.28; // Lebar A4
+  const endX = docWidth - marginX;
+
+  // 1. Render Logo (Blok Kiri)
   try {
-    // Pastikan ada file logo-unhas.png di assets/images/
-    doc.image('assets/images/logo-unhas.png', 50, 40, { width: 70 });
+    // Path logo harus sesuai dengan direktori aset di peladen
+    doc.image('assets/images/logo-unhas.png', marginX, startY, { width: 60 });
   } catch (e) {
     // Fallback jika tidak ada logo
   }
 
-  // Teks Tengah (Kementerian & Universitas)
-  doc.fontSize(10).font('Helvetica').fillColor('#000000').text('KEMENTERIAN PENDIDIKAN TINGGI, SAINS,', 140, 45);
-  doc.fontSize(10).font('Helvetica').text('DAN TEKNOLOGI', 140, 58);
-  doc.fontSize(14).font('Helvetica-Bold').text('UNIVERSITAS HASANUDDIN', 140, 73);
-
-  // Teks Kanan (Alamat & Kontak)
-  const rightX = 350;
-  const rightWidth = 200;
-  doc.fontSize(9).font('Helvetica').text('Jalan Perintis Kemerdekaan Km. 10', rightX, 45, { width: rightWidth, align: 'right' });
-  doc.text('Tamalanrea, Makassar 90245', rightX, 58, { width: rightWidth, align: 'right' });
-  doc.text('e-mail: office@unhas.ac.id', rightX, 71, { width: rightWidth, align: 'right' });
-  doc.text('Laman: www.unhas.ac.id', rightX, 84, { width: rightWidth, align: 'right' });
+  // 2. Render Identitas (Blok Tengah-Kiri)
+  const textStartX = marginX + 70 + 15; // 135
+  const textStartY = startY + 18; // Turun agar sejajar tengah dengan logo dan merapatkan space bawah
   
-  // Set doc.y for content to start below header
-  doc.y = 130;
+  doc.font('Helvetica').fontSize(11).fillColor('#000000');
+  doc.text('KEMENTERIAN PENDIDIKAN TINGGI, SAINS,', textStartX, textStartY, { width: 300, align: 'left' });
+  doc.text('DAN TEKNOLOGI', textStartX, doc.y, { width: 300, align: 'left' });
+  
+  doc.font('Helvetica-Bold').fontSize(15);
+  doc.text('UNIVERSITAS HASANUDDIN', textStartX, doc.y, { width: 300, align: 'left' });
+
+  // 3. Render Alamat (Blok Kanan)
+  const addressStartX = 350;
+  const addressWidth = endX - addressStartX; // 195.28
+  
+  doc.font('Helvetica').fontSize(9);
+  doc.text('Jalan Perintis Kemerdekaan Km. 10', addressStartX, textStartY, { width: addressWidth, align: 'right' });
+  doc.text('Tamalanrea, Makassar 90245', addressStartX, doc.y, { width: addressWidth, align: 'right' });
+  doc.text('e-mail: office@unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
+  doc.text('Laman: www.unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
+
+  // 4. Render Garis Pembatas (Separator)
+  const lineY = startY + 75; // Menurun dari elemen terbawah
+  // Garis horizontal telah dihapus sesuai permintaan
+
+  // Reset ketebalan garis dan beri ruang bernapas sebelum isi konten
+  doc.lineWidth(1);
+  doc.y = lineY + 20; // Pindahkan kursor ke bawah garis batas untuk konten utama
 };
 
 // Generate PDF
@@ -505,6 +551,9 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
     const booking = await prisma.bookings.findUnique({ /* as any */
       where: { id: id as string },
       include: { user: true, schedules: true, vendors: true }}) as any;
+    
+    const sopSetting = await prisma.settings.findUnique({ where: { key: 'sop_text' } });
+    const sopText = sopSetting ? sopSetting.value : 'SOP tidak tersedia.';
     
     if (!booking) {
       res.status(404).json({ error: 'Data tidak ditemukan.' });
@@ -530,8 +579,8 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
     drawKopSurat(doc);
     
     // Tahap 3: Restrukturisasi Tata Letak Isi Surat (Body Layout)
-    doc.fontSize(14).font('Helvetica-Bold').text('SURAT IZIN PENGGUNAAN FASILITAS', 50, 160, { align: 'center', underline: true });
-    doc.fontSize(11).font('Helvetica').text(`Nomor Registrasi: ${booking.booking_code}`, 50, doc.y, { align: 'center' });
+    doc.fontSize(14).font('Helvetica-Bold').text('SURAT IZIN PENGGUNAAN FASILITAS', 50, 160, { align: 'center' });
+    doc.fontSize(11).font('Helvetica').text(`Nomor: ${booking.nomor_surat || booking.booking_code}`, 50, doc.y, { align: 'center' });
     doc.moveDown(2.5);
 
     doc.fontSize(11).font('Helvetica').text('Berdasarkan evaluasi sistem Baruga Reserve dan persetujuan Pimpinan, dengan ini memberikan izin kepada:', 50, doc.y, { align: 'justify' });
@@ -581,8 +630,8 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
       const actualStart = (booking as any).actual_event_start || '08:00';
       const actualEnd = (booking as any).actual_event_end || '17:00';
       
-      let startD = (booking as any).event_start_date ? new Date((booking as any).event_start_date) : new Date(mainSchedules[0]?.start_time);
-      let endD = (booking as any).event_end_date ? new Date((booking as any).event_end_date) : new Date(mainSchedules[mainSchedules.length - 1]?.start_time || startD);
+      let startD = mainSchedules.length > 0 ? new Date(mainSchedules[0].start_time) : new Date((booking as any).event_start_date);
+      let endD = mainSchedules.length > 0 ? new Date(mainSchedules[mainSchedules.length - 1].start_time) : ((booking as any).event_end_date ? new Date((booking as any).event_end_date) : startD);
 
       const isSameDay = startD.toDateString() === endD.toDateString();
       let hariHStr = '';
@@ -686,6 +735,107 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
       }
     }
 
+    // TAHAP Tambahan: Lampiran II (SOP dan Deklarasi)
+    doc.addPage();
+    
+    // Header Lampiran
+    drawKopSurat(doc);
+    
+    doc.fontSize(12).font('Helvetica-Bold').text('LAMPIRAN II: STANDAR OPERASIONAL PROSEDUR & DEKLARASI PERSETUJUAN', 50, doc.y, { align: 'center' });
+    doc.fontSize(10).font('Helvetica').text(`Nomor Registrasi: ${booking.booking_code}`, 50, doc.y, { align: 'center' });
+    doc.moveDown(3);
+
+    doc.fontSize(11).font('Helvetica-Bold').text('STANDAR OPERASIONAL PROSEDUR (SOP)', 50, doc.y, { align: 'center' });
+    doc.moveDown(1);
+    
+    const lines = sopText.split('\n');
+    lines.forEach((line: string) => {
+      let trimmed = line.trim();
+      if (trimmed === '---' || trimmed === '***' || trimmed === '___') {
+        doc.moveDown(0.5);
+        return;
+      }
+      
+      let isBold = false;
+      let isCenter = false;
+      
+      if (trimmed.startsWith('# ')) {
+        isBold = true;
+        isCenter = true;
+        doc.fontSize(12);
+        trimmed = trimmed.replace('# ', '');
+      } else if (trimmed.startsWith('## ')) {
+        isBold = true;
+        isCenter = true;
+        doc.fontSize(11);
+        trimmed = trimmed.replace('## ', '');
+      } else if (trimmed.startsWith('### ')) {
+        isBold = true;
+        doc.fontSize(10);
+        trimmed = trimmed.replace('### ', '');
+      } else if (trimmed.startsWith('**') && trimmed.endsWith('**')) {
+        isBold = true;
+        doc.fontSize(10);
+        trimmed = trimmed.replace(/\*\*/g, '');
+      } else if (/^[A-Z]\.\s/.test(trimmed)) {
+        isBold = true;
+        isCenter = true;
+        doc.fontSize(11);
+      } else if (/^Pasal\s\d+/i.test(trimmed)) {
+        isBold = true;
+        isCenter = true;
+        doc.fontSize(10);
+      } else {
+        doc.fontSize(10);
+      }
+      
+      trimmed = trimmed.replace(/\*\*/g, '');
+
+      let currentX = 50;
+      let textWidth = 495;
+
+      if (/^[a-z]\.\s/.test(trimmed) || /^\-\s/.test(trimmed)) {
+        currentX = 80;
+        textWidth = 465;
+      } else if (/^\d+\.\s/.test(trimmed)) {
+        currentX = 65;
+        textWidth = 480;
+      }
+
+      if (trimmed !== '') {
+        const alignType = isCenter ? 'center' : 'justify';
+        if (isBold) {
+          doc.font('Helvetica-Bold').text(trimmed, currentX, doc.y, { align: alignType, width: textWidth });
+        } else {
+          doc.font('Helvetica').text(trimmed, currentX, doc.y, { align: alignType, width: textWidth });
+        }
+      }
+      doc.moveDown(0.2);
+    });
+    doc.moveDown(2);
+
+    // Ensure there is enough space for the Audit Trail Box
+    if (doc.y > doc.page.height - 150) {
+      doc.addPage();
+      drawKopSurat(doc);
+    }
+
+    // Audit Trail Section
+    const boxY2 = doc.y;
+    doc.rect(50, boxY2, 495, 85).stroke();
+    
+    doc.fontSize(9).font('Helvetica-Bold').text('DEKLARASI PERSETUJUAN HUKUM (DIGITAL CONSENT)', 60, boxY2 + 10);
+    doc.moveDown(0.5);
+    
+    doc.font('Helvetica-Oblique').text(
+      `Saya, ${booking.user.name}, menyatakan telah membaca, memahami, dan menyetujui seluruh Standar Operasional Prosedur (SOP) serta bersedia menanggung konsekuensi hukum atas pelanggaran aturan di atas.`,
+      60, doc.y, { width: 475, align: 'justify' }
+    );
+    
+    doc.moveDown(1);
+    const tzFormat = booking.sop_agreed_at ? `${format(new Date(booking.sop_agreed_at), 'dd MMMM yyyy HH:mm', { locale: localeId })} WITA` : `${format(new Date(booking.created_at), 'dd MMMM yyyy HH:mm', { locale: localeId })} WITA (Pengajuan Awal)`;
+    doc.font('Helvetica').text(`Disetujui secara elektronik melalui sistem Baruga Reserve pada: ${tzFormat}.`, 60, doc.y);
+
     doc.end();
   } catch (error: any) {
     if (!res.headersSent) res.status(500).json({ error: error.message });
@@ -696,8 +846,13 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
 export const trackBooking = async (req: Request, res: Response): Promise<void> => {
   try {
     const bookingCode = req.params.bookingCode;
-    const booking = await prisma.bookings.findUnique({ /* as any */
-      where: { booking_code: bookingCode as string },
+    const booking = await prisma.bookings.findFirst({
+      where: { 
+        OR: [
+          { booking_code: bookingCode as string },
+          { nomor_surat: bookingCode as string }
+        ]
+      },
       select: {
         id: true,
         booking_code: true,
@@ -705,6 +860,7 @@ export const trackBooking = async (req: Request, res: Response): Promise<void> =
         status: true,
         admin_notes: true,
         created_at: true,
+        nomor_surat: true,
       }
     });
 
@@ -736,8 +892,9 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
     } = req.body;
 
     const mainDateObj = new Date(main_event_start);
+    const mainEndDateObj = new Date(main_event_end || main_event_start);
     const mainEventAbsoluteStart = new Date(mainDateObj.getFullYear(), mainDateObj.getMonth(), mainDateObj.getDate(), 0, 1, 0);
-    const mainEventAbsoluteEnd = new Date(mainDateObj.getFullYear(), mainDateObj.getMonth(), mainDateObj.getDate(), 23, 59, 0);
+    const mainEventAbsoluteEnd = new Date(mainEndDateObj.getFullYear(), mainEndDateObj.getMonth(), mainEndDateObj.getDate(), 23, 59, 0);
     
     const gladiStartObj = new Date(rehearsal_start);
     const gladiEndObj = new Date(rehearsal_end);
@@ -757,7 +914,7 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
     let actualEventEndObj = new Date(mainEventAbsoluteEnd.getTime());
     if (actual_event_end) {
       const [h, m] = actual_event_end.split(':').map(Number);
-      actualEventEndObj = new Date(mainDateObj.getFullYear(), mainDateObj.getMonth(), mainDateObj.getDate(), h, m, 0);
+      actualEventEndObj = new Date(mainEndDateObj.getFullYear(), mainEndDateObj.getMonth(), mainEndDateObj.getDate(), h, m, 0);
     }
 
     if (vendors && Array.isArray(vendors) && vendors.length > 0) {
@@ -847,20 +1004,17 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
 
       const schedulesData: any[] = [];
       let currentDate = new Date(mainEventAbsoluteStart.getTime());
-      const end_date_adjusted = new Date(mainEventAbsoluteEnd.getTime());
-      end_date_adjusted.setHours(0, 0, 0, 0);
-
-      while (currentDate <= end_date_adjusted) {
-        let currentLoopDate = new Date(currentDate.getTime());
-        let dailyStart = new Date(currentLoopDate.setHours(0, 1, 0, 0));
-        let dailyEnd = new Date(currentLoopDate.setHours(23, 59, 0, 0));
+      
+      while (currentDate <= mainEventAbsoluteEnd) {
+        const loopStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate(), 0, 1, 0);
+        const loopEnd = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate(), 23, 59, 0);
 
         schedulesData.push({
           booking_id: booking.id,
           venue_id: main_event_venue_id,
           usage_type: UsageType.main_event_fullday,
-          start_time: dailyStart,
-          end_time: dailyEnd,
+          start_time: loopStart,
+          end_time: loopEnd,
           setup_buffer_minutes: 0,
           teardown_buffer_minutes: 0,
           status: 'locked_temporary',

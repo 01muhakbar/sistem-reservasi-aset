@@ -7,9 +7,9 @@ export default function CalendarPage() {
   const [pendingDays, setPendingDays] = useState<number[]>([]);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   
-  const [currentDate, setCurrentDate] = useState(new Date('2026-09-01')); // Using Sep 2026 as starting point as per instruction context
+  const [currentDate, setCurrentDate] = useState(new Date()); 
   const MAX_MONTHS_AHEAD = 6;
-  const today = new Date('2026-09-01');
+  const today = new Date();
 
   // Tracking State
   const [trackCode, setTrackCode] = useState('');
@@ -63,6 +63,7 @@ export default function CalendarPage() {
 
   const monthsDifference = (currentDate.getFullYear() - today.getFullYear()) * 12 + currentDate.getMonth() - today.getMonth();
   const isNextDisabled = monthsDifference >= MAX_MONTHS_AHEAD;
+  const isPrevDisabled = monthsDifference <= 0;
 
   const daysInMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate();
   const days = Array.from({ length: daysInMonth }, (_, i) => i + 1);
@@ -130,7 +131,7 @@ export default function CalendarPage() {
           <form onSubmit={handleTrack} className="flex flex-col sm:flex-row gap-3">
             <input 
               type="text" 
-              placeholder="Masukkan ID Tiket (Cth: BRG-2026...)"
+              placeholder="ID Tiket atau Nomor Registrasi (Cth: 001/UN...)"
               className="flex-grow bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500"
               value={trackCode}
               onChange={(e) => setTrackCode(e.target.value)}
@@ -212,7 +213,7 @@ export default function CalendarPage() {
         
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-8 gap-4">
           <div className="flex items-center gap-4">
-            <button onClick={handlePrevMonth} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300">
+            <button onClick={handlePrevMonth} disabled={isPrevDisabled} className="p-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg text-slate-300">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
             </button>
             <h2 className="text-2xl font-bold min-w-[240px] whitespace-nowrap text-center">{currentDate.toLocaleString('id-ID', { month: 'long', year: 'numeric' })}</h2>
@@ -316,15 +317,25 @@ export default function CalendarPage() {
               const teardownMins = schedule.teardown_buffer_minutes || 0;
               const teardownHeightPx = (teardownMins / 60) * 64;
 
+              // Calculate clamped positions to prevent overflow
+              const setupTop = Math.max(0, topPx - setupHeightPx);
+              const setupVisibleHeight = topPx - setupTop;
+              
+              const maxBottom = 15 * 64;
+              const teardownTop = topPx + heightPx;
+              const teardownBottom = teardownTop + teardownHeightPx;
+              const teardownVisibleBottom = Math.min(maxBottom, teardownBottom);
+              const teardownVisibleHeight = teardownVisibleBottom - teardownTop;
+
               return (
                 <React.Fragment key={idx}>
                   {/* Setup Buffer */}
-                  {setupMins > 0 && (
+                  {setupVisibleHeight > 0 && (
                     <div 
                       className="absolute left-4 right-4 border border-blue-500/30 rounded-t-lg opacity-80 flex items-center justify-center overflow-hidden"
                       style={{ 
-                        top: `${topPx - setupHeightPx}px`, 
-                        height: `${setupHeightPx}px`,
+                        top: `${setupTop}px`, 
+                        height: `${setupVisibleHeight}px`,
                         backgroundImage: 'repeating-linear-gradient(45deg, #1e3a8a 0, #1e3a8a 2px, transparent 2px, transparent 6px)'
                       }}
                     >
@@ -334,7 +345,7 @@ export default function CalendarPage() {
                   
                   {/* Main Event */}
                   <div 
-                    className={`absolute left-4 right-4 bg-red-500/90 border border-red-400 p-2 shadow-lg shadow-red-500/20 flex flex-col justify-center overflow-hidden z-10 ${setupMins > 0 ? '' : 'rounded-t-lg'} ${teardownMins > 0 ? '' : 'rounded-b-lg'}`}
+                    className={`absolute left-4 right-4 bg-red-500/90 border border-red-400 p-2 shadow-lg shadow-red-500/20 flex flex-col justify-center overflow-hidden z-10 ${setupVisibleHeight > 0 ? '' : 'rounded-t-lg'} ${teardownVisibleHeight > 0 ? '' : 'rounded-b-lg'}`}
                     style={{ top: `${topPx}px`, height: `${heightPx}px` }}
                   >
                     <h4 className="font-bold text-white text-sm leading-tight truncate">Gladi Resik: {schedule.booking?.event_name}</h4>
@@ -342,12 +353,12 @@ export default function CalendarPage() {
                   </div>
 
                   {/* Teardown Buffer */}
-                  {teardownMins > 0 && (
+                  {teardownVisibleHeight > 0 && (
                     <div 
                       className="absolute left-4 right-4 border border-blue-500/30 rounded-b-lg opacity-80 flex items-center justify-center overflow-hidden"
                       style={{ 
-                        top: `${topPx + heightPx}px`, 
-                        height: `${teardownHeightPx}px`,
+                        top: `${teardownTop}px`, 
+                        height: `${teardownVisibleHeight}px`,
                         backgroundImage: 'repeating-linear-gradient(45deg, #1e3a8a 0, #1e3a8a 2px, transparent 2px, transparent 6px)'
                       }}
                     >

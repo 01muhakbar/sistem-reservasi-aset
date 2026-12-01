@@ -7,10 +7,11 @@ import DatePicker from "react-datepicker";
 import "react-datepicker/dist/react-datepicker.css";
 import { differenceInCalendarDays, format } from "date-fns";
 export default function BookingPage() {
-  const { user, token, isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const reschedule_id = searchParams.get('reschedule_id');
+  const draft_id = searchParams.get('draft_id');
   
   const [defaultVenueId, setDefaultVenueId] = useState<string>('');
   const [sopText, setSopText] = useState<string>('Memuat SOP...');
@@ -38,15 +39,17 @@ export default function BookingPage() {
       })
       .catch(err => console.error(err));
       
-    if (reschedule_id) {
+    if (reschedule_id || draft_id) {
+      const targetId = reschedule_id || draft_id;
       fetch(`http://localhost:5000/api/bookings/my-bookings`, { credentials: 'include' })
         .then(res => res.json())
         .then(data => {
-          const target = data.data?.find((b: any) => b.id === reschedule_id);
+          const target = data.data?.find((b: any) => b.id === targetId);
           if (target) {
             setFormData(prev => ({
               ...prev,
-              eventName: target.event_name
+              eventName: target.event_name,
+              whatsappNumber: target.whatsapp_number || prev.whatsappNumber
             }));
             if (target.vendors && target.vendors.length > 0) {
               setUseExternalVendor(true);
@@ -59,11 +62,14 @@ export default function BookingPage() {
             }
             setAgreedToTOS(true);
             setStep(1); 
+            if (draft_id) {
+              setBookingId(target.id);
+            }
           }
         })
         .catch(err => console.error(err));
     }
-  }, [isAuthenticated, router, reschedule_id]);
+  }, [isAuthenticated, router, reschedule_id, draft_id]);
 
   const [step, setStep] = useState(0);
   const [agreedToTOS, setAgreedToTOS] = useState(false);
@@ -72,6 +78,7 @@ export default function BookingPage() {
 
   const [formData, setFormData] = useState({
     eventName: '',
+    whatsappNumber: '',
     actualEventStart: '08:00',
     actualEventEnd: '17:00',
     rehearsalDate: '',
@@ -125,7 +132,10 @@ export default function BookingPage() {
       setStep(0);
       setAgreedToTOS(false);
       setBookingId('');
-      setFormData({ eventName: '', mainEventDate: '', rehearsalDate: '', documentUrl: '', fileName: '' });
+      setFormData({ 
+        eventName: '', whatsappNumber: '', actualEventStart: '08:00', actualEventEnd: '17:00', 
+        rehearsalDate: '', rehearsalStartTime: '13:00', rehearsalEndTime: '15:00', documentUrl: '', fileName: '' 
+      });
       setFileToUpload(null);
       setTimeLeft(15 * 60);
       showToast('Sesi Anda telah kedaluwarsa. Jadwal telah dibebaskan. Silakan ulangi pengajuan.', 'error');
@@ -154,6 +164,7 @@ export default function BookingPage() {
       const payload = {
         user_id: user.id,
         event_name: formData.eventName,
+        whatsapp_number: formData.whatsappNumber,
         main_event_venue_id: defaultVenueId, 
         main_event_start: startDate ? new Date(`${format(startDate, 'yyyy-MM-dd')}T00:01:00`).toISOString() : '',
         main_event_end: (endDate || startDate) ? new Date(`${format(endDate || startDate || new Date(), 'yyyy-MM-dd')}T23:59:00`).toISOString() : '',
@@ -163,6 +174,7 @@ export default function BookingPage() {
         rehearsal_start: (useGladi && formData.rehearsalDate) ? new Date(`${formData.rehearsalDate}T${formData.rehearsalStartTime}:00`).toISOString() : null,
         rehearsal_end: (useGladi && formData.rehearsalDate) ? new Date(`${formData.rehearsalDate}T${formData.rehearsalEndTime}:00`).toISOString() : null,
         agreed_to_tos: true,
+        is_sop_agreed: agreedToTOS,
         vendors: vendorPending ? [] : (useExternalVendor ? vendors : []),
         pending_vendor_submission: vendorPending,
         previous_booking_id: bookingId || undefined
@@ -211,7 +223,18 @@ export default function BookingPage() {
     if (!startDate) return undefined;
     const main = new Date(startDate);
     main.setDate(main.getDate() - 1);
-    return main.toISOString().split('T')[0];
+    const year = main.getFullYear();
+    const month = String(main.getMonth() + 1).padStart(2, '0');
+    const day = String(main.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const getTodayLocalDate = () => {
+    const d = new Date();
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
   };
 
   const isRehearsalInvalid = !!(useGladi && formData.rehearsalDate && startDate && new Date(formData.rehearsalDate) >= startDate);
@@ -219,6 +242,15 @@ export default function BookingPage() {
   const isStep2Valid = useGladi 
     ? formData.rehearsalDate && formData.rehearsalStartTime && formData.rehearsalEndTime && !isRehearsalInvalid
     : true;
+
+  const handleWhatsAppChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    let val = e.target.value;
+    val = val.replace(/\D/g, '');
+    if (val.startsWith('0')) {
+      val = '62' + val.substring(1);
+    }
+    setFormData({ ...formData, whatsappNumber: val });
+  };
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-12">
@@ -283,6 +315,16 @@ export default function BookingPage() {
                     placeholder="Contoh: Seminar Nasional"
                     value={formData.eventName}
                     onChange={e => setFormData({...formData, eventName: e.target.value})}
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Nomor WhatsApp Aktif Panitia</label>
+                  <input 
+                    type="text" 
+                    className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                    placeholder="Contoh: 08123456789 (akan otomatis diubah ke 62...)"
+                    value={formData.whatsappNumber}
+                    onChange={handleWhatsAppChange}
                   />
                 </div>
                 <div>
@@ -508,7 +550,7 @@ export default function BookingPage() {
                   <label className="block text-sm font-medium text-slate-300 mb-1">Tanggal Gladi Resik</label>
                   <input 
                     type="date" 
-                    min={new Date().toISOString().split('T')[0]}
+                    min={getTodayLocalDate()}
                     max={getMaxRehearsalDate()}
                     className={`w-full bg-slate-900/50 border rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all ${isRehearsalInvalid ? 'border-red-500/80 ring-1 ring-red-500/50' : 'border-slate-700'}`}
                     value={formData.rehearsalDate}
