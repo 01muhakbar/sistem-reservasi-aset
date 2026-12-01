@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import path from "path";
 
 const backendInternalUrl = (
   process.env.BACKEND_INTERNAL_URL ||
@@ -9,6 +10,8 @@ const backendInternalUrl = (
 const isUnifiedServer = process.env.UNIFIED_SERVER === 'true';
 
 const nextConfig: NextConfig = {
+  outputFileTracingRoot: path.resolve(__dirname),
+  ...(isUnifiedServer ? { experimental: { cpus: 1 } } : {}),
   async rewrites() {
     if (isUnifiedServer) {
       return [];

@@ -39,8 +39,9 @@ const resolvedFrontendApiUrl =
     ? rawPublicApiUrl
     : '';
 
-run('npm run build', frontendDir, {
+run('npm run build -- --webpack', frontendDir, {
   NODE_ENV: 'production',
+  NEXT_TELEMETRY_DISABLED: '1',
   UNIFIED_SERVER: 'true',
   NEXT_PUBLIC_API_URL: resolvedFrontendApiUrl,
 });
