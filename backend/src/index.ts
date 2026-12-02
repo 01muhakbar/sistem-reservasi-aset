@@ -8,7 +8,7 @@ import fs from 'fs';
 import cookieParser from 'cookie-parser';
 import { CORS_ORIGINS, PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from './config/env';
 import { createBundledBooking, approveBooking, getBookings, finalizeBooking, rejectBooking, revokeBooking, getMyBookings, getPdfBooking, trackBooking, rescheduleBooking } from './controllers/booking.controller';
-import { getSchedules, lockSchedule, quickBlock } from './controllers/schedule.controller';
+import { getActiveVenues, getSchedules, lockSchedule, checkQuickBlockConflicts, quickBlock, getQuickBlocks, updateQuickBlock, unblockQuickBlock } from './controllers/schedule.controller';
 import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
 import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
 import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus } from './controllers/operations.controller';
@@ -189,10 +189,15 @@ app.get('/api/auth/me', (_req, res, next) => {
 }, requireAuth, getMe);
 app.post('/api/auth/logout', logout);
 
-// Schedule Routes
+// Schedule & Venue Routes
+app.get('/api/venues', getActiveVenues);
 app.get('/api/schedules/availability', getSchedules);
 app.post('/api/schedules/lock', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, lockSchedule);
+app.post('/api/schedules/quick-block/check', requireAuth, requireRole(['kasubdit']), checkQuickBlockConflicts);
 app.post('/api/schedules/quick-block', requireAuth, requireRole(['kasubdit']), quickBlock);
+app.get('/api/schedules/quick-blocks', requireAuth, requireRole(['kasubdit', 'pengelola', 'it_admin', 'auditor']), getQuickBlocks);
+app.put('/api/schedules/quick-block/:id', requireAuth, requireRole(['kasubdit']), updateQuickBlock);
+app.delete('/api/schedules/quick-block/:id', requireAuth, requireRole(['kasubdit']), unblockQuickBlock);
 
 app.get('/api/bookings/my-bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), getMyBookings);
 app.get('/api/bookings/track/:bookingCode', trackBooking);

@@ -2,14 +2,27 @@
 import React, { useState, useEffect } from 'react';
 import { apiUrl } from '@/utils/api';
 
+const QUICK_BLOCK_LABELS: Record<string, string> = {
+  VIP_EVENT: 'Agenda Resmi / VVIP',
+  MAINTENANCE: 'Pemeliharaan / Renovasi',
+  SECURITY: 'Sterilisasi / Keamanan',
+  HOLIDAY: 'Hari Libur / Tutup Operasional',
+};
+
+function parseQuickBlockCategoryLabel(description?: string | null): string {
+  const match = description?.match(/^\[KATEGORI:(VIP_EVENT|MAINTENANCE|SECURITY|HOLIDAY)\]/);
+  return (match && QUICK_BLOCK_LABELS[match[1]]) || 'Agenda Resmi Institusi';
+}
+
 export default function CalendarPage() {
   const [allSchedules, setAllSchedules] = useState<any[]>([]);
   const [bookedDays, setBookedDays] = useState<number[]>([]);
   const [pendingDays, setPendingDays] = useState<number[]>([]);
+  const [institutionDays, setInstitutionDays] = useState<number[]>([]);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   
   const [currentDate, setCurrentDate] = useState(new Date()); 
-  const MAX_MONTHS_AHEAD = 6;
+  const MAX_MONTHS_AHEAD = 12;
   const today = new Date();
 
   // Tracking State
@@ -32,13 +45,19 @@ export default function CalendarPage() {
   const updateCalendar = (schedules: any[], targetDate: Date) => {
     const booked: number[] = [];
     const pending: number[] = [];
+    const institution: number[] = [];
     
     schedules.forEach((schedule: any) => {
       const date = new Date(schedule.start_time);
       if (date.getMonth() === targetDate.getMonth() && date.getFullYear() === targetDate.getFullYear()) {
         const day = date.getDate();
+        const isInstitution = Boolean(schedule.booking?.booking_code?.startsWith('VIP-'));
         if (schedule.status === 'confirmed') {
-          booked.push(day);
+          if (isInstitution) {
+            institution.push(day);
+          } else {
+            booked.push(day);
+          }
         } else if (schedule.status === 'locked' || schedule.status === 'locked_temporary') {
           pending.push(day);
         }
@@ -47,6 +66,7 @@ export default function CalendarPage() {
     
     setBookedDays(booked);
     setPendingDays(pending);
+    setInstitutionDays(institution);
     setSelectedDay(null);
   };
 
@@ -67,6 +87,8 @@ export default function CalendarPage() {
   const isPrevDisabled = monthsDifference <= 0;
 
   const daysInMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate();
+  const firstDayOffset = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).getDay();
+  const leadingEmptyDays = Array.from({ length: firstDayOffset }, (_, i) => i);
   const days = Array.from({ length: daysInMonth }, (_, i) => i + 1);
 
   const getSchedulesForDay = (day: number) => {
@@ -222,25 +244,34 @@ export default function CalendarPage() {
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
             </button>
           </div>
-          <div className="flex items-center gap-4 text-sm">
+          <div className="flex flex-wrap items-center gap-4 text-sm">
             <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-slate-700"></div> Tersedia</div>
             <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-yellow-500"></div> Menunggu Persetujuan</div>
             <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-red-500"></div> Telah Dipesan</div>
+            <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-purple-500"></div> Blokir Institusi</div>
           </div>
         </div>
+
+        {monthsDifference > 6 && (
+          <div className="mb-5 px-4 py-2.5 rounded-xl bg-purple-500/10 border border-purple-500/30 text-xs text-purple-200">
+            Menampilkan pratinjau kalender & blokir agenda institusi hingga 12 bulan ke depan. Pengajuan peminjaman umum/fakultas tetap mengikuti batas waktu maksimal per kategori akun.
+          </div>
+        )}
 
         <div className="grid grid-cols-7 gap-2 md:gap-4 text-center mb-4 text-slate-400 font-medium">
           <div>Min</div><div>Sen</div><div>Sel</div><div>Rab</div><div>Kam</div><div>Jum</div><div>Sab</div>
         </div>
 
         <div className="grid grid-cols-7 gap-2 md:gap-4">
-          {/* Empty slots for start of month */}
-          <div className="aspect-square rounded-xl p-2" />
-          <div className="aspect-square rounded-xl p-2" />
+          {leadingEmptyDays.map((emptyIdx) => (
+            <div key={`empty-${emptyIdx}`} className="aspect-square rounded-xl p-2" />
+          ))}
           
           {days.map(day => {
             let statusClass = "bg-slate-800/50 border-slate-700 hover:bg-slate-700 hover:border-slate-500 cursor-pointer text-slate-300";
-            if (bookedDays.includes(day)) {
+            if (institutionDays.includes(day)) {
+              statusClass = "bg-purple-950/50 border-purple-700/60 text-purple-300 cursor-pointer";
+            } else if (bookedDays.includes(day)) {
               statusClass = "bg-red-950/40 border-red-900/50 text-red-400 cursor-not-allowed";
             } else if (pendingDays.includes(day)) {
               statusClass = "bg-yellow-950/40 border-yellow-900/50 text-yellow-400 cursor-not-allowed";
@@ -262,12 +293,18 @@ export default function CalendarPage() {
       {/* Daily View Timeline */}
       {selectedDay && (
         <div className="mt-8 glass-card rounded-2xl p-6 md:p-8 animate-in fade-in slide-in-from-top-4 duration-500">
-          <h2 className="text-2xl font-bold mb-6">Jadwal Harian: {selectedDay} September 2026</h2>
+          <h2 className="text-2xl font-bold mb-6">
+            Jadwal Harian: {selectedDay} {currentDate.toLocaleString('id-ID', { month: 'long', year: 'numeric' })}
+          </h2>
           
-          <div className="flex gap-6 mb-8 text-sm">
+          <div className="flex flex-wrap gap-6 mb-8 text-sm">
             <div className="flex items-center gap-2">
               <div className="w-4 h-4 bg-red-500 rounded"></div>
               Waktu Acara Utama
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-4 h-4 bg-purple-600 rounded"></div>
+              Blokir Institusi / Pemeliharaan
             </div>
             <div className="flex items-center gap-2">
               <div className="w-4 h-4 rounded" style={{ backgroundImage: 'repeating-linear-gradient(45deg, #3b82f6 0, #3b82f6 2px, transparent 2px, transparent 6px)' }}></div>
@@ -287,46 +324,66 @@ export default function CalendarPage() {
             {getSchedulesForDay(selectedDay).map((schedule, idx) => {
               const start = new Date(schedule.start_time);
               const end = new Date(schedule.end_time);
+              const isInstitution = Boolean(schedule.booking?.booking_code?.startsWith('VIP-'));
+              const isCustomQuickBlock =
+                isInstitution &&
+                schedule.booking?.actual_event_start &&
+                schedule.booking?.actual_event_end &&
+                !(schedule.booking.actual_event_start === '00:01' && schedule.booking.actual_event_end === '23:59');
               
-              // Jika Hari H (main_event_fullday), render full block
-              if (schedule.usage_type === 'main_event_fullday') {
+              // Jika Hari H (main_event_fullday) dan bukan jam khusus
+              if (schedule.usage_type === 'main_event_fullday' && !isCustomQuickBlock) {
                 return (
                   <div 
                     key={idx}
-                    className="absolute left-4 right-4 bg-red-500/80 border border-red-500 rounded-lg p-3 flex flex-col justify-center overflow-hidden"
+                    className={`absolute left-4 right-4 rounded-lg p-4 flex flex-col justify-center overflow-hidden border ${
+                      isInstitution
+                        ? 'bg-purple-600/80 border-purple-400'
+                        : 'bg-red-500/80 border-red-500'
+                    }`}
                     style={{ top: '0px', height: `${15 * 64}px` }}
                   >
-                    <h3 className="font-bold text-white text-lg">Eksklusif: {schedule.booking?.event_name || 'Acara Hari H'}</h3>
-                    <p className="text-red-200 text-sm">Seluruh fasilitas disewa penuh seharian.</p>
+                    {isInstitution && (
+                      <span className="inline-block self-start text-[11px] uppercase tracking-wider font-bold px-2.5 py-0.5 rounded-full bg-purple-950/70 text-purple-200 border border-purple-300/30 mb-2">
+                        {parseQuickBlockCategoryLabel(schedule.booking?.event_description)}
+                      </span>
+                    )}
+                    <h3 className="font-bold text-white text-lg">
+                      {isInstitution ? 'Blokir Institusi: ' : 'Eksklusif: '}
+                      {schedule.booking?.event_name || 'Acara Hari H'}
+                    </h3>
+                    <p className={`text-sm ${isInstitution ? 'text-purple-100' : 'text-red-200'}`}>
+                      {isInstitution
+                        ? `Jadwal dikunci langsung oleh Institusi${schedule.venue?.name ? ` (${schedule.venue.name})` : ''}.`
+                        : 'Seluruh fasilitas disewa penuh seharian.'}
+                    </p>
                   </div>
                 );
               }
 
-              // Jika Gladi Resik, kalkulasi top dan height
-              const startHour = start.getHours();
-              const startMinute = start.getMinutes();
-              const endHour = end.getHours();
-              const endMinute = end.getMinutes();
-              
-              const topPx = (startHour - 8) * 64 + (startMinute / 60) * 64;
-              const durationMins = (endHour - startHour) * 60 + (endMinute - startMinute);
-              const heightPx = (durationMins / 60) * 64;
-              
+              const rawStartMins = start.getHours() * 60 + start.getMinutes();
+              const rawEndMins = end.getHours() * 60 + end.getMinutes();
+              const clampedStartMins = Math.max(8 * 60, Math.min(23 * 60, rawStartMins));
+              const clampedEndMins = Math.max(clampedStartMins + 30, Math.min(23 * 60, rawEndMins));
+
+              const topPx = ((clampedStartMins - 8 * 60) / 60) * 64;
+              const heightPx = Math.max(32, ((clampedEndMins - clampedStartMins) / 60) * 64);
+
               const setupMins = schedule.setup_buffer_minutes || 0;
               const setupHeightPx = (setupMins / 60) * 64;
-              
+
               const teardownMins = schedule.teardown_buffer_minutes || 0;
               const teardownHeightPx = (teardownMins / 60) * 64;
 
               // Calculate clamped positions to prevent overflow
               const setupTop = Math.max(0, topPx - setupHeightPx);
-              const setupVisibleHeight = topPx - setupTop;
-              
+              const setupVisibleHeight = Math.max(0, topPx - setupTop);
+
               const maxBottom = 15 * 64;
               const teardownTop = topPx + heightPx;
               const teardownBottom = teardownTop + teardownHeightPx;
               const teardownVisibleBottom = Math.min(maxBottom, teardownBottom);
-              const teardownVisibleHeight = teardownVisibleBottom - teardownTop;
+              const teardownVisibleHeight = Math.max(0, teardownVisibleBottom - teardownTop);
 
               return (
                 <React.Fragment key={idx}>
@@ -346,11 +403,22 @@ export default function CalendarPage() {
                   
                   {/* Main Event */}
                   <div 
-                    className={`absolute left-4 right-4 bg-red-500/90 border border-red-400 p-2 shadow-lg shadow-red-500/20 flex flex-col justify-center overflow-hidden z-10 ${setupVisibleHeight > 0 ? '' : 'rounded-t-lg'} ${teardownVisibleHeight > 0 ? '' : 'rounded-b-lg'}`}
+                    className={`absolute left-4 right-4 p-2 shadow-lg flex flex-col justify-center overflow-hidden z-10 border ${
+                      isInstitution
+                        ? 'bg-purple-600/90 border-purple-400 shadow-purple-500/20'
+                        : 'bg-red-500/90 border-red-400 shadow-red-500/20'
+                    } ${setupVisibleHeight > 0 ? '' : 'rounded-t-lg'} ${teardownVisibleHeight > 0 ? '' : 'rounded-b-lg'}`}
                     style={{ top: `${topPx}px`, height: `${heightPx}px` }}
                   >
-                    <h4 className="font-bold text-white text-sm leading-tight truncate">Gladi Resik: {schedule.booking?.event_name}</h4>
-                    <span className="text-red-100 text-xs">{start.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} - {end.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                    <h4 className="font-bold text-white text-sm leading-tight truncate">
+                      {isInstitution
+                        ? `${parseQuickBlockCategoryLabel(schedule.booking?.event_description)}: `
+                        : 'Gladi Resik: '}
+                      {schedule.booking?.event_name}
+                    </h4>
+                    <span className={`text-xs ${isInstitution ? 'text-purple-100' : 'text-red-100'}`}>
+                      {start.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} - {end.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                    </span>
                   </div>
 
                   {/* Teardown Buffer */}

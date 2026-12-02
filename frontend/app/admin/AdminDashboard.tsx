@@ -6,85 +6,7 @@ import PDFViewer from './PDFViewer';
 import { generateWAMessage } from '../../utils/whatsappHelper';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
-function QuickBlockForm() {
-  const [formData, setFormData] = useState({ eventName: '', startDate: '', endDate: '', venueId: '' });
-  const [loading, setLoading] = useState(false);
-  const [msg, setMsg] = useState('');
-  const [venues, setVenues] = useState<any[]>([]);
-
-  useEffect(() => {
-    fetch(apiUrl('/api/seed-data'))
-      .then(res => res.json())
-      .then(data => {
-        if (data.venue) {
-          setVenues([data.venue]);
-          setFormData(prev => ({ ...prev, venueId: data.venue.id }));
-        }
-      })
-      .catch(err => console.error(err));
-  }, []);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    setMsg('');
-    try {
-      const res = await fetch(apiUrl('/api/schedules/quick-block'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          event_name: formData.eventName,
-          start_date: formData.startDate,
-          end_date: formData.endDate,
-          venue_id: formData.venueId
-        })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setMsg('Berhasil mengunci tanggal institusi.');
-        setFormData({ eventName: '', startDate: '', endDate: '', venueId: venues[0]?.id || '' });
-      } else {
-        setMsg(data.error || 'Terjadi kesalahan.');
-      }
-    } catch (err) {
-      setMsg('Kesalahan jaringan.');
-    }
-    setLoading(false);
-  };
-
-  return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      {msg && <div className="p-3 bg-slate-800 text-white rounded-lg text-sm">{msg}</div>}
-      <div>
-        <label className="block text-sm text-slate-300 mb-1">Pilih Fasilitas</label>
-        <select className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white" value={formData.venueId} onChange={e => setFormData({...formData, venueId: e.target.value})}>
-          {venues.map(v => (
-            <option key={v.id} value={v.id}>{v.name}</option>
-          ))}
-          {venues.length === 0 && <option value="">Memuat...</option>}
-        </select>
-      </div>
-      <div>
-        <label className="block text-sm text-slate-300 mb-1">Nama Kegiatan Institusi</label>
-        <input required type="text" className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white" placeholder="Misal: Wisuda Universitas" value={formData.eventName} onChange={e => setFormData({...formData, eventName: e.target.value})} />
-      </div>
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <label className="block text-sm text-slate-300 mb-1">Tanggal Mulai (00:00)</label>
-          <input required type="date" className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white" value={formData.startDate} onChange={e => setFormData({...formData, startDate: e.target.value})} />
-        </div>
-        <div>
-          <label className="block text-sm text-slate-300 mb-1">Tanggal Selesai (23:59)</label>
-          <input required type="date" min={formData.startDate} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white" value={formData.endDate} onChange={e => setFormData({...formData, endDate: e.target.value})} />
-        </div>
-      </div>
-      <button type="submit" disabled={loading} className="px-6 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl shadow-lg transition-colors font-medium">
-        {loading ? 'Menyimpan...' : 'Kunci Jadwal (Bypass)'}
-      </button>
-    </form>
-  );
-}
+import QuickBlockPanel from './QuickBlockPanel';
 
 export default function AdminDashboard() {
   const { user, isAuthenticated } = useAuth();
@@ -433,11 +355,7 @@ export default function AdminDashboard() {
           </table>
         </div>
       ) : viewMode === 'quickblock' ? (
-        <div className="glass-card rounded-2xl p-6">
-          <h2 className="text-xl font-bold text-white mb-2">Kunci Tanggal Institusi (Quick Block)</h2>
-          <p className="text-slate-400 mb-6 text-sm">Fitur ini digunakan oleh Rektorat (Kasubdit) untuk langsung mengunci kalender tanpa proses approval bertingkat (Bypass).</p>
-          <QuickBlockForm />
-        </div>
+        <QuickBlockPanel onChanged={fetchBookings} showToast={showToast} />
       ) : (
       <>
       {/* Tabs & Search */}
