@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
-import PDFViewer from './PDFViewer';
+import BookingDocReviewModal from '@/components/BookingDocReviewModal';
 import { generateWAMessage } from '../../utils/whatsappHelper';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
@@ -25,7 +25,6 @@ export default function AdminDashboard() {
   const [bookings, setBookings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [reviewBooking, setReviewBooking] = useState<any | null>(null);
-  const [reviewDocTab, setReviewDocTab] = useState<'proposal' | 'recommendation'>('proposal');
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
   
   // New States
@@ -472,10 +471,7 @@ export default function AdminDashboard() {
                   {booking.status === 'approved' ? (
                     <div className="flex flex-col gap-2">
                       <button 
-                        onClick={() => {
-                          setReviewBooking(booking);
-                          setReviewDocTab('proposal');
-                        }}
+                        onClick={() => setReviewBooking(booking)}
                         className="flex items-center justify-center gap-2 text-sm text-slate-400 hover:text-slate-300 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg transition-colors border border-slate-700"
                       >
                         📄 {booking.recommendation_letter_url ? 'Lihat 2 Dokumen' : 'Lihat Proposal'}
@@ -503,10 +499,7 @@ export default function AdminDashboard() {
                     </div>
                   ) : (
                     <button 
-                      onClick={() => {
-                        setReviewBooking(booking);
-                        setReviewDocTab('proposal');
-                      }}
+                      onClick={() => setReviewBooking(booking)}
                       className="flex items-center justify-center gap-2 text-sm text-blue-400 hover:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 px-3 py-1.5 rounded-lg transition-colors border border-blue-500/20"
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -687,138 +680,26 @@ export default function AdminDashboard() {
       )}
 
       {/* Review Document Modal */}
-      {reviewBooking && (() => {
-        const activeDocUrl =
-          reviewDocTab === 'proposal'
-            ? reviewBooking.document_url
-            : reviewBooking.recommendation_letter_url;
-        const activeDocLabel =
-          reviewDocTab === 'proposal' ? 'Surat Permohonan' : 'Surat Rekomendasi';
-
-        return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300">
-          <div className="glass-card max-w-4xl w-full max-h-[90vh] rounded-2xl overflow-hidden flex flex-col relative animate-in zoom-in-95 duration-500">
-            {/* Header */}
-            <div className="p-6 border-b border-slate-700/50 flex justify-between items-center bg-slate-900/50">
-              <div>
-                <h3 className="text-xl font-bold text-white mb-1">Tinjauan Dokumen Pengajuan</h3>
-                <p className="text-sm text-slate-400">Unified ID: <span className="font-mono text-blue-400">{reviewBooking.booking_code}</span> | Kegiatan: {reviewBooking.event_name}</p>
-                {reviewBooking.event_description && !reviewBooking.event_description.startsWith('[KATEGORI:') && (
-                  <p className="text-xs text-slate-300 mt-1">Keterangan: {reviewBooking.event_description}</p>
-                )}
-              </div>
-              <button 
-                onClick={() => setReviewBooking(null)}
-                className="p-2 hover:bg-slate-800 rounded-full text-slate-400 hover:text-white transition-colors"
-              >
-                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Dual Document Tab Switcher */}
-            <div className="px-6 pt-3 bg-slate-900/70 border-b border-slate-700/60 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setReviewDocTab('proposal')}
-                className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
-                  reviewDocTab === 'proposal'
-                    ? 'border-blue-400 text-blue-300'
-                    : 'border-transparent text-slate-400 hover:text-white'
-                }`}
-              >
-                <span>Surat Permohonan</span>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full ${
-                  reviewBooking.document_url ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
-                }`}>
-                  {reviewBooking.document_url ? 'Tersedia' : 'Kosong'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setReviewDocTab('recommendation')}
-                className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
-                  reviewDocTab === 'recommendation'
-                    ? 'border-blue-400 text-blue-300'
-                    : 'border-transparent text-slate-400 hover:text-white'
-                }`}
-              >
-                <span>Surat Rekomendasi</span>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full ${
-                  reviewBooking.recommendation_letter_url
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : reviewBooking.user?.role === 'mahasiswa'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-slate-700 text-slate-300'
-                }`}>
-                  {reviewBooking.recommendation_letter_url ? 'Tersedia' : 'Tidak Dilampirkan'}
-                </span>
-              </button>
-            </div>
-            
-            {/* Body - Actual PDF Viewer */}
-            <div className="p-6 flex-1 bg-slate-950/50 flex flex-col">
-              <div className="w-full h-[60vh] bg-white rounded-lg shadow-2xl overflow-hidden relative border border-slate-700">
-                {activeDocUrl ? (
-                  <div className="flex flex-col h-full">
-                    {/* Persistent Toolbar */}
-                    <div className="bg-slate-100 border-b border-slate-200 p-3 flex justify-between items-center text-slate-600 text-sm">
-                      <span className="font-medium text-slate-700">{activeDocLabel} ({reviewBooking.booking_code})</span>
-                      <a 
-                        href={apiUrl(encodeURI(activeDocUrl))}
-                        target="_blank" 
-                        rel="noreferrer"
-                        className="flex items-center gap-2 px-3 py-1.5 bg-blue-500 text-white font-medium rounded-lg hover:bg-blue-600 transition-colors shadow-sm"
-                      >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                        </svg>
-                        Buka di Tab Baru
-                      </a>
-                    </div>
-                    {/* PDF Viewer using dynamically imported component */}
-                    <PDFViewer url={apiUrl(encodeURI(activeDocUrl))} />
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-center h-full text-slate-500 text-sm px-6 text-center">
-                    <p>
-                      {reviewDocTab === 'recommendation'
-                        ? 'Pemohon tidak melampirkan Surat Rekomendasi terpisah.'
-                        : 'Berkas Surat Permohonan tidak ditemukan atau belum diunggah.'}
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Footer Actions */}
-            <div className="p-6 border-t border-slate-700/50 bg-slate-900/80 flex justify-end gap-4 items-center">
-              <span className="text-sm text-slate-400 mr-auto">
-                Setelah direview, Anda dapat langsung menyetujui pengajuan ini.
-              </span>
-              <button 
-                onClick={() => setReviewBooking(null)}
-                className="px-6 py-2.5 rounded-xl font-medium text-slate-300 hover:bg-slate-800 transition-colors"
-              >
-                Tutup
-              </button>
-              {(reviewBooking.status === 'pending' || reviewBooking.status === 'pending_reschedule') && (
-                <button 
-                  onClick={() => handleApprove(reviewBooking.id)}
-                  className="premium-gradient px-6 py-2.5 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity flex items-center gap-2"
-                >
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                  </svg>
-                  Approve Sekarang
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-        );
-      })()}
+      <BookingDocReviewModal
+        booking={reviewBooking}
+        onClose={() => setReviewBooking(null)}
+        footerHint="Setelah direview, Anda dapat langsung menyetujui pengajuan ini."
+        onDownloadError={(msg) => showToast(msg, 'error')}
+        footerActions={
+          reviewBooking && (reviewBooking.status === 'pending' || reviewBooking.status === 'pending_reschedule') ? (
+            <button
+              type="button"
+              onClick={() => handleApprove(reviewBooking.id)}
+              className="premium-gradient px-6 py-2.5 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity flex items-center gap-2"
+            >
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+              </svg>
+              Approve Sekarang
+            </button>
+          ) : undefined
+        }
+      />
 
       {/* Reject Modal */}
       {rejectModalData && (

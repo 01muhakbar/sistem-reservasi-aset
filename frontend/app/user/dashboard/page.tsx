@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
+import BookingDocReviewModal, { ReviewDocTab } from '@/components/BookingDocReviewModal';
 
 type StatusFilter = 'all' | 'pending_group' | 'approved' | 'issues' | 'draft';
 
@@ -67,6 +68,7 @@ export default function UserDashboard() {
   // Modals state
   const [notesModal, setNotesModal] = useState<{ title: string; notes: string; tone: 'red' | 'orange' } | null>(null);
   const [cancelDraftTarget, setCancelDraftTarget] = useState<any | null>(null);
+  const [docPreviewState, setDocPreviewState] = useState<{ booking: any; tab: ReviewDocTab } | null>(null);
   const [cancelingDraft, setCancelingDraft] = useState(false);
   const [vendorModalBooking, setVendorModalBooking] = useState<any | null>(null);
   const [vendorRows, setVendorRows] = useState<VendorInputRow[]>([
@@ -539,26 +541,39 @@ export default function UserDashboard() {
                       <td className="p-4">
                         <div className="flex flex-col gap-1.5 text-xs">
                           {b.document_url ? (
-                            <a
-                              href={apiUrl(b.document_url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-400 hover:text-blue-300 underline underline-offset-2 w-fit"
+                            <button
+                              type="button"
+                              onClick={() => setDocPreviewState({ booking: b, tab: 'proposal' })}
+                              className="text-left text-blue-400 hover:text-blue-300 underline underline-offset-2 w-fit cursor-pointer"
                             >
                               📄 Surat Permohonan
-                            </a>
+                            </button>
                           ) : (
                             <span className="text-slate-500">Belum ada dokumen</span>
                           )}
                           {b.recommendation_letter_url && (
-                            <a
-                              href={apiUrl(b.recommendation_letter_url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-400 hover:text-blue-300 underline underline-offset-2 w-fit"
+                            <button
+                              type="button"
+                              onClick={() => setDocPreviewState({ booking: b, tab: 'recommendation' })}
+                              className="text-left text-blue-400 hover:text-blue-300 underline underline-offset-2 w-fit cursor-pointer"
                             >
                               📄 Surat Rekomendasi
-                            </a>
+                            </button>
+                          )}
+                          {(b.document_url || b.recommendation_letter_url) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDocPreviewState({
+                                  booking: b,
+                                  tab: b.document_url ? 'proposal' : 'recommendation',
+                                })
+                              }
+                              className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 font-medium transition-colors w-fit cursor-pointer"
+                            >
+                              <span>👁️</span>
+                              <span>{b.recommendation_letter_url ? 'Review 2 Dokumen' : 'Review Dokumen'}</span>
+                            </button>
                           )}
                         </div>
                       </td>
@@ -915,6 +930,15 @@ export default function UserDashboard() {
           </div>
         </div>
       )}
+
+      {/* Dual Document Review Modal */}
+      <BookingDocReviewModal
+        booking={docPreviewState?.booking || null}
+        initialTab={docPreviewState?.tab || 'proposal'}
+        onClose={() => setDocPreviewState(null)}
+        footerHint="Klik tab di atas untuk berpindah antara Surat Permohonan dan Surat Rekomendasi."
+        onDownloadError={(msg) => showToast(msg, 'error')}
+      />
 
       {/* Toast Notification */}
       <div
