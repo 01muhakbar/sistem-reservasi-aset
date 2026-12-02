@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
 import { recordAuditLog } from '../services/audit.service';
+import { createNotification } from '../services/notification.service';
 
 const prisma = new PrismaClient();
 
@@ -17,13 +18,21 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
         name: true,
         email: true,
         role: true,
+        department_or_faculty: true,
         kyc_status: true,
-        identity_doc_url: true
-      }
+        identity_doc_url: true,
+        created_at: true,
+      },
+      orderBy: { created_at: 'desc' },
     });
 
     const sanitizedUsers = users.map((user) => ({
       ...user,
+      identity_doc_type: user.identity_doc_url
+        ? path.extname(user.identity_doc_url).toLowerCase() === '.pdf'
+          ? 'pdf'
+          : 'image'
+        : null,
       identity_doc_url: user.identity_doc_url ? `/api/kyc/documents/${user.id}` : null,
     }));
 
@@ -81,11 +90,17 @@ export const getKycDocument = async (req: Request, res: Response): Promise<void>
 export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { status } = req.body; // VERIFIED or REJECTED
+    const { status, reason } = req.body; // VERIFIED or REJECTED
     const actorId = (req as any).user.id;
+    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
 
     if (!['VERIFIED', 'REJECTED'].includes(status)) {
       res.status(400).json({ error: 'Status KYC tidak valid.' });
+      return;
+    }
+
+    if (status === 'REJECTED' && !cleanReason) {
+      res.status(400).json({ error: 'Alasan penolakan KYC wajib diisi.' });
       return;
     }
 
@@ -106,11 +121,27 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
         targetEntity: 'User',
         targetId: updated.id,
         oldValue: existing ? { kyc_status: existing.kyc_status, email: existing.email } : undefined,
-        newValue: { kyc_status: updated.kyc_status, email: updated.email },
+        newValue: {
+          kyc_status: updated.kyc_status,
+          email: updated.email,
+          ...(cleanReason ? { reason: cleanReason } : {}),
+        },
         req,
       });
 
       return updated;
+    });
+
+    await createNotification({
+      user_id: user.id,
+      role_target: 'PENGGUNA',
+      title: status === 'VERIFIED' ? 'Identitas KYC Terverifikasi' : 'Verifikasi KYC Ditolak',
+      message:
+        status === 'VERIFIED'
+          ? 'Akun eksternal Anda telah diverifikasi Kasubdit dan siap digunakan untuk pengajuan.'
+          : `Verifikasi akun Anda ditolak. Alasan: ${cleanReason}`,
+      action_url: '/user/dashboard',
+      urgency: status === 'VERIFIED' ? 'LOW' : 'HIGH',
     });
 
     res.status(200).json({ message: `Status KYC akun berhasil diperbarui menjadi ${status}.`, data: { id: user.id, kyc_status: user.kyc_status } });

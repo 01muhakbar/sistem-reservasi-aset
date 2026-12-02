@@ -364,8 +364,73 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
     const result = await prisma.$transaction(async (tx) => {
       const existingBooking = await tx.bookings.findUnique({
         where: { id: id as string },
-        select: { status: true, nomor_surat: true },
+        select: {
+          id: true,
+          status: true,
+          nomor_surat: true,
+          schedules: {
+            select: {
+              id: true,
+              venue_id: true,
+              start_time: true,
+              end_time: true,
+              setup_buffer_minutes: true,
+              teardown_buffer_minutes: true,
+            },
+          },
+        },
       });
+
+      if (!existingBooking) {
+        const err: any = new Error('Pengajuan tidak ditemukan.');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      if (!['pending', 'pending_reschedule'].includes(existingBooking.status)) {
+        const err: any = new Error(`Pengajuan tidak berada pada status menunggu persetujuan (status saat ini: ${existingBooking.status}).`);
+        err.statusCode = 400;
+        throw err;
+      }
+
+      if (existingBooking.schedules.length > 0) {
+        const venueIds = Array.from(new Set(existingBooking.schedules.map((s) => s.venue_id)));
+        const confirmedOthers = await tx.schedules.findMany({
+          where: {
+            booking_id: { not: id as string },
+            venue_id: { in: venueIds },
+            status: 'confirmed',
+            booking: { status: 'approved' },
+          },
+          select: {
+            venue_id: true,
+            start_time: true,
+            end_time: true,
+            setup_buffer_minutes: true,
+            teardown_buffer_minutes: true,
+            booking: { select: { booking_code: true, event_name: true } },
+            venue: { select: { name: true } },
+          },
+        });
+
+        for (const mine of existingBooking.schedules) {
+          const myStart = new Date(mine.start_time).getTime() - (mine.setup_buffer_minutes || 0) * 60000;
+          const myEnd = new Date(mine.end_time).getTime() + (mine.teardown_buffer_minutes || 0) * 60000;
+          const conflict = confirmedOthers.find((other) => {
+            if (other.venue_id !== mine.venue_id) return false;
+            const oStart = new Date(other.start_time).getTime() - (other.setup_buffer_minutes || 0) * 60000;
+            const oEnd = new Date(other.end_time).getTime() + (other.teardown_buffer_minutes || 0) * 60000;
+            return myStart < oEnd && myEnd > oStart;
+          });
+          if (conflict) {
+            const err: any = new Error(
+              `Jadwal bentrok pada ${conflict.venue?.name || 'fasilitas ini'} dengan pengajuan yang sudah disetujui (${conflict.booking.booking_code} - ${conflict.booking.event_name}).`
+            );
+            err.statusCode = 409;
+            throw err;
+          }
+        }
+      }
 
       // 1. Tarik tahun berjalan
       const currentYear = new Date().getFullYear();
@@ -447,7 +512,7 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
       data: result
     });
   } catch (error: any) {
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       error: error.message || 'Terjadi kesalahan saat memproses persetujuan.'
     });
   }
@@ -465,29 +530,155 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
       } else {
         whereClause.status = String(status);
       }
+    } else {
+      // Exclude unsubmitted drafts from Kasubdit decision queue
+      whereClause.status = { not: 'draft' };
     }
 
     if (search) {
-      const searchStr = String(search);
-      whereClause.OR = [
-        { event_name: { contains: searchStr } },
-        { booking_code: { contains: searchStr } }
-      ];
+      const searchStr = String(search).trim();
+      if (searchStr) {
+        whereClause.OR = [
+          { event_name: { contains: searchStr } },
+          { booking_code: { contains: searchStr } },
+          { nomor_surat: { contains: searchStr } },
+          { user: { name: { contains: searchStr } } },
+          { user: { department_or_faculty: { contains: searchStr } } },
+        ];
+      }
     }
 
-    const bookings = await prisma.bookings.findMany({
-      where: whereClause,
-      include: {
-        user: { select: { name: true, role: true, department_or_faculty: true, reputation_flag: true } },
-        schedules: { select: { id: true, bap_status: true, usage_type: true, start_time: true, end_time: true, setup_buffer_minutes: true, teardown_buffer_minutes: true } },
-        vendors: true
-      },
-      orderBy: { created_at: 'desc' }
+    const [bookings, groupedCounts] = await Promise.all([
+      prisma.bookings.findMany({
+        where: whereClause,
+        include: {
+          user: { select: { name: true, role: true, department_or_faculty: true, reputation_flag: true } },
+          schedules: {
+            select: {
+              id: true,
+              venue_id: true,
+              venue: { select: { id: true, name: true } },
+              bap_status: true,
+              usage_type: true,
+              start_time: true,
+              end_time: true,
+              setup_buffer_minutes: true,
+              teardown_buffer_minutes: true,
+            },
+          },
+          vendors: true,
+        },
+        orderBy: { created_at: 'desc' },
+      }),
+      prisma.bookings.groupBy({
+        by: ['status'],
+        where: { status: { not: 'draft' } },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const statusCountMap: Record<string, number> = {};
+    for (const row of groupedCounts) {
+      statusCountMap[row.status] = row._count._all;
+    }
+
+    const pendingTotal = (statusCountMap['pending'] || 0) + (statusCountMap['pending_reschedule'] || 0);
+    const rescheduleTotal = statusCountMap['pending_reschedule'] || 0;
+    const approvedTotal = statusCountMap['approved'] || 0;
+    const rejectedTotal = statusCountMap['rejected'] || 0;
+    const revokedTotal = statusCountMap['revoked'] || 0;
+    const allTotal = Object.values(statusCountMap).reduce((sum, n) => sum + n, 0);
+
+    // Detect venue+time overlaps for pending / pending_reschedule bookings
+    const pendingVenueIds = Array.from(
+      new Set(
+        bookings
+          .filter((b) => b.status === 'pending' || b.status === 'pending_reschedule')
+          .flatMap((b) => b.schedules.map((s) => s.venue_id))
+      )
+    );
+
+    const activeSchedules =
+      pendingVenueIds.length > 0
+        ? await prisma.schedules.findMany({
+            where: {
+              venue_id: { in: pendingVenueIds },
+              status: { in: ['locked', 'confirmed'] },
+              booking: { status: { in: ['pending', 'pending_reschedule', 'approved'] } },
+            },
+            select: {
+              venue_id: true,
+              start_time: true,
+              end_time: true,
+              setup_buffer_minutes: true,
+              teardown_buffer_minutes: true,
+              venue: { select: { name: true } },
+              booking: {
+                select: {
+                  id: true,
+                  booking_code: true,
+                  event_name: true,
+                  status: true,
+                  user: { select: { name: true } },
+                },
+              },
+            },
+          })
+        : [];
+
+    const enrichedBookings = bookings.map((b) => {
+      const mapped = mapBookingDocumentUrls(b);
+      let conflicting_bookings: Array<{
+        id: string;
+        booking_code: string;
+        event_name: string;
+        status: string;
+        requester_name: string;
+        venue_name: string;
+      }> = [];
+
+      if ((b.status === 'pending' || b.status === 'pending_reschedule') && b.schedules.length > 0) {
+        const seenConflictIds = new Set<string>();
+        for (const mine of b.schedules) {
+          const myStart = new Date(mine.start_time).getTime() - (mine.setup_buffer_minutes || 0) * 60000;
+          const myEnd = new Date(mine.end_time).getTime() + (mine.teardown_buffer_minutes || 0) * 60000;
+          for (const other of activeSchedules) {
+            if (other.booking.id === b.id || other.venue_id !== mine.venue_id) continue;
+            const oStart = new Date(other.start_time).getTime() - (other.setup_buffer_minutes || 0) * 60000;
+            const oEnd = new Date(other.end_time).getTime() + (other.teardown_buffer_minutes || 0) * 60000;
+            if (myStart < oEnd && myEnd > oStart && !seenConflictIds.has(other.booking.id)) {
+              seenConflictIds.add(other.booking.id);
+              conflicting_bookings.push({
+                id: other.booking.id,
+                booking_code: other.booking.booking_code,
+                event_name: other.booking.event_name,
+                status: other.booking.status,
+                requester_name: other.booking.user?.name || '-',
+                venue_name: other.venue?.name || '-',
+              });
+            }
+          }
+        }
+      }
+
+      return {
+        ...mapped,
+        is_quick_block: b.booking_code.startsWith('VIP-'),
+        conflicting_bookings,
+      };
     });
 
     res.status(200).json({
       message: 'Berhasil mengambil daftar booking.',
-      data: bookings.map(mapBookingDocumentUrls)
+      summary: {
+        all: allTotal,
+        pending: pendingTotal,
+        reschedule: rescheduleTotal,
+        approved: approvedTotal,
+        rejected: rejectedTotal,
+        revoked: revokedTotal,
+      },
+      data: enrichedBookings,
     });
   } catch (error: any) {
     res.status(500).json({
@@ -513,6 +704,18 @@ export const rejectBooking = async (req: Request, res: Response): Promise<void> 
         where: { id: id as string },
         select: { status: true },
       });
+
+      if (!existingBooking) {
+        const err: any = new Error('Pengajuan tidak ditemukan.');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      if (!['pending', 'pending_reschedule'].includes(existingBooking.status)) {
+        const err: any = new Error(`Hanya pengajuan berstatus menunggu yang dapat ditolak (status saat ini: ${existingBooking.status}).`);
+        err.statusCode = 400;
+        throw err;
+      }
 
       const updatedBooking = await tx.bookings.update({
         where: { id: id as string },
@@ -557,7 +760,7 @@ export const rejectBooking = async (req: Request, res: Response): Promise<void> 
 
     res.status(200).json({ message: 'Booking berhasil ditolak.', data: result });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || 'Terjadi kesalahan saat memproses penolakan.' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Terjadi kesalahan saat memproses penolakan.' });
   }
 };
 
@@ -583,6 +786,18 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
         where: { id: id as string },
         select: { status: true },
       });
+
+      if (!existingBooking) {
+        const err: any = new Error('Pengajuan tidak ditemukan.');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      if (existingBooking.status !== 'approved') {
+        const err: any = new Error(`Hanya pengajuan yang sudah disetujui yang dapat dicabut (status saat ini: ${existingBooking.status}).`);
+        err.statusCode = 400;
+        throw err;
+      }
 
       const updatedBooking = await tx.bookings.update({
         where: { id: id as string },
@@ -634,7 +849,7 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
 
     res.status(200).json({ message: 'Persetujuan berhasil dicabut (Force Majeure).', data: result });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || 'Terjadi kesalahan saat mencabut persetujuan.' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Terjadi kesalahan saat mencabut persetujuan.' });
   }
 };
 
