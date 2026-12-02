@@ -127,7 +127,8 @@ model Venues {
   capacity  Int
   status    VenueStatus @default(active)
 
-  schedules Schedules[]
+  schedules   Schedules[]
+  inventories Inventories[]
 }
 
 model Bookings {
@@ -197,12 +198,17 @@ model ActivityLogs {
 }
 
 model Inventories {
-  id             String          @id @default(uuid())
-  item_name      String
-  total_quantity Int
-  status         InventoryStatus @default(available)
+  id                String          @id @default(uuid())
+  item_name         String
+  category          String          @default("LAINNYA")
+  unit              String          @default("unit")
+  venue_id          String?
+  total_quantity    Int
+  status            InventoryStatus @default(available)
+  maintenance_notes String?         @db.Text
 
-  bookings       BookingInventories[]
+  venue    Venues?              @relation(fields: [venue_id], references: [id], onDelete: SetNull)
+  bookings BookingInventories[]
 }
 
 model BookingInventories {

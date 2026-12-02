@@ -11,7 +11,7 @@ import { createBundledBooking, approveBooking, getBookings, finalizeBooking, can
 import { getActiveVenues, getSchedules, lockSchedule, checkQuickBlockConflicts, quickBlock, getQuickBlocks, updateQuickBlock, unblockQuickBlock } from './controllers/schedule.controller';
 import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
 import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
-import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus } from './controllers/operations.controller';
+import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus, reportInventoryCondition } from './controllers/operations.controller';
 import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings, getBrandingLogo, deleteBrandingLogo } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
 import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
@@ -29,7 +29,9 @@ import {
   listInventoriesAdmin,
   createInventoryAdmin,
   updateInventoryAdmin,
+  deleteInventoryAdmin,
 } from './controllers/itAdmin.controller';
+import { ensureInventoryMetadataSchema } from './services/schemaSync.service';
 import { getAuditLogs, getExecutiveOverview } from './controllers/reports.controller';
 import { requireAuth, requireRole } from './middlewares/auth.middleware';
 import { requireVerifiedKYC } from './middlewares/kyc.middleware';
@@ -279,6 +281,7 @@ app.get('/api/kyc/documents/:userId', requireAuth, getKycDocument);
 app.get('/api/operations/daily-roster', requireAuth, requireRole(['pengelola', 'kasubdit']), getDailyRoster);
 app.get('/api/operations/inventories', requireAuth, requireRole(['pengelola']), getInventories);
 app.post('/api/operations/inventories/allocate', requireAuth, requireRole(['pengelola']), allocateInventory);
+app.patch('/api/operations/inventories/:id/status', requireAuth, requireRole(['pengelola']), reportInventoryCondition);
 app.post('/api/operations/bap', requireAuth, requireRole(['pengelola']), submitBAP);
 app.patch('/api/operations/vendors/:id/status', requireAuth, requireRole(['pengelola', 'kasubdit']), updateVendorStatus);
 
@@ -307,6 +310,7 @@ app.patch('/api/it-admin/venues/:id', requireAuth, requireRole(['it_admin']), up
 app.get('/api/it-admin/inventories', requireAuth, requireRole(['it_admin']), listInventoriesAdmin);
 app.post('/api/it-admin/inventories', requireAuth, requireRole(['it_admin']), createInventoryAdmin);
 app.patch('/api/it-admin/inventories/:id', requireAuth, requireRole(['it_admin']), updateInventoryAdmin);
+app.delete('/api/it-admin/inventories/:id', requireAuth, requireRole(['it_admin']), deleteInventoryAdmin);
 app.get('/api/it-admin/smtp', requireAuth, requireRole(['it_admin']), getSmtpSettings);
 app.put('/api/it-admin/smtp', requireAuth, requireRole(['it_admin']), updateSmtpSettings);
 app.post('/api/it-admin/test-smtp', requireAuth, requireRole(['it_admin']), testSmtpConnection);
@@ -336,6 +340,7 @@ app.get('/api/seed-data', async (req, res) => {
 });
 
 async function startServer() {
+  await ensureInventoryMetadataSchema(prisma);
   const frontendDir = path.resolve(__dirname, '../../frontend');
   const hasFrontendBuild = fs.existsSync(path.join(frontendDir, '.next'));
   const shouldServeFrontend =

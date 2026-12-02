@@ -6,6 +6,10 @@ import { useRouter } from 'next/navigation';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 import { normalizeWaPhone } from '../../utils/whatsappHelper';
+import {
+  INVENTORY_CATEGORIES,
+  INVENTORY_UNIT_OPTIONS,
+} from '../../utils/inventoryCategories';
 
 const ROLE_OPTIONS = [
   'mahasiswa',
@@ -88,8 +92,34 @@ export default function ItAdminPage() {
   const [loadingAssets, setLoadingAssets] = useState(false);
   const [newVenue, setNewVenue] = useState({ name: '', capacity: 500, status: 'active' });
   const [creatingVenue, setCreatingVenue] = useState(false);
-  const [newInventory, setNewInventory] = useState({ item_name: '', total_quantity: 10, status: 'available' });
+  const [newInventory, setNewInventory] = useState({
+    item_name: '',
+    category: 'MEBEL',
+    unit: 'unit',
+    venue_id: '',
+    total_quantity: 10,
+    status: 'available',
+    maintenance_notes: '',
+  });
   const [creatingInventory, setCreatingInventory] = useState(false);
+  const [invDrafts, setInvDrafts] = useState<
+    Record<
+      string,
+      {
+        item_name: string;
+        category: string;
+        unit: string;
+        venue_id: string;
+        total_quantity: number;
+        status: string;
+        maintenance_notes: string;
+      }
+    >
+  >({});
+  const [invSearch, setInvSearch] = useState('');
+  const [invCategoryFilter, setInvCategoryFilter] = useState('ALL');
+  const [savingInvId, setSavingInvId] = useState<string | null>(null);
+  const [deletingInvId, setDeletingInvId] = useState<string | null>(null);
 
   // User management states
   const [usersList, setUsersList] = useState<any[]>([]);
@@ -204,8 +234,34 @@ export default function ItAdminPage() {
       const iData = await iRes.json().catch(() => ({}));
       if (vRes.ok) setVenuesList(vData.data || []);
       else showToast(vData.error || 'Gagal memuat daftar fasilitas.', 'error');
-      if (iRes.ok) setInventoriesList(iData.data || []);
-      else showToast(iData.error || 'Gagal memuat daftar inventaris.', 'error');
+      if (iRes.ok) {
+        const items = iData.data || [];
+        setInventoriesList(items);
+        const draftMap: Record<
+          string,
+          {
+            item_name: string;
+            category: string;
+            unit: string;
+            venue_id: string;
+            total_quantity: number;
+            status: string;
+            maintenance_notes: string;
+          }
+        > = {};
+        for (const inv of items) {
+          draftMap[inv.id] = {
+            item_name: inv.item_name || '',
+            category: inv.category || 'LAINNYA',
+            unit: inv.unit || 'unit',
+            venue_id: inv.venue_id || '',
+            total_quantity: Number(inv.total_quantity ?? 0),
+            status: inv.status || 'available',
+            maintenance_notes: inv.maintenance_notes || '',
+          };
+        }
+        setInvDrafts(draftMap);
+      } else showToast(iData.error || 'Gagal memuat daftar inventaris.', 'error');
     } catch {
       showToast('Terjadi kesalahan jaringan saat memuat aset.', 'error');
     }
@@ -593,16 +649,28 @@ export default function ItAdminPage() {
     e.preventDefault();
     setCreatingInventory(true);
     try {
+      const payload = {
+        ...newInventory,
+        venue_id: newInventory.venue_id || null,
+      };
       const res = await fetch(apiUrl('/api/it-admin/inventories'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(newInventory),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(data.message || 'Inventaris baru berhasil ditambahkan.');
-        setNewInventory({ item_name: '', total_quantity: 10, status: 'available' });
+        setNewInventory({
+          item_name: '',
+          category: 'MEBEL',
+          unit: 'unit',
+          venue_id: '',
+          total_quantity: 10,
+          status: 'available',
+          maintenance_notes: '',
+        });
         fetchAssets();
       } else {
         showToast(data.error || 'Gagal menambah inventaris.', 'error');
@@ -615,8 +683,17 @@ export default function ItAdminPage() {
 
   const handleUpdateInventory = async (
     id: string,
-    patch: { item_name?: string; total_quantity?: number; status?: string }
+    patch: {
+      item_name?: string;
+      category?: string;
+      unit?: string;
+      venue_id?: string | null;
+      total_quantity?: number;
+      status?: string;
+      maintenance_notes?: string | null;
+    }
   ) => {
+    setSavingInvId(id);
     try {
       const res = await fetch(apiUrl(`/api/it-admin/inventories/${id}`), {
         method: 'PATCH',
@@ -627,13 +704,35 @@ export default function ItAdminPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast('Data inventaris diperbarui.');
-        fetchAssets();
+        await fetchAssets();
       } else {
         showToast(data.error || 'Gagal memperbarui inventaris.', 'error');
       }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
+    setSavingInvId(null);
+  };
+
+  const handleDeleteInventory = async (inv: any) => {
+    if (!window.confirm(`Hapus barang "${inv.item_name}" dari katalog inventaris?`)) return;
+    setDeletingInvId(inv.id);
+    try {
+      const res = await fetch(apiUrl(`/api/it-admin/inventories/${inv.id}`), {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(data.message || 'Barang inventaris berhasil dihapus.');
+        await fetchAssets();
+      } else {
+        showToast(data.error || 'Gagal menghapus inventaris.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setDeletingInvId(null);
   };
 
   const filteredUsers = usersList.filter((u) => {
@@ -1226,114 +1325,337 @@ export default function ItAdminPage() {
 
           {/* Manajemen Inventaris Master */}
           <div className="glass-card rounded-2xl p-6 space-y-5">
-            <div>
-              <h2 className="text-lg font-bold text-white">Manajemen Inventaris Master (Add-ons)</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Atur stok total perlengkapan ekstra yang dapat dialokasikan Pengelola Lapangan.
-              </p>
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-white">Manajemen Inventaris Master (Add-ons)</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Atur katalog barang, kategori, satuan, lokasi gedung, serta pantau stok yang sedang dialokasikan Pengelola Lapangan.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  placeholder="Cari nama barang..."
+                  value={invSearch}
+                  onChange={(e) => setInvSearch(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+                <select
+                  value={invCategoryFilter}
+                  onChange={(e) => setInvCategoryFilter(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:ring-2 focus:ring-blue-500 outline-none"
+                >
+                  <option value="ALL">Semua Kategori</option>
+                  {INVENTORY_CATEGORIES.map((cat) => (
+                    <option key={cat.key} value={cat.key}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
-            <form onSubmit={handleCreateInventory} className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <input
-                type="text"
-                required
-                placeholder="Nama Barang (mis. Kursi Tambahan / Proyektor)"
-                value={newInventory.item_name}
-                onChange={(e) => setNewInventory({ ...newInventory, item_name: e.target.value })}
-                className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <input
-                type="number"
-                required
-                min={0}
-                placeholder="Stok Total"
-                value={newInventory.total_quantity}
-                onChange={(e) => setNewInventory({ ...newInventory, total_quantity: Number(e.target.value || 0) })}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <button
-                type="submit"
-                disabled={creatingInventory}
-                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
-              >
-                {creatingInventory ? 'Menyimpan...' : '+ Tambah Barang'}
-              </button>
+            <form
+              onSubmit={handleCreateInventory}
+              className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-xl bg-slate-900/50 border border-slate-800"
+            >
+              <div className="md:col-span-4">
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Nama Barang</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Mis. Proyektor Epson 5000L"
+                  value={newInventory.item_name}
+                  onChange={(e) => setNewInventory({ ...newInventory, item_name: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Kategori</label>
+                <select
+                  value={newInventory.category}
+                  onChange={(e) => setNewInventory({ ...newInventory, category: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm"
+                >
+                  {INVENTORY_CATEGORIES.map((cat) => (
+                    <option key={cat.key} value={cat.key}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Lokasi Gedung</label>
+                <select
+                  value={newInventory.venue_id}
+                  onChange={(e) => setNewInventory({ ...newInventory, venue_id: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm"
+                >
+                  <option value="">Gudang Pusat (Semua)</option>
+                  {venuesList.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-1">
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Satuan</label>
+                <select
+                  value={newInventory.unit}
+                  onChange={(e) => setNewInventory({ ...newInventory, unit: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white text-sm"
+                >
+                  {INVENTORY_UNIT_OPTIONS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-1">
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Stok Total</label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  value={newInventory.total_quantity}
+                  onChange={(e) =>
+                    setNewInventory({ ...newInventory, total_quantity: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm"
+                />
+              </div>
+              <div className="md:col-span-2 flex items-end">
+                <button
+                  type="submit"
+                  disabled={creatingInventory}
+                  className="w-full bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50 transition-colors"
+                >
+                  {creatingInventory ? 'Menyimpan...' : '+ Tambah Barang'}
+                </button>
+              </div>
             </form>
 
             <div className="overflow-x-auto border border-slate-800 rounded-xl">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-slate-800/60 border-b border-slate-700">
-                    <th className="p-3.5 text-slate-300">Nama Barang</th>
-                    <th className="p-3.5 text-slate-300">Stok Total</th>
+                    <th className="p-3.5 text-slate-300">Nama Barang &amp; Catatan</th>
+                    <th className="p-3.5 text-slate-300">Kategori &amp; Satuan</th>
+                    <th className="p-3.5 text-slate-300">Lokasi</th>
+                    <th className="p-3.5 text-slate-300">Stok &amp; Pemakaian Aktif</th>
                     <th className="p-3.5 text-slate-300">Status</th>
-                    <th className="p-3.5 text-slate-300 text-right">Simpan Perubahan</th>
+                    <th className="p-3.5 text-slate-300 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
                   {loadingAssets ? (
-                    <tr><td colSpan={4} className="p-6 text-center text-slate-400">Memuat data inventaris...</td></tr>
+                    <tr><td colSpan={6} className="p-6 text-center text-slate-400">Memuat data inventaris...</td></tr>
                   ) : inventoriesList.length === 0 ? (
-                    <tr><td colSpan={4} className="p-6 text-center text-slate-500">Belum ada inventaris terdaftar.</td></tr>
-                  ) : inventoriesList.map((inv) => (
-                    <tr key={`${inv.id}-${inv.item_name}-${inv.total_quantity}-${inv.status}`} className="hover:bg-slate-800/30">
-                      <td className="p-3.5">
-                        <form
-                          id={`inv-form-${inv.id}`}
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const fd = new FormData(e.currentTarget);
-                            handleUpdateInventory(inv.id, {
-                              item_name: String(fd.get('item_name') || inv.item_name),
-                              total_quantity: Number(fd.get('total_quantity') ?? inv.total_quantity),
-                            });
-                          }}
-                        >
-                          <input
-                            name="item_name"
-                            type="text"
-                            required
-                            defaultValue={inv.item_name}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
-                          />
-                        </form>
-                      </td>
-                      <td className="p-3.5">
-                        <input
-                          form={`inv-form-${inv.id}`}
-                          name="total_quantity"
-                          type="number"
-                          min={0}
-                          required
-                          defaultValue={inv.total_quantity}
-                          className="w-28 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
-                        />
-                      </td>
-                      <td className="p-3.5">
-                        <select
-                          value={inv.status}
-                          onChange={(e) => handleUpdateInventory(inv.id, { status: e.target.value })}
-                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border ${
-                            inv.status === 'available'
-                              ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
-                              : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
-                          }`}
-                        >
-                          <option value="available">Tersedia</option>
-                          <option value="maintenance">Pemeliharaan</option>
-                        </select>
-                      </td>
-                      <td className="p-3.5 text-right">
-                        <button
-                          type="submit"
-                          form={`inv-form-${inv.id}`}
-                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-blue-600 text-xs font-medium text-white border border-slate-700 transition-colors"
-                        >
-                          Simpan
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                    <tr><td colSpan={6} className="p-6 text-center text-slate-500">Belum ada inventaris terdaftar.</td></tr>
+                  ) : (
+                    inventoriesList
+                      .filter((inv) => {
+                        const q = invSearch.trim().toLowerCase();
+                        const matchSearch = !q || inv.item_name.toLowerCase().includes(q);
+                        const matchCat = invCategoryFilter === 'ALL' || (inv.category || 'LAINNYA') === invCategoryFilter;
+                        return matchSearch && matchCat;
+                      })
+                      .map((inv) => {
+                        const draft = invDrafts[inv.id] || {
+                          item_name: inv.item_name || '',
+                          category: inv.category || 'LAINNYA',
+                          unit: inv.unit || 'unit',
+                          venue_id: inv.venue_id || '',
+                          total_quantity: Number(inv.total_quantity ?? 0),
+                          status: inv.status || 'available',
+                          maintenance_notes: inv.maintenance_notes || '',
+                        };
+                        const isDirty =
+                          draft.item_name !== (inv.item_name || '') ||
+                          draft.category !== (inv.category || 'LAINNYA') ||
+                          draft.unit !== (inv.unit || 'unit') ||
+                          draft.venue_id !== (inv.venue_id || '') ||
+                          draft.total_quantity !== Number(inv.total_quantity ?? 0) ||
+                          draft.status !== (inv.status || 'available') ||
+                          draft.maintenance_notes !== (inv.maintenance_notes || '');
+                        const activeAllocated = Number(inv.active_allocated ?? 0);
+                        const canDelete = Number(inv.total_allocated_ever ?? 0) === 0;
+
+                        return (
+                          <tr key={inv.id} className="hover:bg-slate-800/30 align-top">
+                            <td className="p-3.5 space-y-1.5 min-w-[210px]">
+                              <input
+                                type="text"
+                                required
+                                value={draft.item_name}
+                                onChange={(e) =>
+                                  setInvDrafts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: { ...draft, item_name: e.target.value },
+                                  }))
+                                }
+                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Catatan kondisi / pemeliharaan (opsional)..."
+                                value={draft.maintenance_notes}
+                                onChange={(e) =>
+                                  setInvDrafts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: { ...draft, maintenance_notes: e.target.value },
+                                  }))
+                                }
+                                className="w-full bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-300 placeholder:text-slate-600"
+                              />
+                            </td>
+                            <td className="p-3.5 space-y-1.5 min-w-[165px]">
+                              <select
+                                value={draft.category}
+                                onChange={(e) =>
+                                  setInvDrafts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: { ...draft, category: e.target.value },
+                                  }))
+                                }
+                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                              >
+                                {INVENTORY_CATEGORIES.map((cat) => (
+                                  <option key={cat.key} value={cat.key}>
+                                    {cat.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={draft.unit}
+                                onChange={(e) =>
+                                  setInvDrafts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: { ...draft, unit: e.target.value },
+                                  }))
+                                }
+                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-300"
+                              >
+                                {INVENTORY_UNIT_OPTIONS.map((u) => (
+                                  <option key={u} value={u}>
+                                    Satuan: {u}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="p-3.5 min-w-[170px]">
+                              <select
+                                value={draft.venue_id}
+                                onChange={(e) =>
+                                  setInvDrafts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: { ...draft, venue_id: e.target.value },
+                                  }))
+                                }
+                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                              >
+                                <option value="">Gudang Pusat (Semua)</option>
+                                {venuesList.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="p-3.5 min-w-[160px]">
+                              <input
+                                type="number"
+                                min={activeAllocated}
+                                required
+                                value={draft.total_quantity}
+                                onChange={(e) =>
+                                  setInvDrafts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: {
+                                      ...draft,
+                                      total_quantity: Math.max(0, Number(e.target.value) || 0),
+                                    },
+                                  }))
+                                }
+                                className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                              />
+                              <p className="text-[11px] text-slate-400 mt-1">
+                                Dipakai aktif:{' '}
+                                <span className={activeAllocated > 0 ? 'text-blue-300 font-semibold' : 'text-slate-400'}>
+                                  {activeAllocated} {draft.unit}
+                                </span>
+                                {inv.upcoming_booking_count > 0 ? ` (${inv.upcoming_booking_count} jadwal)` : ''}
+                              </p>
+                            </td>
+                            <td className="p-3.5">
+                              <select
+                                value={draft.status}
+                                onChange={(e) =>
+                                  setInvDrafts((prev) => ({
+                                    ...prev,
+                                    [inv.id]: { ...draft, status: e.target.value },
+                                  }))
+                                }
+                                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border ${
+                                  draft.status === 'available'
+                                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                                    : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                                }`}
+                              >
+                                <option value="available">Tersedia</option>
+                                <option value="maintenance">Pemeliharaan</option>
+                              </select>
+                            </td>
+                            <td className="p-3.5 text-right space-y-1.5 min-w-[130px]">
+                              {isDirty && (
+                                <span className="block text-[10px] text-amber-300 font-medium">
+                                  • Belum disimpan
+                                </span>
+                              )}
+                              <div className="flex justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingInvId === inv.id}
+                                  onClick={() =>
+                                    handleUpdateInventory(inv.id, {
+                                      item_name: draft.item_name,
+                                      category: draft.category,
+                                      unit: draft.unit,
+                                      venue_id: draft.venue_id || null,
+                                      total_quantity: draft.total_quantity,
+                                      status: draft.status,
+                                      maintenance_notes: draft.maintenance_notes || null,
+                                    })
+                                  }
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-medium text-white border transition-colors disabled:opacity-50 ${
+                                    isDirty
+                                      ? 'bg-blue-600 hover:bg-blue-500 border-blue-500'
+                                      : 'bg-slate-800 hover:bg-blue-600 border-slate-700'
+                                  }`}
+                                >
+                                  {savingInvId === inv.id ? '...' : 'Simpan'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canDelete || deletingInvId === inv.id}
+                                  title={
+                                    canDelete
+                                      ? 'Hapus barang dari katalog'
+                                      : 'Sudah memiliki riwayat peminjaman — gunakan status Pemeliharaan'
+                                  }
+                                  onClick={() => handleDeleteInventory(inv)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-xs font-medium text-red-300 border border-red-500/30 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                                >
+                                  Hapus
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                  )}
                 </tbody>
               </table>
             </div>

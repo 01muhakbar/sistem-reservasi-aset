@@ -8,10 +8,11 @@ import GatepassModal from '../components/GatepassModal';
 import PermitPreviewModal from '../../../components/PermitPreviewModal';
 import PengelolaWaModal from '../../../components/PengelolaWaModal';
 import { normalizeWaPhone } from '../../../utils/whatsappHelper';
+import { INVENTORY_CATEGORIES, getInventoryCategoryMeta } from '../../../utils/inventoryCategories';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 
-type RosterScope = 'today' | 'upcoming' | 'all_upcoming' | 'pending_bap' | 'completed_bap';
+type RosterScope = 'today' | 'upcoming' | 'all_upcoming' | 'pending_bap' | 'completed_bap' | 'warehouse';
 type AgendaFilter = 'all' | 'main_event' | 'gladi' | 'pending_vendor';
 
 interface RosterSummary {
@@ -65,7 +66,9 @@ export default function PengelolaDashboard() {
 
   const [scope, setScope] = useState<RosterScope>(() => {
     const q = getQueryParam('scope');
-    return q === 'today' || q === 'all_upcoming' || q === 'pending_bap' || q === 'completed_bap' ? q : 'upcoming';
+    return q === 'today' || q === 'all_upcoming' || q === 'pending_bap' || q === 'completed_bap' || q === 'warehouse'
+      ? q
+      : 'upcoming';
   });
   const [schedules, setSchedules] = useState<any[]>([]);
   const [summary, setSummary] = useState<RosterSummary>({
@@ -79,6 +82,16 @@ export default function PengelolaDashboard() {
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [agendaFilter, setAgendaFilter] = useState<AgendaFilter>('all');
+  const [warehouseItems, setWarehouseItems] = useState<any[]>([]);
+  const [warehouseLoading, setWarehouseLoading] = useState(false);
+  const [warehouseCategory, setWarehouseCategory] = useState('ALL');
+  const [warehouseStatusFilter, setWarehouseStatusFilter] = useState<'ALL' | 'available' | 'maintenance'>('ALL');
+  const [conditionModal, setConditionModal] = useState<{
+    item: any;
+    status: 'available' | 'maintenance';
+    notes: string;
+  } | null>(null);
+  const [savingCondition, setSavingCondition] = useState(false);
 
   const [selectedScheduleForInv, setSelectedScheduleForInv] = useState<any | null>(null);
   const [selectedScheduleForBap, setSelectedScheduleForBap] = useState<any | null>(null);
@@ -111,7 +124,49 @@ export default function PengelolaDashboard() {
     setQueryParams({ scope: nextScope });
   };
 
+  const fetchWarehouseInventories = useCallback(async () => {
+    setWarehouseLoading(true);
+    try {
+      const res = await fetch(apiUrl('/api/operations/inventories'), {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setWarehouseItems(data.data || []);
+      } else {
+        showToast(data.error || 'Gagal memuat status gudang inventaris.', 'error');
+      }
+    } catch {
+      showToast('Kesalahan jaringan saat memuat inventaris gudang.', 'error');
+    }
+    setWarehouseLoading(false);
+  }, []);
+
   const fetchRoster = useCallback(async () => {
+    if (scope === 'warehouse') {
+      await fetchWarehouseInventories();
+      try {
+        const res = await fetch(apiUrl('/api/operations/daily-roster?scope=upcoming'), {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.summary) {
+          setSummary({
+            today: data.summary.today ?? 0,
+            upcoming: data.summary.upcoming ?? 0,
+            all_upcoming: data.summary.all_upcoming ?? 0,
+            pending_bap: data.summary.pending_bap ?? 0,
+            completed_bap: data.summary.completed_bap ?? 0,
+          });
+        }
+      } catch {
+        // Non-blocking summary refresh
+      }
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -138,7 +193,35 @@ export default function PengelolaDashboard() {
       setError('Kesalahan jaringan saat memuat roster lapangan.');
     }
     setLoading(false);
-  }, [scope]);
+  }, [scope, fetchWarehouseInventories]);
+
+  const handleSaveCondition = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!conditionModal) return;
+    setSavingCondition(true);
+    try {
+      const res = await fetch(apiUrl(`/api/operations/inventories/${conditionModal.item.id}/status`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          status: conditionModal.status,
+          maintenance_notes: conditionModal.notes,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(data.message || 'Status barang inventaris diperbarui.');
+        setConditionModal(null);
+        await fetchWarehouseInventories();
+      } else {
+        showToast(data.error || 'Gagal memperbarui status barang.', 'error');
+      }
+    } catch {
+      showToast('Kesalahan jaringan saat memperbarui status barang.', 'error');
+    }
+    setSavingCondition(false);
+  };
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -325,6 +408,7 @@ export default function PengelolaDashboard() {
             { key: 'all_upcoming' as RosterScope, label: 'Semua Mendatang', count: summary.all_upcoming },
             { key: 'pending_bap' as RosterScope, label: 'Perlu Penyelesaian BAP', count: summary.pending_bap },
             { key: 'completed_bap' as RosterScope, label: 'Riwayat BAP Selesai', count: summary.completed_bap },
+            { key: 'warehouse' as RosterScope, label: '📦 Gudang Inventaris', count: warehouseItems.length > 0 ? warehouseItems.length : undefined },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -337,17 +421,19 @@ export default function PengelolaDashboard() {
               }`}
             >
               <span>{tab.label}</span>
-              <span
-                className={`text-xs px-1.5 py-0.5 rounded-full ${
-                  tab.key === 'pending_bap' && tab.count > 0 && scope !== tab.key
-                    ? 'bg-amber-500 text-slate-950 font-bold'
-                    : scope === tab.key
-                      ? 'bg-blue-500/40 text-white'
-                      : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {tab.count}
-              </span>
+              {typeof tab.count === 'number' && (
+                <span
+                  className={`text-xs px-1.5 py-0.5 rounded-full ${
+                    tab.key === 'pending_bap' && tab.count > 0 && scope !== tab.key
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : scope === tab.key
+                        ? 'bg-blue-500/40 text-white'
+                        : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -355,7 +441,11 @@ export default function PengelolaDashboard() {
         <div className="relative">
           <input
             type="text"
-            placeholder="Cari acara, kode tiket, gedung, panitia..."
+            placeholder={
+              scope === 'warehouse'
+                ? 'Cari nama barang, lokasi, atau catatan...'
+                : 'Cari acara, kode tiket, gedung, panitia...'
+            }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full md:w-72 bg-slate-900/50 border border-slate-700 rounded-xl pl-10 pr-4 py-2 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
@@ -365,6 +455,192 @@ export default function PengelolaDashboard() {
           </svg>
         </div>
       </div>
+
+      {scope === 'warehouse' ? (
+        <div className="space-y-6">
+          {/* Filter Kategori & Status Gudang */}
+          <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-slate-400 mr-1">Kategori:</span>
+              <button
+                type="button"
+                onClick={() => setWarehouseCategory('ALL')}
+                className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                  warehouseCategory === 'ALL'
+                    ? 'bg-blue-500/20 text-blue-200 border-blue-500/50'
+                    : 'bg-slate-900/50 text-slate-400 border-slate-700/60 hover:text-slate-200'
+                }`}
+              >
+                Semua
+              </button>
+              {INVENTORY_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.key}
+                  type="button"
+                  onClick={() => setWarehouseCategory(cat.key)}
+                  className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    warehouseCategory === cat.key
+                      ? 'bg-blue-500/20 text-blue-200 border-blue-500/50'
+                      : 'bg-slate-900/50 text-slate-400 border-slate-700/60 hover:text-slate-200'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {(['ALL', 'available', 'maintenance'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setWarehouseStatusFilter(st)}
+                  className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    warehouseStatusFilter === st
+                      ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+                      : 'bg-slate-900/50 text-slate-400 border-slate-700/60 hover:text-slate-200'
+                  }`}
+                >
+                  {st === 'ALL' ? 'Semua Status' : st === 'available' ? 'Tersedia' : 'Pemeliharaan'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {warehouseLoading ? (
+            <div className="glass-card p-12 text-center text-slate-400 rounded-2xl">
+              Memuat status gudang inventaris...
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {warehouseItems
+                .filter((item) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  const matchSearch =
+                    !q ||
+                    [item.item_name, item.venue?.name, item.maintenance_notes].some(
+                      (f) => typeof f === 'string' && f.toLowerCase().includes(q)
+                    );
+                  const matchCat = warehouseCategory === 'ALL' || (item.category || 'LAINNYA') === warehouseCategory;
+                  const matchStatus = warehouseStatusFilter === 'ALL' || item.status === warehouseStatusFilter;
+                  return matchSearch && matchCat && matchStatus;
+                })
+                .map((item) => {
+                  const catMeta = getInventoryCategoryMeta(item.category);
+                  const unitLabel = item.unit || 'unit';
+                  const isMaint = item.status === 'maintenance';
+                  const todayOut = Number(item.today_borrowed ?? 0);
+                  const maxActive = Number(item.active_allocated ?? 0);
+                  const remainingToday = isMaint ? 0 : Math.max(0, Number(item.total_quantity ?? 0) - todayOut);
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`glass-card p-5 rounded-2xl border-l-4 flex flex-col justify-between ${
+                        isMaint ? 'border-amber-500 bg-amber-950/10' : 'border-emerald-500'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2 mb-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${catMeta.badgeClass}`}>
+                              {catMeta.label}
+                            </span>
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                              {item.venue?.name ? `🏛️ ${item.venue.name}` : '📦 Gudang Pusat'}
+                            </span>
+                          </div>
+                          <span
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border shrink-0 ${
+                              isMaint
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            }`}
+                          >
+                            {isMaint ? 'Pemeliharaan' : 'Tersedia'}
+                          </span>
+                        </div>
+
+                        <h3 className="text-lg font-bold text-white mb-3">{item.item_name}</h3>
+
+                        <div className="grid grid-cols-3 gap-2 mb-3 text-center">
+                          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2">
+                            <span className="block text-base font-bold text-white">{item.total_quantity}</span>
+                            <span className="text-[10px] text-slate-400">Master ({unitLabel})</span>
+                          </div>
+                          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2">
+                            <span className={`block text-base font-bold ${todayOut > 0 ? 'text-blue-400' : 'text-slate-300'}`}>
+                              {todayOut}
+                            </span>
+                            <span className="text-[10px] text-slate-400">Keluar Hari Ini</span>
+                          </div>
+                          <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2">
+                            <span className={`block text-base font-bold ${remainingToday > 0 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                              {remainingToday}
+                            </span>
+                            <span className="text-[10px] text-slate-400">Bebas Hari Ini</span>
+                          </div>
+                        </div>
+
+                        {maxActive > 0 && (
+                          <p className="text-xs text-blue-300/90 mb-2">
+                            Puncak alokasi terjadwal: <strong>{maxActive} {unitLabel}</strong>
+                          </p>
+                        )}
+
+                        {item.maintenance_notes && (
+                          <div className="mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                            <strong>Catatan Kondisi:</strong> {item.maintenance_notes}
+                          </div>
+                        )}
+
+                        {Array.isArray(item.upcoming_usages) && item.upcoming_usages.length > 0 && (
+                          <div className="mb-3">
+                            <span className="text-[11px] text-slate-400 block mb-1">Dipinjam Jadwal Terdekat:</span>
+                            <div className="space-y-1">
+                              {item.upcoming_usages.slice(0, 3).map((u: any) => (
+                                <div
+                                  key={u.booking_id}
+                                  className="text-[11px] text-slate-300 bg-slate-900/50 border border-slate-800 rounded-lg px-2.5 py-1 flex items-center justify-between gap-2"
+                                >
+                                  <span className="truncate">{u.event_name} ({formatWitaDate(u.start_time)})</span>
+                                  <span className="font-semibold text-indigo-300 shrink-0">
+                                    {u.quantity_borrowed} {unitLabel}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-800 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConditionModal({
+                              item,
+                              status: isMaint ? 'available' : 'maintenance',
+                              notes: item.maintenance_notes || '',
+                            })
+                          }
+                          className={`w-full py-2 px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                            isMaint
+                              ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border-emerald-500/30'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                          }`}
+                        >
+                          {isMaint ? '✓ Aktifkan Kembali (Tersedia)' : '🛠️ Tandai Pemeliharaan / Rusak'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
 
       {/* Quick Filter Chips */}
       <div className="flex flex-wrap items-center gap-2 mb-6">
@@ -545,7 +821,7 @@ export default function PengelolaDashboard() {
                                 key={inv.id}
                                 className="text-xs font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 px-2.5 py-0.5 rounded-full"
                               >
-                                + {inv.quantity_borrowed} {inv.inventory?.item_name}
+                                + {inv.quantity_borrowed} {inv.inventory?.unit || 'unit'} {inv.inventory?.item_name}
                               </span>
                             ))
                           )}
@@ -691,6 +967,76 @@ export default function PengelolaDashboard() {
           </div>
         )}
       </div>
+        </>
+      )}
+
+      {conditionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <form
+            onSubmit={handleSaveCondition}
+            className="glass-card max-w-md w-full rounded-2xl p-6 border border-slate-700 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">
+                  {conditionModal.status === 'maintenance'
+                    ? 'Laporkan Pemeliharaan Barang'
+                    : 'Aktifkan Kembali Barang'}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">{conditionModal.item.item_name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConditionModal(null)}
+                className="text-slate-400 hover:text-white px-2 py-1 rounded-lg"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                {conditionModal.status === 'maintenance'
+                  ? 'Catatan Kerusakan / Alasan Pemeliharaan'
+                  : 'Catatan Pemulihan (Opsional)'}
+              </label>
+              <textarea
+                rows={3}
+                required={conditionModal.status === 'maintenance'}
+                placeholder={
+                  conditionModal.status === 'maintenance'
+                    ? 'Contoh: 2 mic wireless kresek dan baterai bocor, perlu servis.'
+                    : 'Kosongkan jika sudah normal kembali.'
+                }
+                value={conditionModal.notes}
+                onChange={(e) => setConditionModal({ ...conditionModal, notes: e.target.value })}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConditionModal(null)}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingCondition}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 ${
+                  conditionModal.status === 'maintenance'
+                    ? 'bg-amber-600 hover:bg-amber-500'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
+              >
+                {savingCondition ? 'Menyimpan...' : 'Simpan Status'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {selectedScheduleForInv && (
         <InventoryModal

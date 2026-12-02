@@ -1,4 +1,4 @@
-import { InventoryStatus, KycStatus, PrismaClient, ReputationFlag, Role, VenueStatus } from '@prisma/client';
+import { BookingStatus, InventoryStatus, KycStatus, PrismaClient, ReputationFlag, Role, VenueStatus } from '@prisma/client';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { recordAuditLog } from '../services/audit.service';
@@ -443,13 +443,86 @@ export const updateVenueAdmin = async (req: Request, res: Response): Promise<voi
   }
 };
 
+const VALID_INVENTORY_CATEGORIES = ['MEBEL', 'AUDIO_VISUAL', 'KELISTRIKAN', 'PROTOKOL', 'LAINNYA'] as const;
+
+function normalizeCategory(raw: unknown): string {
+  const val = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  return (VALID_INVENTORY_CATEGORIES as readonly string[]).includes(val) ? val : 'LAINNYA';
+}
+
+function normalizeUnit(raw: unknown): string {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!val) return 'unit';
+  return val.slice(0, 24);
+}
+
+async function computeActiveAllocatedForInventory(inventoryId: string): Promise<{
+  maxConcurrent: number;
+  upcomingBookingCount: number;
+}> {
+  const now = new Date();
+  const activeSchedules = await prisma.schedules.findMany({
+    where: {
+      end_time: { gte: now },
+      booking: {
+        status: BookingStatus.approved,
+        inventories: { some: { inventory_id: inventoryId } },
+      },
+    },
+    include: {
+      booking: {
+        include: {
+          inventories: { where: { inventory_id: inventoryId } },
+        },
+      },
+    },
+  });
+
+  const upcomingBookings = new Set<string>();
+  let maxConcurrent = 0;
+
+  for (const s of activeSchedules) {
+    upcomingBookings.add(s.booking_id);
+    const seenAtSlot = new Set<string>();
+    let concurrent = 0;
+    for (const other of activeSchedules) {
+      if (other.start_time < s.end_time && other.end_time > s.start_time) {
+        if (seenAtSlot.has(other.booking_id)) continue;
+        seenAtSlot.add(other.booking_id);
+        const bi = other.booking.inventories.find((i) => i.inventory_id === inventoryId);
+        if (bi) concurrent += bi.quantity_borrowed;
+      }
+    }
+    if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+  }
+
+  return { maxConcurrent, upcomingBookingCount: upcomingBookings.size };
+}
+
 // GET /api/it-admin/inventories
 export const listInventoriesAdmin = async (_req: Request, res: Response): Promise<void> => {
   try {
     const inventories = await prisma.inventories.findMany({
+      include: {
+        venue: { select: { id: true, name: true } },
+        _count: { select: { bookings: true } },
+      },
       orderBy: { item_name: 'asc' },
     });
-    res.status(200).json({ data: inventories });
+
+    const enriched = await Promise.all(
+      inventories.map(async (inv) => {
+        const { maxConcurrent, upcomingBookingCount } = await computeActiveAllocatedForInventory(inv.id);
+        return {
+          ...inv,
+          active_allocated: maxConcurrent,
+          upcoming_booking_count: upcomingBookingCount,
+          total_allocated_ever: inv._count?.bookings ?? 0,
+        };
+      })
+    );
+
+    res.status(200).json({ data: enriched });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memuat daftar inventaris.' });
   }
@@ -459,7 +532,7 @@ export const listInventoriesAdmin = async (_req: Request, res: Response): Promis
 export const createInventoryAdmin = async (req: Request, res: Response): Promise<void> => {
   try {
     const actorId = (req as any).user.id;
-    const { item_name, total_quantity, status } = req.body;
+    const { item_name, category, unit, venue_id, total_quantity, status, maintenance_notes } = req.body;
     const cleanName = typeof item_name === 'string' ? item_name.trim() : '';
     const parsedQty = Number(total_quantity);
 
@@ -468,19 +541,59 @@ export const createInventoryAdmin = async (req: Request, res: Response): Promise
       return;
     }
 
+    const cleanVenueId = typeof venue_id === 'string' && venue_id.trim() ? venue_id.trim() : null;
+    if (cleanVenueId) {
+      const venueExists = await prisma.venues.findUnique({ where: { id: cleanVenueId } });
+      if (!venueExists) {
+        res.status(404).json({ error: 'Gedung/lokasi yang dipilih tidak ditemukan.' });
+        return;
+      }
+    }
+
+    const existingAll = await prisma.inventories.findMany({
+      select: { id: true, item_name: true, venue_id: true },
+    });
+    const hasDuplicate = existingAll.some(
+      (i) => i.item_name.trim().toLowerCase() === cleanName.toLowerCase() && (i.venue_id || null) === cleanVenueId
+    );
+    if (hasDuplicate) {
+      res.status(400).json({ error: `Barang "${cleanName}" sudah terdaftar pada lokasi tersebut.` });
+      return;
+    }
+
+    const invCategory = normalizeCategory(category);
+    const invUnit = normalizeUnit(unit);
     const invStatus: InventoryStatus =
       status === 'maintenance' ? InventoryStatus.maintenance : InventoryStatus.available;
+    const cleanNotes =
+      typeof maintenance_notes === 'string' && maintenance_notes.trim() ? maintenance_notes.trim() : null;
 
     const created = await prisma.$transaction(async (tx) => {
       const inv = await tx.inventories.create({
-        data: { item_name: cleanName, total_quantity: parsedQty, status: invStatus },
+        data: {
+          item_name: cleanName,
+          category: invCategory,
+          unit: invUnit,
+          venue_id: cleanVenueId,
+          total_quantity: parsedQty,
+          status: invStatus,
+          maintenance_notes: cleanNotes,
+        },
+        include: { venue: { select: { id: true, name: true } } },
       });
       await recordAuditLog(tx, {
         actorId,
         action: 'CREATE_INVENTORY',
         targetEntity: 'Inventory',
         targetId: inv.id,
-        newValue: { item_name: inv.item_name, total_quantity: inv.total_quantity, status: inv.status },
+        newValue: {
+          item_name: inv.item_name,
+          category: inv.category,
+          unit: inv.unit,
+          venue_id: inv.venue_id,
+          total_quantity: inv.total_quantity,
+          status: inv.status,
+        },
         req,
       });
       return inv;
@@ -497,7 +610,7 @@ export const updateInventoryAdmin = async (req: Request, res: Response): Promise
   try {
     const actorId = (req as any).user.id;
     const targetId = String(req.params.id);
-    const { item_name, total_quantity, status } = req.body;
+    const { item_name, category, unit, venue_id, total_quantity, status, maintenance_notes } = req.body;
 
     const existing = await prisma.inventories.findUnique({ where: { id: targetId } });
     if (!existing) {
@@ -516,22 +629,89 @@ export const updateInventoryAdmin = async (req: Request, res: Response): Promise
       return;
     }
 
+    let nextVenueId: string | null | undefined = undefined;
+    if (venue_id !== undefined) {
+      nextVenueId = typeof venue_id === 'string' && venue_id.trim() ? venue_id.trim() : null;
+      if (nextVenueId) {
+        const venueExists = await prisma.venues.findUnique({ where: { id: nextVenueId } });
+        if (!venueExists) {
+          res.status(404).json({ error: 'Gedung/lokasi yang dipilih tidak ditemukan.' });
+          return;
+        }
+      }
+    }
+
+    const effectiveName = nextName ?? existing.item_name;
+    const effectiveVenueId = nextVenueId !== undefined ? nextVenueId : existing.venue_id;
+    const otherItems = await prisma.inventories.findMany({
+      where: { id: { not: targetId } },
+      select: { item_name: true, venue_id: true },
+    });
+    if (
+      otherItems.some(
+        (i) => i.item_name.trim().toLowerCase() === effectiveName.toLowerCase() && (i.venue_id || null) === (effectiveVenueId || null)
+      )
+    ) {
+      res.status(400).json({ error: `Barang "${effectiveName}" sudah terdaftar pada lokasi tersebut.` });
+      return;
+    }
+
+    if (nextQty !== undefined) {
+      const { maxConcurrent } = await computeActiveAllocatedForInventory(targetId);
+      if (nextQty < maxConcurrent) {
+        res.status(400).json({
+          error: `Stok total tidak dapat diturunkan menjadi ${nextQty} karena ${maxConcurrent} ${existing.unit} sedang dialokasikan pada jadwal aktif/mendatang.`,
+        });
+        return;
+      }
+    }
+
+    const nextCategory = category !== undefined ? normalizeCategory(category) : undefined;
+    const nextUnit = unit !== undefined ? normalizeUnit(unit) : undefined;
+    const nextNotes =
+      maintenance_notes !== undefined
+        ? typeof maintenance_notes === 'string' && maintenance_notes.trim()
+          ? maintenance_notes.trim()
+          : null
+        : undefined;
+
     const updated = await prisma.$transaction(async (tx) => {
       const inv = await tx.inventories.update({
         where: { id: targetId },
         data: {
           ...(nextName !== undefined ? { item_name: nextName } : {}),
+          ...(nextCategory !== undefined ? { category: nextCategory } : {}),
+          ...(nextUnit !== undefined ? { unit: nextUnit } : {}),
+          ...(nextVenueId !== undefined ? { venue_id: nextVenueId } : {}),
           ...(nextQty !== undefined ? { total_quantity: nextQty } : {}),
           ...(status !== undefined ? { status: status as InventoryStatus } : {}),
+          ...(nextNotes !== undefined ? { maintenance_notes: nextNotes } : {}),
         },
+        include: { venue: { select: { id: true, name: true } } },
       });
       await recordAuditLog(tx, {
         actorId,
         action: 'UPDATE_INVENTORY',
         targetEntity: 'Inventory',
         targetId: inv.id,
-        oldValue: { item_name: existing.item_name, total_quantity: existing.total_quantity, status: existing.status },
-        newValue: { item_name: inv.item_name, total_quantity: inv.total_quantity, status: inv.status },
+        oldValue: {
+          item_name: existing.item_name,
+          category: existing.category,
+          unit: existing.unit,
+          venue_id: existing.venue_id,
+          total_quantity: existing.total_quantity,
+          status: existing.status,
+          maintenance_notes: existing.maintenance_notes,
+        },
+        newValue: {
+          item_name: inv.item_name,
+          category: inv.category,
+          unit: inv.unit,
+          venue_id: inv.venue_id,
+          total_quantity: inv.total_quantity,
+          status: inv.status,
+          maintenance_notes: inv.maintenance_notes,
+        },
         req,
       });
       return inv;
@@ -540,5 +720,50 @@ export const updateInventoryAdmin = async (req: Request, res: Response): Promise
     res.status(200).json({ message: 'Data inventaris berhasil diperbarui.', data: updated });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memperbarui inventaris.' });
+  }
+};
+
+// DELETE /api/it-admin/inventories/:id
+export const deleteInventoryAdmin = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const targetId = String(req.params.id);
+
+    const existing = await prisma.inventories.findUnique({
+      where: { id: targetId },
+      include: { _count: { select: { bookings: true } } },
+    });
+    if (!existing) {
+      res.status(404).json({ error: 'Barang inventaris tidak ditemukan.' });
+      return;
+    }
+
+    if ((existing._count?.bookings ?? 0) > 0) {
+      res.status(400).json({
+        error: 'Barang sudah memiliki riwayat alokasi acara. Ubah status menjadi Pemeliharaan alih-alih menghapus.',
+      });
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.inventories.delete({ where: { id: targetId } });
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'DELETE_INVENTORY',
+        targetEntity: 'Inventory',
+        targetId,
+        oldValue: {
+          item_name: existing.item_name,
+          category: existing.category,
+          unit: existing.unit,
+          total_quantity: existing.total_quantity,
+        },
+        req,
+      });
+    });
+
+    res.status(200).json({ message: `Barang "${existing.item_name}" berhasil dihapus.` });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal menghapus inventaris.' });
   }
 };

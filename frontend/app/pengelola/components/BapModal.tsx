@@ -13,6 +13,10 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
   const [statusKerusakan, setStatusKerusakan] = useState<'AMAN' | 'RUSAK RINGAN' | 'RUSAK BERAT'>(initialStatus);
   const [details, setDetails] = useState<string>(existingChecklist.detail_kerusakan || '');
   const [violatingVendor, setViolatingVendor] = useState<string>(existingChecklist.violating_vendor_name || '');
+  const borrowedInventories: any[] = schedule?.booking?.inventories || [];
+  const [inventoriesVerified, setInventoriesVerified] = useState<boolean>(
+    borrowedInventories.length === 0 || Boolean(existingChecklist.inventories_verified)
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
@@ -28,6 +32,12 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
 
     if (statusKerusakan !== 'AMAN' && !details.trim()) {
       setError('Detail kerusakan fisik wajib diisi jika kondisi tidak AMAN.');
+      setLoading(false);
+      return;
+    }
+
+    if (borrowedInventories.length > 0 && !inventoriesVerified) {
+      setError('Mohon centang konfirmasi pemeriksaan inventaris ekstra terlebih dahulu.');
       setLoading(false);
       return;
     }
@@ -51,6 +61,7 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
             status_kerusakan: statusKerusakan,
             detail_kerusakan: statusKerusakan === 'AMAN' ? null : details.trim(),
             violating_vendor_name: statusKerusakan !== 'AMAN' && violatingVendor ? violatingVendor : null,
+            inventories_verified: borrowedInventories.length > 0 ? inventoriesVerified : true,
           },
           signature_pengelola: signatureData
         }),
@@ -138,6 +149,35 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
               <p className="text-sm text-slate-400 mb-1">Acara Pasca-Eksekusi:</p>
               <p className="font-semibold text-white">{schedule.booking?.event_name}</p>
             </div>
+
+            {borrowedInventories.length > 0 && (
+              <div className="mb-6 p-4 bg-indigo-950/30 rounded-xl border border-indigo-500/30 space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+                  📦 Inventaris Ekstra yang Dipinjam Acara Ini
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {borrowedInventories.map((bi: any) => (
+                    <span
+                      key={bi.id}
+                      className="text-xs font-medium bg-indigo-500/15 text-indigo-200 border border-indigo-500/30 px-2.5 py-1 rounded-lg"
+                    >
+                      {bi.quantity_borrowed} {bi.inventory?.unit || 'unit'} {bi.inventory?.item_name}
+                    </span>
+                  ))}
+                </div>
+                <label className="flex items-start gap-2 pt-1 cursor-pointer text-xs text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={inventoriesVerified}
+                    onChange={(e) => setInventoriesVerified(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-600 bg-slate-900 text-blue-600"
+                  />
+                  <span>
+                    Saya telah memeriksa pengembalian &amp; kondisi fisik seluruh inventaris ekstra di atas (jika ada barang rusak/hilang, pilih status kerusakan di bawah).
+                  </span>
+                </label>
+              </div>
+            )}
 
             {error && <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-sm p-3 rounded-xl mb-6">{error}</div>}
 

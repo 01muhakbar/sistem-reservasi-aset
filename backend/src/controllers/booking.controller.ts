@@ -1220,6 +1220,9 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
           orderBy: { start_time: 'asc' },
         },
         vendors: true,
+        inventories: {
+          include: { inventory: true },
+        },
       },
     })) as any;
 
@@ -1349,6 +1352,13 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
       logisticsSummary = 'DITOLAK / DITANGGUHKAN (Melewati Batas H-3)';
     }
     writeFieldRow('Izin Logistik Eksternal', logisticsSummary);
+
+    if (booking.inventories && booking.inventories.length > 0) {
+      const invSummary = booking.inventories
+        .map((bi: any) => `${bi.quantity_borrowed} ${bi.inventory?.unit || 'unit'} ${bi.inventory?.item_name || '-'}`)
+        .join(', ');
+      writeFieldRow('Inventaris Ekstra', invSummary);
+    }
 
     doc.moveDown(1);
     doc.fontSize(10).font('Helvetica').text(

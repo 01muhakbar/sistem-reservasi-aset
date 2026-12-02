@@ -1,5 +1,6 @@
-import { PrismaClient, BookingStatus, ReputationFlag, CleanlinessStatus } from '@prisma/client';
+import { PrismaClient, BookingStatus, ReputationFlag, CleanlinessStatus, InventoryStatus } from '@prisma/client';
 import { Request, Response } from 'express';
+import { recordAuditLog } from '../services/audit.service';
 
 const prisma = new PrismaClient();
 
@@ -166,16 +167,97 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
 };
 
 // GET /api/operations/inventories
-// Get all inventories (with real remaining stock across all booking schedule days when booking_id is supplied)
+// Get all inventories (with real remaining stock across booking schedule days if booking_id is supplied, or warehouse telemetry otherwise)
 export const getInventories = async (req: Request, res: Response): Promise<void> => {
   try {
     const bookingId = typeof req.query.booking_id === 'string' ? req.query.booking_id.trim() : '';
     const inventories = await prisma.inventories.findMany({
+      include: { venue: { select: { id: true, name: true } } },
       orderBy: { item_name: 'asc' },
     });
 
     if (!bookingId) {
-      res.status(200).json({ data: inventories });
+      const now = new Date();
+      const witaNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+      const todayStart = new Date(
+        Date.UTC(witaNow.getUTCFullYear(), witaNow.getUTCMonth(), witaNow.getUTCDate(), 0, 0, 0) - 8 * 60 * 60 * 1000
+      );
+      const todayEnd = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000 - 1);
+
+      const upcomingSchedules = await prisma.schedules.findMany({
+        where: {
+          end_time: { gte: now },
+          booking: {
+            status: BookingStatus.approved,
+            inventories: { some: {} },
+          },
+        },
+        include: {
+          venue: { select: { id: true, name: true } },
+          booking: {
+            include: {
+              inventories: true,
+            },
+          },
+        },
+        orderBy: { start_time: 'asc' },
+      });
+
+      const enrichedWarehouse = inventories.map((inv) => {
+        const relevantSchedules = upcomingSchedules.filter((s) =>
+          s.booking.inventories.some((bi) => bi.inventory_id === inv.id && bi.quantity_borrowed > 0)
+        );
+
+        let maxConcurrentUpcoming = 0;
+        let todayBorrowed = 0;
+        const seenTodayBookings = new Set<string>();
+        const usageMap = new Map<
+          string,
+          { booking_id: string; booking_code: string; event_name: string; venue_name: string; start_time: Date; quantity_borrowed: number }
+        >();
+
+        for (const s of relevantSchedules) {
+          const itemAlloc = s.booking.inventories.find((bi) => bi.inventory_id === inv.id);
+          if (!itemAlloc) continue;
+
+          if (s.start_time <= todayEnd && s.end_time >= todayStart && !seenTodayBookings.has(s.booking_id)) {
+            seenTodayBookings.add(s.booking_id);
+            todayBorrowed += itemAlloc.quantity_borrowed;
+          }
+
+          if (!usageMap.has(s.booking_id)) {
+            usageMap.set(s.booking_id, {
+              booking_id: s.booking_id,
+              booking_code: s.booking.booking_code,
+              event_name: s.booking.event_name,
+              venue_name: s.venue?.name || '-',
+              start_time: s.start_time,
+              quantity_borrowed: itemAlloc.quantity_borrowed,
+            });
+          }
+
+          const seenSlotBookings = new Set<string>();
+          let slotTotal = 0;
+          for (const other of relevantSchedules) {
+            if (other.start_time < s.end_time && other.end_time > s.start_time) {
+              if (seenSlotBookings.has(other.booking_id)) continue;
+              seenSlotBookings.add(other.booking_id);
+              const bi = other.booking.inventories.find((i) => i.inventory_id === inv.id);
+              if (bi) slotTotal += bi.quantity_borrowed;
+            }
+          }
+          if (slotTotal > maxConcurrentUpcoming) maxConcurrentUpcoming = slotTotal;
+        }
+
+        return {
+          ...inv,
+          today_borrowed: todayBorrowed,
+          active_allocated: maxConcurrentUpcoming,
+          upcoming_usages: Array.from(usageMap.values()).slice(0, 5),
+        };
+      });
+
+      res.status(200).json({ data: enrichedWarehouse });
       return;
     }
 
@@ -189,14 +271,18 @@ export const getInventories = async (req: Request, res: Response): Promise<void>
       currentAllocMap.set(bi.inventory_id, bi.quantity_borrowed);
     }
 
+    const bookingVenueIds = new Set((targetBooking?.schedules || []).map((s) => s.venue_id));
+
     if (!targetBooking || targetBooking.schedules.length === 0) {
       res.status(200).json({
         data: inventories.map((inv) => {
           const currentAllocated = currentAllocMap.get(inv.id) || 0;
           return {
             ...inv,
+            is_venue_match: !inv.venue_id || bookingVenueIds.has(inv.venue_id),
             borrowed_by_others: 0,
             current_allocated: currentAllocated,
+            max_allocatable: inv.status === 'maintenance' ? 0 : inv.total_quantity,
             available_stock:
               inv.status === 'maintenance' ? 0 : Math.max(0, inv.total_quantity - currentAllocated),
           };
@@ -210,12 +296,14 @@ export const getInventories = async (req: Request, res: Response): Promise<void>
     const enriched = inventories.map((inv) => {
       const borrowedByOthers = borrowedMap.get(inv.id) || 0;
       const currentAllocated = currentAllocMap.get(inv.id) || 0;
+      const isVenueMatch = !inv.venue_id || bookingVenueIds.has(inv.venue_id);
       const maxAllocatable =
-        inv.status === 'maintenance' ? 0 : Math.max(0, inv.total_quantity - borrowedByOthers);
+        inv.status === 'maintenance' || !isVenueMatch ? 0 : Math.max(0, inv.total_quantity - borrowedByOthers);
       const remainingFree = Math.max(0, maxAllocatable - currentAllocated);
 
       return {
         ...inv,
+        is_venue_match: isVenueMatch,
         borrowed_by_others: borrowedByOthers,
         current_allocated: currentAllocated,
         max_allocatable: maxAllocatable,
@@ -269,6 +357,11 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
     
     if (!targetBooking || targetBooking.schedules.length === 0) {
       res.status(404).json({ error: 'Booking tidak ditemukan atau tidak memiliki jadwal.' });
+      return;
+    }
+
+    if (inventory.venue_id && !targetBooking.schedules.some((s) => s.venue_id === inventory.venue_id)) {
+      res.status(400).json({ error: `${inventory.item_name} terikat khusus untuk gedung lain dan tidak dapat dialokasikan ke acara ini.` });
       return;
     }
 
@@ -391,5 +484,68 @@ export const updateVendorStatus = async (req: Request, res: Response): Promise<v
     } else {
       res.status(500).json({ error: error.message });
     }
+  }
+};
+
+// PATCH /api/operations/inventories/:id/status
+// Allow Pengelola Lapangan to report maintenance condition or restore availability with notes
+export const reportInventoryCondition = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const targetId = String(req.params.id);
+    const { status, maintenance_notes } = req.body;
+
+    if (!status || !Object.values(InventoryStatus).includes(status as InventoryStatus)) {
+      res.status(400).json({ error: 'Status kondisi barang harus "available" atau "maintenance".' });
+      return;
+    }
+
+    const existing = await prisma.inventories.findUnique({ where: { id: targetId } });
+    if (!existing) {
+      res.status(404).json({ error: 'Barang inventaris tidak ditemukan.' });
+      return;
+    }
+
+    const cleanNotes =
+      status === InventoryStatus.maintenance
+        ? typeof maintenance_notes === 'string' && maintenance_notes.trim()
+          ? maintenance_notes.trim()
+          : existing.maintenance_notes || 'Ditandai pemeliharaan oleh Pengelola Lapangan.'
+        : typeof maintenance_notes === 'string' && maintenance_notes.trim()
+          ? maintenance_notes.trim()
+          : null;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const inv = await tx.inventories.update({
+        where: { id: targetId },
+        data: {
+          status: status as InventoryStatus,
+          maintenance_notes: cleanNotes,
+        },
+        include: { venue: { select: { id: true, name: true } } },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'REPORT_INVENTORY_CONDITION',
+        targetEntity: 'Inventory',
+        targetId: inv.id,
+        oldValue: { status: existing.status, maintenance_notes: existing.maintenance_notes },
+        newValue: { status: inv.status, maintenance_notes: inv.maintenance_notes },
+        req,
+      });
+
+      return inv;
+    });
+
+    res.status(200).json({
+      message:
+        updated.status === 'maintenance'
+          ? `${updated.item_name} ditandai Pemeliharaan.`
+          : `${updated.item_name} diaktifkan kembali (Tersedia).`,
+      data: updated,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memperbarui kondisi inventaris.' });
   }
 };

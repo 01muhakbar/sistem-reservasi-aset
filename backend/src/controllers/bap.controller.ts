@@ -272,7 +272,12 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
       where: { id: schedule_id },
       include: {
         booking: {
-          include: { user: true }
+          include: {
+            user: true,
+            inventories: {
+              include: { inventory: true },
+            },
+          }
         },
         venue: true
       }
@@ -338,6 +343,13 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
     }
     if (checklist.violating_vendor_name) {
       doc.text(`• Pihak Penanggung Jawab Logistik: Vendor ${checklist.violating_vendor_name}`, { indent: 20 });
+    }
+    const borrowedInventories = bapData.booking?.inventories || [];
+    if (borrowedInventories.length > 0) {
+      const invLine = borrowedInventories
+        .map((bi: any) => `${bi.quantity_borrowed} ${bi.inventory?.unit || 'unit'} ${bi.inventory?.item_name || '-'}`)
+        .join(', ');
+      doc.text(`• Verifikasi Pengembalian Inventaris Ekstra: ${invLine}`, { indent: 20 });
     }
     
     doc.moveDown(1.5);
