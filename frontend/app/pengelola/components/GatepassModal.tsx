@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
 import { apiUrl } from '@/utils/api';
 
-export default function GatepassModal({ schedule, onClose }: { schedule: any, onClose: () => void }) {
+export default function GatepassModal({
+  schedule,
+  onClose,
+  onContactVendor,
+}: {
+  schedule: any;
+  onClose: () => void;
+  onContactVendor?: (vendor: any) => void;
+}) {
   const [vendors, setVendors] = useState<any[]>(schedule.booking?.vendors || []);
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -117,7 +125,20 @@ export default function GatepassModal({ schedule, onClose }: { schedule: any, on
                         <td className="py-4 pl-4 text-sm font-medium text-blue-400">{vendor.vendor_category.replace(/_/g, ' ')}</td>
                         <td className={`py-4 text-sm text-slate-200 ${status === 'SELESAI' ? 'line-through' : ''}`}>{vendor.vendor_name}</td>
                         <td className="py-4 text-sm text-slate-200">{vendor.pic_name}</td>
-                        <td className="py-4 text-sm font-mono text-slate-400">{vendor.pic_phone}</td>
+                        <td className="py-4 text-sm font-mono text-slate-400">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{vendor.pic_phone || '-'}</span>
+                            {onContactVendor && vendor.pic_phone && (
+                              <button
+                                type="button"
+                                onClick={() => onContactVendor(vendor)}
+                                className="font-sans text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors"
+                              >
+                                💬 WA PIC
+                              </button>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-4 pr-4 text-right">
                           <div className="flex flex-col items-end gap-1">
                             <span className="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded flex items-center gap-1 border border-slate-700/50">

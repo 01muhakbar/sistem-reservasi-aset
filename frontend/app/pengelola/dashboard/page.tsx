@@ -5,13 +5,16 @@ import { useRouter } from 'next/navigation';
 import InventoryModal from '../components/InventoryModal';
 import BapModal from '../components/BapModal';
 import GatepassModal from '../components/GatepassModal';
-import { generatePengelolaWAMessage } from '../../../utils/whatsappHelper';
+import PermitPreviewModal from '../../../components/PermitPreviewModal';
+import PengelolaWaModal from '../../../components/PengelolaWaModal';
+import { normalizeWaPhone } from '../../../utils/whatsappHelper';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 
-type RosterScope = 'upcoming' | 'pending_bap' | 'completed_bap';
+type RosterScope = 'today' | 'upcoming' | 'pending_bap' | 'completed_bap';
 
 interface RosterSummary {
+  today: number;
   upcoming: number;
   pending_bap: number;
   completed_bap: number;
@@ -60,10 +63,11 @@ export default function PengelolaDashboard() {
 
   const [scope, setScope] = useState<RosterScope>(() => {
     const q = getQueryParam('scope');
-    return q === 'pending_bap' || q === 'completed_bap' ? q : 'upcoming';
+    return q === 'today' || q === 'pending_bap' || q === 'completed_bap' ? q : 'upcoming';
   });
   const [schedules, setSchedules] = useState<any[]>([]);
   const [summary, setSummary] = useState<RosterSummary>({
+    today: 0,
     upcoming: 0,
     pending_bap: 0,
     completed_bap: 0,
@@ -75,7 +79,15 @@ export default function PengelolaDashboard() {
   const [selectedScheduleForInv, setSelectedScheduleForInv] = useState<any | null>(null);
   const [selectedScheduleForBap, setSelectedScheduleForBap] = useState<any | null>(null);
   const [selectedScheduleForGatepass, setSelectedScheduleForGatepass] = useState<any | null>(null);
-  const [waDropdownOpen, setWaDropdownOpen] = useState<string | null>(null);
+  const [waModalState, setWaModalState] = useState<{
+    schedule: any;
+    initialRecipient?: 'panitia' | string;
+  } | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    booking: any;
+    completedBapScheduleId?: string | null;
+    initialTab?: 'permit' | 'bap';
+  } | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
@@ -107,7 +119,12 @@ export default function PengelolaDashboard() {
       if (res.ok) {
         setSchedules(data.data || []);
         if (data.summary) {
-          setSummary(data.summary);
+          setSummary({
+            today: data.summary.today ?? 0,
+            upcoming: data.summary.upcoming ?? 0,
+            pending_bap: data.summary.pending_bap ?? 0,
+            completed_bap: data.summary.completed_bap ?? 0,
+          });
         }
       } else {
         setError(data.error || 'Gagal memuat jadwal.');
@@ -162,16 +179,6 @@ export default function PengelolaDashboard() {
     if (schedule.is_quick_block) return 'border-purple-500 bg-purple-500/10 text-purple-300';
     if (schedule.usage_type?.includes('gladi')) return 'border-orange-500 bg-orange-500/10 text-orange-400';
     return 'border-blue-500 bg-blue-500/10 text-blue-400';
-  };
-
-  const handleWhatsAppClick = (type: string, booking: any) => {
-    if (!booking?.whatsapp_number) {
-      showToast('Nomor WhatsApp tidak tersedia untuk pemesan ini.', 'error');
-      return;
-    }
-    const message = generatePengelolaWAMessage(type, booking.event_name);
-    const waUrl = `https://wa.me/${booking.whatsapp_number}?text=${message}`;
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
 
   const handleDownloadPermit = async (bookingId: string, bookingCode: string) => {
@@ -236,7 +243,8 @@ export default function PengelolaDashboard() {
   };
 
   const handleResendBapWa = (schedule: any) => {
-    if (!schedule.booking?.whatsapp_number) {
+    const phone = normalizeWaPhone(schedule.booking?.whatsapp_number);
+    if (!phone) {
       showToast('Nomor WhatsApp panitia tidak tersedia.', 'error');
       return;
     }
@@ -244,7 +252,7 @@ export default function PengelolaDashboard() {
     const msg = encodeURIComponent(
       `Halo Panitia ${schedule.booking?.event_name}, mengingatkan kembali untuk membubuhkan tanda tangan digital Berita Acara Pemeriksaan (BAP) di tautan berikut: ${signUrl}`
     );
-    window.open(`https://wa.me/${schedule.booking.whatsapp_number}?text=${msg}`, '_blank', 'noopener,noreferrer');
+    window.open(`https://wa.me/${phone}?text=${msg}`, '_blank', 'noopener,noreferrer');
   };
 
   if (loading && schedules.length === 0) {
@@ -267,6 +275,16 @@ export default function PengelolaDashboard() {
         </div>
 
         <div className="flex flex-wrap gap-3">
+          <div
+            className={`glass-card px-4 py-2 rounded-xl border text-center min-w-[95px] ${
+              summary.today > 0 ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-slate-700'
+            }`}
+          >
+            <span className={`block text-2xl font-bold ${summary.today > 0 ? 'text-emerald-400' : 'text-slate-300'}`}>
+              {summary.today}
+            </span>
+            <span className="text-xs text-slate-400">Hari Ini</span>
+          </div>
           <div className="glass-card px-4 py-2 rounded-xl border border-slate-700 text-center min-w-[100px]">
             <span className="block text-2xl font-bold text-blue-400">{summary.upcoming}</span>
             <span className="text-xs text-slate-400">7 Hari Depan</span>
@@ -292,6 +310,7 @@ export default function PengelolaDashboard() {
       <div className="flex flex-col md:flex-row justify-between gap-4 mb-6">
         <div className="flex flex-wrap gap-2 bg-slate-900/50 p-1 rounded-xl border border-slate-700/50">
           {[
+            { key: 'today' as RosterScope, label: 'Hari Ini', count: summary.today },
             { key: 'upcoming' as RosterScope, label: 'Agenda 7 Hari', count: summary.upcoming },
             { key: 'pending_bap' as RosterScope, label: 'Perlu Penyelesaian BAP', count: summary.pending_bap },
             { key: 'completed_bap' as RosterScope, label: 'Riwayat BAP Selesai', count: summary.completed_bap },
@@ -361,11 +380,13 @@ export default function PengelolaDashboard() {
           <div className="glass-card p-12 text-center text-slate-500 rounded-2xl">
             {searchQuery
               ? 'Tidak ada agenda yang sesuai dengan pencarian.'
-              : scope === 'pending_bap'
-                ? 'Semua BAP untuk kegiatan yang telah berlangsung sudah selesai.'
-                : scope === 'completed_bap'
-                  ? 'Belum ada riwayat BAP yang selesai ditandatangani.'
-                  : 'Tidak ada agenda eksekusi dalam 7 hari ke depan.'}
+              : scope === 'today'
+                ? 'Tidak ada jadwal eksekusi untuk hari ini.'
+                : scope === 'pending_bap'
+                  ? 'Semua BAP untuk kegiatan yang telah berlangsung sudah selesai.'
+                  : scope === 'completed_bap'
+                    ? 'Belum ada riwayat BAP yang selesai ditandatangani.'
+                    : 'Tidak ada agenda eksekusi dalam 7 hari ke depan.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -397,55 +418,22 @@ export default function PengelolaDashboard() {
 
                       <div className="flex gap-1.5 relative items-center shrink-0">
                         <span className="text-xs bg-slate-800 px-2 py-1 rounded-md text-slate-200 whitespace-nowrap">
-                          {formatWitaTime(schedule.start_time)}–{formatWitaTime(schedule.end_time)} WITA
+                          {!schedule.is_quick_block && !isGladi && schedule.usage_type === 'main_event_fullday'
+                            ? 'Blokir Penuh (Hari H)'
+                            : `${formatWitaTime(schedule.start_time)}–${formatWitaTime(schedule.end_time)} WITA`}
                         </span>
 
                         {!schedule.is_quick_block && (
                           <button
                             type="button"
-                            onClick={() => setWaDropdownOpen(waDropdownOpen === schedule.id ? null : schedule.id)}
+                            onClick={() => setWaModalState({ schedule, initialRecipient: 'panitia' })}
                             className="bg-green-500/10 text-green-400 hover:bg-green-500 hover:text-white border border-green-500/20 p-1.5 rounded-md transition-all flex items-center justify-center"
-                            title="Hubungi Panitia (WhatsApp)"
+                            title="Hubungi Panitia & Vendor (WhatsApp)"
                           >
                             <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
                               <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.888-.788-1.489-1.761-1.663-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z" />
                             </svg>
                           </button>
-                        )}
-
-                        {waDropdownOpen === schedule.id && (
-                          <div className="absolute top-full mt-2 right-0 w-56 bg-slate-800 border border-slate-700 rounded-lg shadow-xl overflow-hidden z-20 animate-in fade-in zoom-in-95 duration-200">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleWhatsAppClick('LOADING', schedule.booking);
-                                setWaDropdownOpen(null);
-                              }}
-                              className="w-full text-left px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-700 hover:text-white transition-colors flex items-center gap-2"
-                            >
-                              <span>📦</span> Koordinasi Loading Vendor
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleWhatsAppClick('INVENTORY', schedule.booking);
-                                setWaDropdownOpen(null);
-                              }}
-                              className="w-full text-left px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-700 hover:text-white transition-colors flex items-center gap-2"
-                            >
-                              <span>🪑</span> Penambahan Inventaris
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleWhatsAppClick('BAP_CLEARANCE', schedule.booking);
-                                setWaDropdownOpen(null);
-                              }}
-                              className="w-full text-left px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-700 hover:text-white transition-colors flex items-center gap-2"
-                            >
-                              <span>📝</span> Inspeksi Final (BAP)
-                            </button>
-                          </div>
                         )}
                       </div>
                     </div>
@@ -463,7 +451,7 @@ export default function PengelolaDashboard() {
                         {schedule.is_quick_block ? '🏛️ Blokir Institusi' : isGladi ? 'Gladi Resik' : 'Hari H Acara'}
                       </span>
 
-                      {isPastEvent && schedule.bap_status !== 'COMPLETED' && !schedule.is_quick_block && (
+                      {isPastEvent && schedule.bap_status !== 'COMPLETED' && !schedule.is_quick_block && !isGladi && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/30">
                           ⏰ Lewat Jadwal · Belum BAP
                         </span>
@@ -483,11 +471,15 @@ export default function PengelolaDashboard() {
 
                     <h3 className="text-xl font-bold text-white mb-1">{schedule.booking?.event_name}</h3>
 
-                    {schedule.booking?.vendors && schedule.booking.vendors.length > 0 && (
+                    {schedule.booking?.vendors && schedule.booking.vendors.length > 0 ? (
                       <span className="inline-block mt-1 mb-2 bg-amber-500/15 text-amber-200 text-xs px-2.5 py-0.5 rounded-full border border-amber-500/30">
                         🚚 Logistik Eksternal ({schedule.booking.vendors.length} vendor)
                       </span>
-                    )}
+                    ) : schedule.booking?.external_logistics_status === 'pending' && !schedule.is_quick_block ? (
+                      <span className="inline-block mt-1 mb-2 bg-amber-500/10 text-amber-300 text-xs px-2.5 py-0.5 rounded-full border border-amber-500/30">
+                        ⏳ Vendor Eksternal Menyusul
+                      </span>
+                    ) : null}
 
                     <p className="text-sm text-slate-300 mb-3">
                       {schedule.booking?.user?.name || '-'}{' '}
@@ -497,7 +489,7 @@ export default function PengelolaDashboard() {
                     <div className="mb-4">
                       <span className="text-xs text-slate-500 block mb-0.5">Fasilitas / Gedung</span>
                       <p className="text-sm font-medium text-white">🏛️ {schedule.venue?.name || '-'}</p>
-                      {!schedule.is_quick_block && schedule.booking?.actual_event_start && schedule.booking?.actual_event_end && (
+                      {!schedule.is_quick_block && !isGladi && schedule.booking?.actual_event_start && schedule.booking?.actual_event_end && (
                         <p className="text-xs text-slate-400 mt-0.5">
                           Jam acara: {schedule.booking.actual_event_start}–{schedule.booking.actual_event_end} WITA
                         </p>
@@ -545,25 +537,43 @@ export default function PengelolaDashboard() {
                           </button>
                         )}
 
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-3 gap-2">
                           <button
                             type="button"
                             onClick={() => setSelectedScheduleForInv(schedule)}
-                            className="bg-slate-800 hover:bg-slate-700 text-white text-xs sm:text-sm font-medium py-2 px-3 rounded-xl transition-all"
+                            className="bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium py-2 px-2 rounded-xl transition-all"
                           >
                             🪑 Inventaris
                           </button>
                           <button
                             type="button"
+                            onClick={() =>
+                              setPreviewState({
+                                booking: schedule.booking,
+                                completedBapScheduleId:
+                                  !isGladi && schedule.bap_status === 'COMPLETED' ? schedule.id : null,
+                                initialTab: 'permit',
+                              })
+                            }
+                            className="bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs font-medium py-2 px-2 rounded-xl transition-all"
+                          >
+                            👁️ Lihat Izin
+                          </button>
+                          <button
+                            type="button"
                             disabled={downloadingKey === `permit-${schedule.booking_id}`}
                             onClick={() => handleDownloadPermit(schedule.booking_id, schedule.booking?.booking_code || schedule.booking_id)}
-                            className="bg-slate-800 hover:bg-slate-700 text-blue-300 text-xs sm:text-sm font-medium py-2 px-3 rounded-xl transition-all disabled:opacity-50"
+                            className="bg-slate-800 hover:bg-slate-700 text-blue-300 text-xs font-medium py-2 px-2 rounded-xl transition-all disabled:opacity-50"
                           >
-                            {downloadingKey === `permit-${schedule.booking_id}` ? 'Mengunduh...' : '📥 Surat Izin'}
+                            {downloadingKey === `permit-${schedule.booking_id}` ? 'Unduh...' : '📥 Unduh'}
                           </button>
                         </div>
 
-                        {schedule.bap_status === 'COMPLETED' ? (
+                        {isGladi ? (
+                          <div className="w-full bg-orange-500/10 text-orange-300/90 text-center text-xs font-medium py-2.5 px-3 rounded-xl border border-orange-500/20">
+                            Tahap Persiapan / Gladi (BAP diisi pasca Hari H)
+                          </div>
+                        ) : schedule.bap_status === 'COMPLETED' ? (
                           <div className="space-y-2">
                             {checklist.status_kerusakan && (
                               <div
@@ -668,10 +678,36 @@ export default function PengelolaDashboard() {
       {selectedScheduleForGatepass && (
         <GatepassModal
           schedule={selectedScheduleForGatepass}
+          onContactVendor={(vendor) => {
+            const vendorsList = selectedScheduleForGatepass.booking?.vendors || [];
+            const idx = vendorsList.findIndex(
+              (v: any) => v === vendor || (vendor?.id && v?.id === vendor.id)
+            );
+            const recipientKey = vendor?.id ? String(vendor.id) : idx >= 0 ? `idx:${idx}` : 'panitia';
+            setWaModalState({ schedule: selectedScheduleForGatepass, initialRecipient: recipientKey });
+          }}
           onClose={() => {
             setSelectedScheduleForGatepass(null);
             fetchRoster();
           }}
+        />
+      )}
+
+      {waModalState && (
+        <PengelolaWaModal
+          schedule={waModalState.schedule}
+          initialRecipient={waModalState.initialRecipient}
+          onClose={() => setWaModalState(null)}
+        />
+      )}
+
+      {previewState && (
+        <PermitPreviewModal
+          booking={previewState.booking}
+          completedBapScheduleId={previewState.completedBapScheduleId}
+          initialTab={previewState.initialTab}
+          onClose={() => setPreviewState(null)}
+          onDownloadError={(msg) => showToast(msg, 'error')}
         />
       )}
 

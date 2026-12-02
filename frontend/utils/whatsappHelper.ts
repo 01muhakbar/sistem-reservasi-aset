@@ -278,3 +278,139 @@ export function buildUserToAdminWaMessage(ctx: WaBookingContext): string {
       );
   }
 }
+
+export type PengelolaPanitiaTopic =
+  | 'PREP'
+  | 'VENDOR_REMINDER'
+  | 'LOADING'
+  | 'INVENTORY'
+  | 'BAP_CLEARANCE';
+
+export type PengelolaVendorTopic =
+  | 'VENDOR_ARRIVAL'
+  | 'VENDOR_WINDOW_ALERT'
+  | 'VENDOR_CHECKOUT';
+
+export const PENGELOLA_PANITIA_TOPICS: Array<{
+  key: PengelolaPanitiaTopic;
+  label: string;
+}> = [
+  { key: 'PREP', label: '📋 Persiapan / Gladi' },
+  { key: 'VENDOR_REMINDER', label: '⏳ Pengingat Data Vendor' },
+  { key: 'LOADING', label: '📦 Koordinasi Loading' },
+  { key: 'INVENTORY', label: '🪑 Inventaris Ekstra' },
+  { key: 'BAP_CLEARANCE', label: '📝 Inspeksi Final (BAP)' },
+];
+
+export const PENGELOLA_VENDOR_TOPICS: Array<{
+  key: PengelolaVendorTopic;
+  label: string;
+}> = [
+  { key: 'VENDOR_ARRIVAL', label: '🚚 Konfirmasi Masuk & Gatepass' },
+  { key: 'VENDOR_WINDOW_ALERT', label: '⏰ Pengingat Jendela Loading' },
+  { key: 'VENDOR_CHECKOUT', label: '✅ Check-Out / Bongkar Selesai' },
+];
+
+export interface PengelolaWaContext {
+  eventName: string;
+  bookingCode?: string | null;
+  nomorSurat?: string | null;
+  requesterName?: string | null;
+  venueName?: string | null;
+  scheduleDateText?: string | null;
+  scheduleTimeText?: string | null;
+  isGladi?: boolean;
+}
+
+export interface PengelolaVendorContext {
+  vendorName: string;
+  vendorCategory?: string | null;
+  picName?: string | null;
+  loadingStartText?: string | null;
+  unloadingEndText?: string | null;
+}
+
+export function buildPengelolaPanitiaWaMessage(
+  ctx: PengelolaWaContext,
+  topic: PengelolaPanitiaTopic = 'LOADING'
+): string {
+  const eventName = ctx.eventName || 'Kegiatan';
+  const requester = ctx.requesterName ? ` (${ctx.requesterName})` : '';
+  const venue = ctx.venueName || 'Baruga A.P. Pettarani';
+  const bookingCode = ctx.bookingCode || '-';
+  const dateText = ctx.scheduleDateText || '-';
+  const timeText = ctx.scheduleTimeText || '-';
+
+  switch (topic) {
+    case 'PREP':
+      return (
+        `Halo Panitia *${eventName}*${requester},\n` +
+        `Kami dari Pengelola *${venue}* Universitas Hasanuddin bersiap menyambut jadwal ` +
+        `${ctx.isGladi ? '*Gladi Resik*' : '*Pelaksanaan Acara*'} pada ${dateText} (${timeText}) [ID: ${bookingCode}].\n\n` +
+        `Mohon konfirmasi jam kedatangan perwakilan panitia di lokasi serta kesiapan teknis/inventaris sebelum pintu fasilitas dibuka. Terima kasih.`
+      );
+    case 'VENDOR_REMINDER':
+      return (
+        `Halo Panitia *${eventName}*${requester},\n` +
+        `Kami dari Pengelola *${venue}* Unhas mencatat pengajuan Anda (${bookingCode}) berencana menggunakan vendor eksternal, namun data manifes vendor belum dilengkapi.\n\n` +
+        `Mohon segera melengkapi data vendor, PIC, dan kategori di menu *Ruang Kerja Saya* (maks. H-3 acara) lalu mengunduh ulang Surat Izin agar Gatepass Vendor terbit. Terima kasih.`
+      );
+    case 'INVENTORY':
+      return (
+        `Halo Panitia *${eventName}*${requester},\n` +
+        `Terkait penggunaan inventaris ekstra untuk kegiatan di *${venue}* (${dateText}) [ID: ${bookingCode}], mohon perwakilan panitia merapat ke Ruang Pengelola untuk pengecekan dan serah terima unit. Terima kasih.`
+      );
+    case 'BAP_CLEARANCE':
+      return (
+        `Halo Panitia *${eventName}*${requester},\n` +
+        `Waktu penggunaan *${venue}* untuk acara *${eventName}* (${dateText}) telah selesai/memasuki penutupan.\n\n` +
+        `Mohon Penanggung Jawab acara segera menemui Pengelola di lokasi untuk inspeksi final (*Clear Area*) dan penandatanganan digital *Berita Acara Pemeriksaan (BAP)*. Terima kasih.`
+      );
+    case 'LOADING':
+    default:
+      return (
+        `Halo Panitia *${eventName}*${requester},\n` +
+        `Mengingat jadwal di *${venue}* (${dateText}, ${timeText}) akan segera berlangsung, mohon bantuannya mengoordinasikan kedatangan tim logistik/vendor agar sesuai jendela waktu Gatepass dan Manifesto pada Surat Izin (${bookingCode}). Terima kasih.`
+      );
+  }
+}
+
+export function buildPengelolaVendorWaMessage(
+  ctx: PengelolaWaContext,
+  vendor: PengelolaVendorContext,
+  topic: PengelolaVendorTopic = 'VENDOR_ARRIVAL'
+): string {
+  const eventName = ctx.eventName || 'Kegiatan';
+  const venue = ctx.venueName || 'Baruga A.P. Pettarani';
+  const bookingCode = ctx.bookingCode || '-';
+  const picName = vendor.picName || 'PIC Vendor';
+  const vendorName = vendor.vendorName || 'Vendor';
+  const category = (vendor.vendorCategory || 'Logistik').replace(/_/g, ' ');
+  const loadingStart = vendor.loadingStartText || '-';
+  const unloadingEnd = vendor.unloadingEndText || '-';
+
+  switch (topic) {
+    case 'VENDOR_WINDOW_ALERT':
+      return (
+        `Halo ${picName} (*${vendorName}*),\n` +
+        `Terkait pengangkutan logistik (${category}) untuk acara *${eventName}* di *${venue}*:\n` +
+        `Sesuai jadwal sistem, jendela waktu Gatepass Anda adalah *${loadingStart} s/d ${unloadingEnd}*.\n\n` +
+        `Mohon koordinasi apabila terdapat keterlambatan atau kedatangan lebih awal, karena Satpam & Pengelola melakukan check-in/check-out sesuai jendela waktu resmi Gatepass (${bookingCode}). Terima kasih.`
+      );
+    case 'VENDOR_CHECKOUT':
+      return (
+        `Halo ${picName} (*${vendorName}*),\n` +
+        `Kami dari Pengelola *${venue}* Unhas mengonfirmasi proses pembongkaran (unloading) kategori *${category}* untuk acara *${eventName}* (${bookingCode}).\n\n` +
+        `Mohon pastikan seluruh perlengkapan telah dikeluarkan dan area loading bersih kembali agar kami dapat melakukan verifikasi *Check-Out* vendor. Terima kasih.`
+      );
+    case 'VENDOR_ARRIVAL':
+    default:
+      return (
+        `Halo ${picName} dari *${vendorName}* (${category}),\n` +
+        `Kami dari Tim Pengelola *${venue}* Universitas Hasanuddin mengonfirmasi jadwal akses logistik untuk acara *${eventName}* (ID Tiket: ${bookingCode}):\n\n` +
+        `• Jadwal Masuk (Loading): ${loadingStart}\n` +
+        `• Batas Keluar (Unloading): ${unloadingEnd}\n\n` +
+        `Mohon konfirmasi estimasi jam kedatangan armada di lokasi dan pastikan kru membawa identitas PIC sesuai daftar Gatepass. Terima kasih.`
+      );
+  }
+}

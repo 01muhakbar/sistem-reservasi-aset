@@ -4,12 +4,25 @@ import { Request, Response } from 'express';
 const prisma = new PrismaClient();
 
 // GET /api/operations/daily-roster
-// Fetch APPROVED bookings across scopes: upcoming (7 days), pending_bap, completed_bap
+// Fetch APPROVED bookings across scopes: today, upcoming (7 days), pending_bap, completed_bap
 export const getDailyRoster = async (req: Request, res: Response): Promise<void> => {
   try {
     const scope = String(req.query.scope || 'upcoming');
     const now = new Date();
     const next7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+    // Exact WITA (UTC+8) day boundaries for "Hari Ini"
+    const witaNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+    const todayStart = new Date(
+      Date.UTC(witaNow.getUTCFullYear(), witaNow.getUTCMonth(), witaNow.getUTCDate(), 0, 0, 0) - 8 * 60 * 60 * 1000
+    );
+    const todayEnd = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000 - 1);
+
+    const todayWhere = {
+      booking: { status: BookingStatus.approved },
+      start_time: { lte: todayEnd },
+      end_time: { gte: todayStart },
+    };
 
     const upcomingWhere = {
       booking: { status: BookingStatus.approved },
@@ -22,6 +35,8 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
         status: BookingStatus.approved,
         booking_code: { not: { startsWith: 'VIP-' } },
       },
+      // Hanya jadwal acara utama (bukan Gladi Resik) yang wajib penyelesaian BAP
+      usage_type: { in: ['main_event_fullday', 'main_event_halfday'] as any },
       bap_status: { not: 'COMPLETED' as const },
       start_time: { lte: now },
     };
@@ -35,13 +50,15 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
     };
 
     const activeWhere =
-      scope === 'pending_bap'
-        ? pendingBapWhere
-        : scope === 'completed_bap'
-          ? completedBapWhere
-          : upcomingWhere;
+      scope === 'today'
+        ? todayWhere
+        : scope === 'pending_bap'
+          ? pendingBapWhere
+          : scope === 'completed_bap'
+            ? completedBapWhere
+            : upcomingWhere;
 
-    const [schedules, upcomingCount, pendingBapCount, completedBapCount] = await Promise.all([
+    const [schedules, todayCount, upcomingCount, pendingBapCount, completedBapCount] = await Promise.all([
       prisma.schedules.findMany({
         where: activeWhere,
         include: {
@@ -64,6 +81,7 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
         },
         take: scope === 'completed_bap' ? 50 : undefined,
       }),
+      prisma.schedules.count({ where: todayWhere }),
       prisma.schedules.count({ where: upcomingWhere }),
       prisma.schedules.count({ where: pendingBapWhere }),
       prisma.schedules.count({ where: completedBapWhere }),
@@ -77,6 +95,7 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
     res.status(200).json({
       data: enriched,
       summary: {
+        today: todayCount,
         upcoming: upcomingCount,
         pending_bap: pendingBapCount,
         completed_bap: completedBapCount,
@@ -88,13 +107,79 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
 };
 
 // GET /api/operations/inventories
-// Get all available inventories
+// Get all inventories (with real remaining stock on target booking dates when booking_id is supplied)
 export const getInventories = async (req: Request, res: Response): Promise<void> => {
   try {
+    const bookingId = typeof req.query.booking_id === 'string' ? req.query.booking_id.trim() : '';
     const inventories = await prisma.inventories.findMany({
       orderBy: { item_name: 'asc' },
     });
-    res.status(200).json({ data: inventories });
+
+    if (!bookingId) {
+      res.status(200).json({ data: inventories });
+      return;
+    }
+
+    const targetBooking = await prisma.bookings.findUnique({
+      where: { id: bookingId },
+      include: { schedules: true },
+    });
+
+    if (!targetBooking || targetBooking.schedules.length === 0) {
+      res.status(200).json({
+        data: inventories.map((inv) => ({
+          ...inv,
+          borrowed_by_others: 0,
+          available_stock: inv.status === 'maintenance' ? 0 : inv.total_quantity,
+        })),
+      });
+      return;
+    }
+
+    const mainSchedule =
+      targetBooking.schedules.find(
+        (s) => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday'
+      ) || targetBooking.schedules[0];
+
+    const overlappingSchedules = await prisma.schedules.findMany({
+      where: {
+        booking_id: { not: bookingId },
+        booking: {
+          status: BookingStatus.approved,
+          inventories: { some: {} },
+        },
+        start_time: { lt: mainSchedule.end_time },
+        end_time: { gt: mainSchedule.start_time },
+      },
+      include: {
+        booking: {
+          include: { inventories: true },
+        },
+      },
+    });
+
+    const borrowedMap = new Map<string, number>();
+    const seenBookingIds = new Set<string>();
+    for (const s of overlappingSchedules) {
+      if (seenBookingIds.has(s.booking_id)) continue;
+      seenBookingIds.add(s.booking_id);
+      for (const bi of s.booking.inventories) {
+        borrowedMap.set(bi.inventory_id, (borrowedMap.get(bi.inventory_id) || 0) + bi.quantity_borrowed);
+      }
+    }
+
+    const enriched = inventories.map((inv) => {
+      const borrowedByOthers = borrowedMap.get(inv.id) || 0;
+      const availableStock =
+        inv.status === 'maintenance' ? 0 : Math.max(0, inv.total_quantity - borrowedByOthers);
+      return {
+        ...inv,
+        borrowed_by_others: borrowedByOthers,
+        available_stock: availableStock,
+      };
+    });
+
+    res.status(200).json({ data: enriched });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -125,6 +210,11 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
     const inventory = await prisma.inventories.findUnique({ where: { id: inventory_id } });
     if (!inventory) {
       res.status(404).json({ error: 'Barang tidak ditemukan.' });
+      return;
+    }
+
+    if (inventory.status === 'maintenance') {
+      res.status(400).json({ error: `${inventory.item_name} sedang dalam status pemeliharaan dan tidak dapat dialokasikan.` });
       return;
     }
 

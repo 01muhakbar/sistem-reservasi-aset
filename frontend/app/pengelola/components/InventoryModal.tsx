@@ -22,7 +22,10 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
 
   const fetchInventories = async () => {
     try {
-      const res = await fetch(apiUrl('/api/operations/inventories'), { credentials: 'include' });
+      const bookingQuery = schedule?.booking_id
+        ? `?booking_id=${encodeURIComponent(schedule.booking_id)}`
+        : '';
+      const res = await fetch(apiUrl(`/api/operations/inventories${bookingQuery}`), { credentials: 'include' });
       const data = await res.json();
       if (res.ok) setInventories(data.data || []);
     } catch (err) {
@@ -92,33 +95,59 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
           <div className="flex justify-center p-8"><div className="w-6 h-6 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin"></div></div>
         ) : (
           <div className="space-y-4 max-h-[50vh] overflow-y-auto pr-2 custom-scrollbar">
-            {inventories.map(inv => (
-              <div key={inv.id} className="flex items-center justify-between p-4 bg-slate-800/50 border border-slate-700 rounded-xl">
-                <div>
-                  <h4 className="font-semibold text-slate-200">{inv.item_name}</h4>
-                  <p className="text-xs text-slate-400">Total Master: {inv.total_quantity}</p>
+            {inventories.map(inv => {
+              const availableStock = typeof inv.available_stock === 'number' ? inv.available_stock : inv.total_quantity;
+              const isMaintenance = inv.status === 'maintenance';
+              const borrowedByOthers = typeof inv.borrowed_by_others === 'number' ? inv.borrowed_by_others : 0;
+
+              return (
+                <div key={inv.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-slate-800/50 border border-slate-700 rounded-xl">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="font-semibold text-slate-200">{inv.item_name}</h4>
+                      {isMaintenance && (
+                        <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          Pemeliharaan
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      Sisa Tersedia Tanggal Ini: <span className={availableStock > 0 && !isMaintenance ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>{isMaintenance ? 0 : availableStock}</span> / {inv.total_quantity}
+                      {borrowedByOthers > 0 ? ` (dipinjam jadwal lain: ${borrowedByOthers})` : ''}
+                    </p>
+                  </div>
+                  <div className="flex gap-2 items-center">
+                    <input 
+                      type="number"
+                      min="0"
+                      max={isMaintenance ? 0 : availableStock}
+                      disabled={isMaintenance}
+                      value={allocations[inv.id] || 0}
+                      onChange={(e) => setAllocations({ ...allocations, [inv.id]: parseInt(e.target.value) || 0 })}
+                      className="w-20 bg-slate-900/50 border border-slate-700 rounded-lg px-3 py-1.5 text-center text-white focus:ring-2 focus:ring-blue-500 outline-none disabled:opacity-50"
+                    />
+                    <button 
+                      onClick={() => handleAllocate(inv.id)}
+                      disabled={saving || isMaintenance}
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+                    >
+                      Simpan
+                    </button>
+                  </div>
                 </div>
-                <div className="flex gap-2 items-center">
-                  <input 
-                    type="number"
-                    min="0"
-                    max={inv.total_quantity}
-                    value={allocations[inv.id] || 0}
-                    onChange={(e) => setAllocations({ ...allocations, [inv.id]: parseInt(e.target.value) || 0 })}
-                    className="w-20 bg-slate-900/50 border border-slate-700 rounded-lg px-3 py-1.5 text-center text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                  />
-                  <button 
-                    onClick={() => handleAllocate(inv.id)}
-                    disabled={saving}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
-                  >
-                    Simpan
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
+        <div className="mt-6 pt-4 border-t border-slate-700/60 flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/60 px-4 py-2 rounded-xl text-sm font-medium transition-colors"
+          >
+            Tutup
+          </button>
+        </div>
       </div>
     </div>
   );
