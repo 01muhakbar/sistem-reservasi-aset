@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { format } from 'date-fns';
 import { id as localeId } from 'date-fns/locale';
 import { PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
+import { deleteUnreferencedProposalDocs } from '../utils/proposalStorage';
 
 const prisma = new PrismaClient();
 import { createNotification } from '../services/notification.service';
@@ -317,6 +318,7 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
       data: result,
     });
   } catch (error: any) {
+    await deleteUnreferencedProposalDocs(prisma, [req.body?.document_url, req.body?.recommendation_letter_url]);
     res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memfinalisasi booking.' });
   }
 };
@@ -643,7 +645,17 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
     const bookings = await prisma.bookings.findMany({
       where: { user_id },
       include: {
-        schedules: { select: { id: true, bap_status: true, usage_type: true, start_time: true, end_time: true } },
+        schedules: {
+          select: {
+            id: true,
+            venue_id: true,
+            bap_status: true,
+            usage_type: true,
+            start_time: true,
+            end_time: true,
+            expires_at: true,
+          },
+        },
         vendors: true
       },
       orderBy: { created_at: 'desc' }

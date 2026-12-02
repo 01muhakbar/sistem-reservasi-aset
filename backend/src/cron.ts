@@ -1,5 +1,9 @@
 import cron from 'node-cron';
+import fs from 'fs';
+import path from 'path';
 import { PrismaClient } from '@prisma/client';
+import { PRIVATE_PROPOSALS_DIR } from './config/env';
+import { deleteUnreferencedProposalDocs } from './utils/proposalStorage';
 
 const prisma = new PrismaClient();
 
@@ -38,9 +42,17 @@ export const startCronJobs = () => {
           });
           
           if (remainingSchedules === 0) {
-            await prisma.bookings.delete({
-              where: { id: bookingId }
+            const draftToDelete = await prisma.bookings.findUnique({
+              where: { id: bookingId },
+              select: { status: true, document_url: true, recommendation_letter_url: true },
             });
+            if (draftToDelete && draftToDelete.status === 'draft') {
+              await prisma.bookings.delete({ where: { id: bookingId } });
+              await deleteUnreferencedProposalDocs(prisma, [
+                draftToDelete.document_url,
+                draftToDelete.recommendation_letter_url,
+              ]);
+            }
           }
         }
         
@@ -48,6 +60,49 @@ export const startCronJobs = () => {
       }
     } catch (error) {
       console.error('[Garbage Collection] Error cleaning up expired schedules:', error);
+    }
+  });
+
+  // Hourly sweep: clean up unreferenced PDF files older than 60 minutes in PRIVATE_PROPOSALS_DIR
+  cron.schedule('0 * * * *', async () => {
+    try {
+      if (!fs.existsSync(PRIVATE_PROPOSALS_DIR)) return;
+      const files = fs.readdirSync(PRIVATE_PROPOSALS_DIR);
+      if (files.length === 0) return;
+
+      const activeBookings = await prisma.bookings.findMany({
+        where: {
+          OR: [
+            { document_url: { not: null } },
+            { recommendation_letter_url: { not: null } },
+          ],
+        },
+        select: { document_url: true, recommendation_letter_url: true },
+      });
+
+      const referencedFiles = new Set<string>();
+      for (const b of activeBookings) {
+        if (b.document_url) referencedFiles.add(path.basename(b.document_url));
+        if (b.recommendation_letter_url) referencedFiles.add(path.basename(b.recommendation_letter_url));
+      }
+
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      let removedCount = 0;
+      for (const file of files) {
+        if (referencedFiles.has(file)) continue;
+        const fullPath = path.join(PRIVATE_PROPOSALS_DIR, file);
+        const stat = fs.statSync(fullPath);
+        if (stat.isFile() && stat.mtimeMs < cutoff) {
+          fs.unlinkSync(fullPath);
+          removedCount++;
+        }
+      }
+
+      if (removedCount > 0) {
+        console.log(`[Proposal GC] Removed ${removedCount} orphaned PDF file(s).`);
+      }
+    } catch (error) {
+      console.error('[Proposal GC] Error sweeping orphaned files:', error);
     }
   });
 

@@ -104,3 +104,8 @@ select:-webkit-autofill {
   text-decoration: line-through;
   opacity: 0.85 !important;
 }
+.react-datepicker__day--partial-logistics {
+  background-color: rgba(245, 158, 11, 0.18) !important;
+  color: #fcd34d !important;
+  border: 1px solid rgba(245, 158, 11, 0.45) !important;
+}

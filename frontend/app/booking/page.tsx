@@ -78,6 +78,7 @@ export default function BookingPage() {
 
   const [formData, setFormData] = useState({
     eventName: '',
+    eventDescription: '',
     whatsappNumber: '',
     actualEventStart: '08:00',
     actualEventEnd: '17:00',
@@ -90,6 +91,7 @@ export default function BookingPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [cancelingDraft, setCancelingDraft] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [copiedBookingCode, setCopiedBookingCode] = useState(false);
   const [bookingCode, setBookingCode] = useState('');
   const [bookingId, setBookingId] = useState('');
   const [fileToUpload, setFileToUpload] = useState<File | null>(null);
@@ -202,6 +204,10 @@ export default function BookingPage() {
           setFormData((prev) => ({
             ...prev,
             eventName: target.event_name || '',
+            eventDescription:
+              target.event_description && !target.event_description.startsWith('[KATEGORI:')
+                ? target.event_description
+                : '',
             whatsappNumber: target.whatsapp_number || prev.whatsappNumber,
             actualEventStart: target.actual_event_start || prev.actualEventStart,
             actualEventEnd: target.actual_event_end || prev.actualEventEnd,
@@ -226,10 +232,23 @@ export default function BookingPage() {
           }
 
           setAgreedToTOS(true);
-          setStep(1);
-          if (draft_id) {
+          if (draft_id && target.status === 'draft') {
             setBookingId(target.id);
+            const activeTemp = (target.schedules || []).find((s: any) => s.status !== 'released' && s.expires_at);
+            const remainingSecs = activeTemp?.expires_at
+              ? Math.floor((new Date(activeTemp.expires_at).getTime() - Date.now()) / 1000)
+              : 0;
+            if (remainingSecs > 15) {
+              setTimeLeft(remainingSecs);
+              if (target.vendors && target.vendors.length > 0) {
+                setVendorSchedules(target.vendors);
+              }
+              setStep(3);
+              return;
+            }
+            showToast('Draft lama tidak memiliki sisa waktu kunci aktif. Silakan cek ketersediaan ulang.', 'info');
           }
+          setStep(1);
         })
         .catch((err) => console.error(err));
     }
@@ -261,9 +280,10 @@ export default function BookingPage() {
     return d;
   }, [maxMonthsAhead]);
 
-  // Compute excluded/booked full-day date strings on the selected venue
-  const blockedDateSet = useMemo(() => {
-    const set = new Set<string>();
+  // Compute full-day blocked dates and partial gladi/logistics buffer dates on the selected venue
+  const { blockedDateSet, partialLogisticsDateSet } = useMemo(() => {
+    const blocked = new Set<string>();
+    const partial = new Set<string>();
     const ownIgnoreId = bookingId || reschedule_id || '';
     for (const s of availabilitySchedules) {
       if (ownIgnoreId && s.booking_id === ownIgnoreId) continue;
@@ -272,12 +292,31 @@ export default function BookingPage() {
         const eStr = getWitaDateStrFromIso(s.end_time);
         if (sStr && eStr) {
           for (const d of enumerateDateStringsClient(sStr, eStr)) {
-            set.add(d);
+            blocked.add(d);
+          }
+        }
+        if (s.teardown_buffer_minutes > 0) {
+          const bufEnd = new Date(new Date(s.end_time).getTime() + s.teardown_buffer_minutes * 60000);
+          const bufEndStr = getWitaDateStrFromIso(bufEnd);
+          if (eStr && bufEndStr) {
+            for (const d of enumerateDateStringsClient(eStr, bufEndStr)) {
+              if (!blocked.has(d)) partial.add(d);
+            }
+          }
+        }
+      } else if (s.usage_type === 'gladi_timeslot') {
+        const bufStart = new Date(new Date(s.start_time).getTime() - (s.setup_buffer_minutes || 0) * 60000);
+        const bufEnd = new Date(new Date(s.end_time).getTime() + (s.teardown_buffer_minutes || 0) * 60000);
+        const sStr = getWitaDateStrFromIso(bufStart);
+        const eStr = getWitaDateStrFromIso(bufEnd);
+        if (sStr && eStr) {
+          for (const d of enumerateDateStringsClient(sStr, eStr)) {
+            if (!blocked.has(d)) partial.add(d);
           }
         }
       }
     }
-    return set;
+    return { blockedDateSet: blocked, partialLogisticsDateSet: partial };
   }, [availabilitySchedules, bookingId, reschedule_id]);
 
   const excludedDates = useMemo(() => {
@@ -384,6 +423,7 @@ export default function BookingPage() {
       setBookingId('');
       setFormData({
         eventName: '',
+        eventDescription: '',
         whatsappNumber: '',
         actualEventStart: '08:00',
         actualEventEnd: '17:00',
@@ -401,6 +441,17 @@ export default function BookingPage() {
     }
     return () => clearInterval(timer);
   }, [step, timeLeft, selectedVenueId, fetchAvailability, showToast]);
+
+  // Warn user if closing or refreshing tab while holding a temporary lock on Step 4
+  useEffect(() => {
+    if (step !== 3 || !bookingId || showSuccessModal) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [step, bookingId, showSuccessModal]);
 
   const formatTime = (seconds: number) => {
     const m = Math.floor(seconds / 60);
@@ -464,6 +515,7 @@ export default function BookingPage() {
       const payload = {
         user_id: user.id,
         event_name: formData.eventName.trim(),
+        event_description: formData.eventDescription.trim() || undefined,
         whatsapp_number: formData.whatsappNumber,
         main_event_venue_id: selectedVenueId,
         main_event_start_date: startDateStr,
@@ -625,6 +677,44 @@ export default function BookingPage() {
   }
 
   const selectedVenue = venues.find((v) => v.id === selectedVenueId);
+  const formattedDateInputValue = startDate
+    ? endDate && endDate.getTime() !== startDate.getTime()
+      ? `${format(startDate, 'dd/MM/yyyy')} – ${format(endDate, 'dd/MM/yyyy')}`
+      : format(startDate, 'dd/MM/yyyy')
+    : '';
+
+  const renderSummaryCard = (title: string) => (
+    <div className="rounded-xl bg-slate-900/60 border border-slate-700/80 p-4 text-xs space-y-1.5 text-slate-300">
+      <div className="font-semibold text-white text-sm mb-2">{title}</div>
+      <div>🏛️ <span className="text-slate-400">Fasilitas:</span> {selectedVenue?.name || '-'}</div>
+      <div>📌 <span className="text-slate-400">Acara:</span> {formData.eventName}</div>
+      {formData.eventDescription.trim() && (
+        <div>📝 <span className="text-slate-400">Keterangan:</span> {formData.eventDescription.trim()}</div>
+      )}
+      <div>
+        📅 <span className="text-slate-400">Hari H:</span>{' '}
+        {startDate ? format(startDate, 'dd/MM/yyyy') : '-'}
+        {endDate && startDate && endDate.getTime() !== startDate.getTime()
+          ? ` s.d. ${format(endDate, 'dd/MM/yyyy')}`
+          : ''}{' '}
+        ({formData.actualEventStart}–{formData.actualEventEnd} WITA)
+      </div>
+      <div>
+        🎤 <span className="text-slate-400">Gladi Resik:</span>{' '}
+        {useGladi
+          ? `${formData.rehearsalDate || '-'} (${formData.rehearsalStartTime}–${formData.rehearsalEndTime} WITA)`
+          : 'Tidak menggunakan Gladi Resik'}
+      </div>
+      <div>
+        🚚 <span className="text-slate-400">Vendor Eksternal:</span>{' '}
+        {!useExternalVendor
+          ? 'Tidak ada'
+          : vendorPending
+            ? 'Detail menyusul (maks. H-14)'
+            : `${vendors.length} vendor terdaftar`}
+      </div>
+    </div>
+  );
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-12">
@@ -748,6 +838,20 @@ export default function BookingPage() {
                 </div>
 
                 <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">
+                    Keterangan Singkat & Estimasi Peserta (Opsional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2 text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500"
+                    placeholder="Contoh: Estimasi ±600 peserta, dihadiri pimpinan universitas dan tamu instansi."
+                    value={formData.eventDescription}
+                    onChange={(e) => setFormData({ ...formData, eventDescription: e.target.value })}
+                  />
+                </div>
+
+                <div>
                   <label className="block text-sm font-medium text-slate-300 mb-1">Nomor WhatsApp Aktif Panitia *</label>
                   <input
                     type="text"
@@ -769,18 +873,25 @@ export default function BookingPage() {
                     selectsRange={true}
                     startDate={startDate || undefined}
                     endDate={endDate || undefined}
+                    value={formattedDateInputValue}
                     onChange={(update) => setDateRange(update as [Date | null, Date | null])}
                     minDate={new Date()}
                     maxDate={maxAllowedDate}
                     excludeDates={excludedDates}
+                    dayClassName={(date) =>
+                      partialLogisticsDateSet.has(toDateStr(date))
+                        ? 'react-datepicker__day--partial-logistics'
+                        : ''
+                    }
                     className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                     placeholderText="Pilih tanggal atau rentang tanggal acara"
                     dateFormat="dd/MM/yyyy"
                     wrapperClassName="w-full"
                   />
-                  <p className="mt-1.5 text-[11px] text-slate-400">
-                    Tanggal yang dicoret merah di kalender sudah terisi / diblokir dan tidak dapat dipilih.
-                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                    <span>• Coret merah: sudah terisi penuh / diblokir</span>
+                    <span className="text-amber-300">• Sorotan kuning: ada sesi Gladi / jeda logistik parsial</span>
+                  </div>
 
                   {rangeIncludesBlockedDate && (
                     <div className="mt-2 text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg p-2.5">
@@ -1097,31 +1208,7 @@ export default function BookingPage() {
             )}
 
             {/* Ringkasan Pengajuan Sebelum Lock */}
-            <div className="rounded-xl bg-slate-900/60 border border-slate-700/80 p-4 text-xs space-y-1.5 text-slate-300">
-              <div className="font-semibold text-white text-sm mb-2">Ringkasan Sebelum Penguncian Jadwal</div>
-              <div>🏛️ <span className="text-slate-400">Fasilitas:</span> {selectedVenue?.name || '-'}</div>
-              <div>📌 <span className="text-slate-400">Acara:</span> {formData.eventName}</div>
-              <div>
-                📅 <span className="text-slate-400">Hari H:</span>{' '}
-                {startDate ? format(startDate, 'dd/MM/yyyy') : '-'}
-                {endDate && startDate && endDate.getTime() !== startDate.getTime()
-                  ? ` s.d. ${format(endDate, 'dd/MM/yyyy')}`
-                  : ''}{' '}
-                ({formData.actualEventStart}–{formData.actualEventEnd} WITA)
-              </div>
-              <div>
-                🎤 <span className="text-slate-400">Gladi Resik:</span>{' '}
-                {useGladi ? `${formData.rehearsalDate || '-'} (${formData.rehearsalStartTime}–${formData.rehearsalEndTime} WITA)` : 'Tidak menggunakan Gladi Resik'}
-              </div>
-              <div>
-                🚚 <span className="text-slate-400">Vendor Eksternal:</span>{' '}
-                {!useExternalVendor
-                  ? 'Tidak ada'
-                  : vendorPending
-                    ? 'Detail menyusul (maks. H-14)'
-                    : `${vendors.length} vendor terdaftar`}
-              </div>
-            </div>
+            {renderSummaryCard('Ringkasan Sebelum Penguncian Jadwal')}
 
             <div className="flex gap-4">
               <button
@@ -1171,6 +1258,8 @@ export default function BookingPage() {
                 </span>
               </div>
             </div>
+
+            {renderSummaryCard('Ringkasan Jadwal yang Dikunci Sementara')}
 
             {/* Vendor Timeline Summary */}
             {vendorSchedules.length > 0 && (
@@ -1357,7 +1446,22 @@ export default function BookingPage() {
 
             <div className="bg-slate-900/50 border border-slate-700/50 rounded-xl p-4 mb-6">
               <p className="text-xs text-slate-500 mb-1 uppercase tracking-wider font-semibold">Unified Booking ID</p>
-              <p className="text-xl font-mono font-bold text-blue-400 tracking-wide">{bookingCode}</p>
+              <div className="flex items-center justify-center gap-3">
+                <p className="text-xl font-mono font-bold text-blue-400 tracking-wide">{bookingCode}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof navigator !== 'undefined' && navigator.clipboard && bookingCode) {
+                      navigator.clipboard.writeText(bookingCode);
+                      setCopiedBookingCode(true);
+                      setTimeout(() => setCopiedBookingCode(false), 2000);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-200 transition-colors"
+                >
+                  {copiedBookingCode ? 'Tersalin ✓' : 'Salin Kode'}
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3">

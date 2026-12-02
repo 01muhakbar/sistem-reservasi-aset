@@ -703,6 +703,9 @@ export default function AdminDashboard() {
               <div>
                 <h3 className="text-xl font-bold text-white mb-1">Tinjauan Dokumen Pengajuan</h3>
                 <p className="text-sm text-slate-400">Unified ID: <span className="font-mono text-blue-400">{reviewBooking.booking_code}</span> | Kegiatan: {reviewBooking.event_name}</p>
+                {reviewBooking.event_description && !reviewBooking.event_description.startsWith('[KATEGORI:') && (
+                  <p className="text-xs text-slate-300 mt-1">Keterangan: {reviewBooking.event_description}</p>
+                )}
               </div>
               <button 
                 onClick={() => setReviewBooking(null)}

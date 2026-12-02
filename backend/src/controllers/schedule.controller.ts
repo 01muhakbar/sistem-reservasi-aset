@@ -245,6 +245,8 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
     } = req.body;
 
     const event_name = typeof req.body?.event_name === 'string' ? req.body.event_name.trim() : '';
+    const rawDescription = typeof req.body?.event_description === 'string' ? req.body.event_description.trim() : '';
+    const event_description = rawDescription ? rawDescription.slice(0, 1000) : null;
     const authUser = (req as any).user;
     const user_id = authUser?.id;
 
@@ -435,6 +437,7 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
           booking_code,
           user_id,
           event_name,
+          event_description,
           whatsapp_number: cleanWhatsapp,
           actual_event_start: actualStartStr,
           actual_event_end: actualEndStr,
