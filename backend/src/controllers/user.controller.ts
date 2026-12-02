@@ -142,6 +142,20 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
           : `Verifikasi akun Anda ditolak. Alasan: ${cleanReason}`,
       action_url: '/user/dashboard',
       urgency: status === 'VERIFIED' ? 'LOW' : 'HIGH',
+      email: {
+        subject:
+          status === 'VERIFIED'
+            ? 'Akun Eksternal Terverifikasi (KYC Disetujui)'
+            : 'Verifikasi Akun Eksternal Ditolak',
+        headline:
+          status === 'VERIFIED'
+            ? 'Identitas Akun Anda Telah Diverifikasi'
+            : 'Verifikasi Dokumen Identitas Ditolak',
+        badgeText: status === 'VERIFIED' ? 'KYC TERVERIFIKASI' : 'KYC DITOLAK',
+        badgeTone: status === 'VERIFIED' ? 'emerald' : 'red',
+        ctaLabel: 'Buka Ruang Kerja Saya',
+        details: cleanReason ? [{ label: 'Alasan Penolakan', value: cleanReason }] : undefined,
+      },
     });
 
     res.status(200).json({ message: `Status KYC akun berhasil diperbarui menjadi ${status}.`, data: { id: user.id, kyc_status: user.kyc_status } });

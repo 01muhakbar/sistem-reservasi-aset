@@ -1,6 +1,7 @@
 import { PrismaClient, BookingStatus, ReputationFlag, CleanlinessStatus, InventoryStatus } from '@prisma/client';
 import { Request, Response } from 'express';
 import { recordAuditLog } from '../services/audit.service';
+import { createNotification } from '../services/notification.service';
 
 const prisma = new PrismaClient();
 
@@ -395,6 +396,16 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
     });
 
     res.status(200).json({ message: 'Alokasi inventaris berhasil disimpan.', data: allocation });
+
+    void createNotification({
+      user_id: targetBooking.user_id,
+      role_target: 'PENGGUNA',
+      title: 'Inventaris Ekstra Ditetapkan',
+      message: `Pengelola mengalokasikan ${parsedQty} ${inventory.unit} ${inventory.item_name} untuk kegiatan ${targetBooking.event_name}.`,
+      action_url: '/user/dashboard',
+      urgency: 'LOW',
+      email: { skip: true },
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -544,6 +555,35 @@ export const reportInventoryCondition = async (req: Request, res: Response): Pro
           ? `${updated.item_name} ditandai Pemeliharaan.`
           : `${updated.item_name} diaktifkan kembali (Tersedia).`,
       data: updated,
+    });
+
+    await createNotification({
+      role_target: 'IT_ADMIN',
+      title:
+        updated.status === 'maintenance'
+          ? 'Laporan Kerusakan / Pemeliharaan Inventaris'
+          : 'Inventaris Diaktifkan Kembali',
+      message:
+        updated.status === 'maintenance'
+          ? `Pengelola menandai ${updated.item_name} dalam status Pemeliharaan. Catatan: ${updated.maintenance_notes || '-'}`
+          : `Pengelola mengaktifkan kembali ${updated.item_name} menjadi Tersedia.`,
+      action_url: '/it-admin?tab=assets',
+      urgency: updated.status === 'maintenance' ? 'HIGH' : 'LOW',
+      email:
+        updated.status === 'maintenance'
+          ? {
+              subject: `Laporan Pemeliharaan Barang (${updated.item_name})`,
+              headline: 'Pengelola Menandai Barang Perlu Pemeliharaan',
+              badgeText: 'PEMELIHARAAN BARANG',
+              badgeTone: 'amber',
+              ctaLabel: 'Periksa Aset di Portal IT Admin',
+              details: [
+                { label: 'Nama Barang', value: updated.item_name },
+                { label: 'Lokasi', value: updated.venue?.name || 'Gudang Pusat' },
+                { label: 'Catatan', value: updated.maintenance_notes || '-' },
+              ],
+            }
+          : { skip: true },
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memperbarui kondisi inventaris.' });

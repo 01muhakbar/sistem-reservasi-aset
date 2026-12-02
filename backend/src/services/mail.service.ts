@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, Role } from '@prisma/client';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
-import { JWT_SECRET } from '../config/env';
+import { FRONTEND_URL, JWT_SECRET } from '../config/env';
 
 const prisma = new PrismaClient();
 const SMTP_KEYS = ['smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_pass_enc', 'smtp_from'] as const;
@@ -255,4 +255,177 @@ export async function sendSmtpTestEmail(toEmail: string): Promise<{ host: string
   });
 
   return { host, port, secure, source };
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export interface SystemEmailOptions {
+  subject: string;
+  headline: string;
+  message: string;
+  recipientName?: string;
+  badgeText?: string;
+  badgeTone?: 'blue' | 'emerald' | 'amber' | 'red';
+  actionPath?: string;
+  ctaLabel?: string;
+  details?: Array<{ label: string; value: string }>;
+}
+
+const BADGE_PALETTE: Record<'blue' | 'emerald' | 'amber' | 'red', { bg: string; text: string }> = {
+  blue: { bg: '#dbeafe', text: '#1d4ed8' },
+  emerald: { bg: '#d1fae5', text: '#047857' },
+  amber: { bg: '#fef3c7', text: '#b45309' },
+  red: { bg: '#fee2e2', text: '#b91c1c' },
+};
+
+function resolveAbsoluteUrl(actionPath?: string): string {
+  const base = (FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+  if (!actionPath) return base;
+  if (/^https?:\/\//i.test(actionPath)) return actionPath;
+  return `${base}${actionPath.startsWith('/') ? '' : '/'}${actionPath}`;
+}
+
+export async function sendSystemNotificationEmail(
+  toEmails: string[],
+  options: SystemEmailOptions
+): Promise<void> {
+  const uniqueEmails = Array.from(
+    new Set(
+      toEmails
+        .map((e) => (typeof e === 'string' ? e.trim() : ''))
+        .filter((e) => e.includes('@') && e.length <= 254)
+    )
+  );
+  if (uniqueEmails.length === 0) return;
+
+  const { host, port, secure, user, pass, from } = await getEffectiveSmtpConfig();
+  const actionUrl = resolveAbsoluteUrl(options.actionPath);
+  const ctaLabel = options.ctaLabel || 'Buka Portal Baruga Reserve';
+
+  if (!host || !user || !pass) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(`[DEV SMTP] Notify (${uniqueEmails.join(', ')}): ${options.subject} -> ${actionUrl}`);
+    }
+    return;
+  }
+
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+  });
+
+  const badgeColors = BADGE_PALETTE[options.badgeTone || 'blue'];
+  const greeting = options.recipientName ? `Halo <strong>${escapeHtml(options.recipientName)}</strong>,` : 'Yth. Bapak/Ibu,';
+
+  const detailsRowsHtml =
+    options.details && options.details.length > 0
+      ? `<table style="width:100%;border-collapse:collapse;margin:16px 0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+          ${options.details
+            .map(
+              (d) => `<tr>
+                <td style="padding:8px 12px;font-size:13px;color:#475569;width:36%;border-bottom:1px solid #e2e8f0;">${escapeHtml(d.label)}</td>
+                <td style="padding:8px 12px;font-size:13px;color:#0f172a;font-weight:600;border-bottom:1px solid #e2e8f0;">${escapeHtml(d.value)}</td>
+              </tr>`
+            )
+            .join('')}
+        </table>`
+      : '';
+
+  const detailsText =
+    options.details && options.details.length > 0
+      ? `\n\nRincian:\n${options.details.map((d) => `- ${d.label}: ${d.value}`).join('\n')}`
+      : '';
+
+  const html = `
+    <div style="font-family: Arial, Helvetica, sans-serif; line-height: 1.6; color: #0f172a; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+      <div style="background: #0f172a; color: #ffffff; padding: 18px 24px;">
+        <div style="font-size: 16px; font-weight: bold; letter-spacing: 0.3px;">Baruga Reserve Unhas</div>
+        <div style="font-size: 12px; color: #94a3b8;">Sistem Reservasi &amp; Pengelolaan Aset Universitas Hasanuddin</div>
+      </div>
+      <div style="padding: 24px;">
+        ${
+          options.badgeText
+            ? `<span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:bold;background:${badgeColors.bg};color:${badgeColors.text};margin-bottom:12px;">${escapeHtml(options.badgeText)}</span>`
+            : ''
+        }
+        <h2 style="margin: 0 0 12px 0; font-size: 19px; color: #0f172a;">${escapeHtml(options.headline)}</h2>
+        <p style="margin: 0 0 12px 0; font-size: 14px;">${greeting}</p>
+        <p style="margin: 0 0 14px 0; font-size: 14px; color: #334155;">${escapeHtml(options.message)}</p>
+        ${detailsRowsHtml}
+        <p style="margin: 22px 0 8px 0;">
+          <a href="${escapeHtml(actionUrl)}" style="display:inline-block;padding:11px 20px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:14px;">
+            ${escapeHtml(ctaLabel)}
+          </a>
+        </p>
+      </div>
+      <div style="background: #f8fafc; padding: 14px 24px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b;">
+        Email ini dikirim secara otomatis oleh sistem Baruga Reserve Universitas Hasanuddin. Mohon tidak membalas email ini.
+      </div>
+    </div>
+  `;
+
+  const text = `${options.headline}\n\n${options.message}${detailsText}\n\nTautan: ${actionUrl}`;
+
+  for (const to of uniqueEmails) {
+    try {
+      await transporter.sendMail({
+        from,
+        to,
+        subject: `[Baruga Reserve] ${options.subject}`,
+        text,
+        html,
+      });
+    } catch (err: any) {
+      console.warn(`[SMTP SEND ERROR] Gagal mengirim email notifikasi ke ${to}:`, err?.message || err);
+    }
+  }
+}
+
+export async function sendNotificationEmailToUser(
+  userId: string,
+  options: SystemEmailOptions
+): Promise<void> {
+  try {
+    const user = await prisma.users.findUnique({
+      where: { id: userId },
+      select: { email: true, name: true, is_active: true },
+    });
+    if (!user || !user.is_active || !user.email) return;
+    await sendSystemNotificationEmail([user.email], {
+      ...options,
+      recipientName: options.recipientName || user.name,
+    });
+  } catch (err: any) {
+    console.warn('[SMTP USER LOOKUP ERROR]:', err?.message || err);
+  }
+}
+
+export async function sendNotificationEmailToRoles(
+  roles: Role[],
+  options: SystemEmailOptions
+): Promise<void> {
+  try {
+    if (!roles || roles.length === 0) return;
+    const users = await prisma.users.findMany({
+      where: {
+        role: { in: roles },
+        is_active: true,
+      },
+      select: { email: true },
+    });
+    const emails = users.map((u) => u.email).filter(Boolean);
+    if (emails.length === 0) return;
+    await sendSystemNotificationEmail(emails, options);
+  } catch (err: any) {
+    console.warn('[SMTP ROLE LOOKUP ERROR]:', err?.message || err);
+  }
 }

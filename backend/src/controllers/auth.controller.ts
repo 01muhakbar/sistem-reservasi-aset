@@ -12,6 +12,7 @@ import {
   getAuthCookieOptions,
 } from '../config/env';
 import { sendPasswordResetEmail } from '../services/mail.service';
+import { createNotification } from '../services/notification.service';
 
 const prisma = new PrismaClient();
 const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
@@ -205,6 +206,42 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
         kyc_status: KycStatus.PENDING,
         identity_doc_url: storedIdentityFile,
       }
+    });
+
+    await createNotification({
+      role_target: 'KASUBDIT',
+      title: 'Verifikasi Akun Eksternal Baru',
+      message: `Pendaftar eksternal ${newUser.name} (${newUser.email}) menunggu verifikasi dokumen KYC Anda.`,
+      action_url: '/admin?view=kyc',
+      urgency: 'MEDIUM',
+      email: {
+        subject: `Verifikasi Akun Eksternal Baru (${newUser.name})`,
+        headline: 'Pendaftaran Akun Eksternal Menunggu Verifikasi KYC',
+        badgeText: 'KYC PENDING',
+        badgeTone: 'amber',
+        ctaLabel: 'Tinjau Dokumen KYC',
+        details: [
+          { label: 'Nama / Instansi', value: newUser.name },
+          { label: 'Email', value: newUser.email },
+          { label: 'Status', value: 'PENDING VERIFICATION' },
+        ],
+      },
+    });
+
+    await createNotification({
+      user_id: newUser.id,
+      role_target: 'PENGGUNA',
+      title: 'Registrasi Diterima (Menunggu KYC)',
+      message: 'Akun eksternal Anda berhasil didaftarkan dan sedang dalam antrean verifikasi dokumen oleh Kasubdit.',
+      action_url: '/user/dashboard',
+      urgency: 'LOW',
+      email: {
+        subject: 'Registrasi Akun Baruga Reserve Diterima',
+        headline: 'Pendaftaran Akun Eksternal Anda Telah Diterima',
+        badgeText: 'MENUNGGU VERIFIKASI',
+        badgeTone: 'amber',
+        ctaLabel: 'Buka Ruang Kerja Saya',
+      },
     });
 
     sendTokenResponse(newUser, 201, res, 'Registrasi berhasil. Menunggu verifikasi Kasubdit.');

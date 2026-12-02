@@ -40,3 +40,31 @@ export async function ensureInventoryMetadataSchema(prisma: PrismaClient): Promi
     console.warn('[schemaSync] Could not verify Inventories columns:', err?.message || err);
   }
 }
+
+/**
+ * Ensures Notifications.role_target ENUM includes IT_ADMIN and AUDITOR in existing MySQL databases.
+ */
+export async function ensureNotificationRoleTargetSchema(prisma: PrismaClient): Promise<void> {
+  try {
+    const columns = await prisma.$queryRaw<Array<{ TABLE_NAME: string; COLUMN_TYPE: string }>>`
+      SELECT TABLE_NAME, COLUMN_TYPE
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND LOWER(TABLE_NAME) = 'notifications'
+        AND LOWER(COLUMN_NAME) = 'role_target'
+    `;
+
+    if (!columns || columns.length === 0) return;
+
+    const { TABLE_NAME: tableName, COLUMN_TYPE: colType } = columns[0];
+    const upperType = String(colType || '').toUpperCase();
+    if (!upperType.includes('IT_ADMIN') || !upperType.includes('AUDITOR')) {
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE \`${tableName}\` MODIFY COLUMN role_target ENUM('KASUBDIT', 'PENGELOLA', 'PENGGUNA', 'IT_ADMIN', 'AUDITOR') NOT NULL`
+      );
+      console.log(`[schemaSync] Extended ${tableName}.role_target ENUM with IT_ADMIN and AUDITOR`);
+    }
+  } catch (err: any) {
+    console.warn('[schemaSync] Could not verify Notifications.role_target ENUM:', err?.message || err);
+  }
+}

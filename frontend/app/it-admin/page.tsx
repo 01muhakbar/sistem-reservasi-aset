@@ -50,6 +50,24 @@ export default function ItAdminPage() {
     setSettingsTab(nextSub);
     setQueryParams({ tab: 'settings', sub: nextSub });
   };
+
+  useEffect(() => {
+    const syncFromNav = (e: Event) => {
+      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
+      const queryPart = detailUrl.includes('?') ? detailUrl.split('?')[1] : detailUrl;
+      const params = new URLSearchParams(queryPart);
+      const t = params.get('tab');
+      const s = params.get('sub');
+      if (t === 'settings' || t === 'assets' || t === 'users' || t === 'audit') {
+        setTab(t);
+      }
+      if (s === 'sop' || s === 'branding' || s === 'tata_naskah' || s === 'smtp') {
+        setSettingsTab(s);
+      }
+    };
+    window.addEventListener('notifNavigate', syncFromNav);
+    return () => window.removeEventListener('notifNavigate', syncFromNav);
+  }, []);
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
     message: '',

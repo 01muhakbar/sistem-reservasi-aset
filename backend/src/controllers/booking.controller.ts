@@ -187,9 +187,20 @@ export const createBundledBooking = async (req: Request, res: Response): Promise
     await createNotification({
       role_target: 'KASUBDIT',
       title: 'Persetujuan Diperlukan',
-      message: `Pengajuan ${result.event_name} menunggu verifikasi Anda.`,
-      action_url: `/admin?highlight=${result.booking_code}`,
-      urgency: 'MEDIUM'
+      message: `Pengajuan ${result.event_name} (${result.booking_code}) menunggu verifikasi Anda.`,
+      action_url: `/admin?view=bookings&status=pending`,
+      urgency: 'MEDIUM',
+      email: {
+        subject: `Pengajuan Baru Menunggu Verifikasi (${result.booking_code})`,
+        headline: 'Terdapat Pengajuan Fasilitas Baru',
+        badgeText: 'PENDING VERIFIKASI',
+        badgeTone: 'amber',
+        ctaLabel: 'Buka Dashboard Kasubdit',
+        details: [
+          { label: 'ID Tiket', value: result.booking_code },
+          { label: 'Nama Kegiatan', value: result.event_name },
+        ],
+      },
     });
 
     res.status(201).json({
@@ -296,22 +307,45 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
       return updatedBooking;
     });
 
-    // Notifikasi ke Kasubdit & Pengelola
-    const admins = await prisma.users.findMany({
-      where: { role: { in: ['pengelola', 'kasubdit'] } },
-      select: { id: true, role: true },
+    // Notifikasi ke Kasubdit (In-App + Email) & konfirmasi ke Pemohon
+    await createNotification({
+      role_target: 'KASUBDIT',
+      title: 'Pengajuan Baru Siap Diverifikasi',
+      message: `Pengajuan ${result.event_name} (${result.booking_code}) telah dilengkapi dokumen dan menunggu tinjauan Anda.`,
+      action_url: '/admin?view=bookings&status=pending',
+      urgency: 'HIGH',
+      email: {
+        subject: `Pengajuan Baru Siap Diverifikasi (${result.booking_code})`,
+        headline: 'Pengajuan Baru Menunggu Persetujuan Kasubdit',
+        badgeText: 'DOKUMEN LENGKAP · PENDING',
+        badgeTone: 'amber',
+        ctaLabel: 'Periksa & Verifikasi Pengajuan',
+        details: [
+          { label: 'ID Tiket', value: result.booking_code },
+          { label: 'Nama Acara', value: result.event_name },
+        ],
+      },
     });
 
-    for (const admin of admins) {
-      await createNotification({
-        role_target: admin.role === 'kasubdit' ? 'KASUBDIT' : 'PENGELOLA',
-        user_id: admin.id,
-        title: 'Pengajuan Baru',
-        message: `Terdapat pengajuan baru (${result.booking_code}) yang membutuhkan tinjauan.`,
-        action_url: admin.role === 'kasubdit' ? '/admin' : '/pengelola/dashboard',
-        urgency: 'HIGH',
-      });
-    }
+    await createNotification({
+      user_id: result.user_id,
+      role_target: 'PENGGUNA',
+      title: 'Pengajuan Terkirim ke Kasubdit',
+      message: `Berkas pengajuan ${result.event_name} (${result.booking_code}) berhasil dikirim dan kini menunggu verifikasi Kasubdit.`,
+      action_url: '/user/dashboard',
+      urgency: 'LOW',
+      email: {
+        subject: `Pengajuan ${result.event_name} Terkirim (${result.booking_code})`,
+        headline: 'Pengajuan Fasilitas Berhasil Dikirim',
+        badgeText: 'MENUNGGU VERIFIKASI',
+        badgeTone: 'blue',
+        ctaLabel: 'Pantau Status di Ruang Kerja Saya',
+        details: [
+          { label: 'ID Tiket', value: result.booking_code },
+          { label: 'Nama Acara', value: result.event_name },
+        ],
+      },
+    });
 
     res.status(200).json({
       message: 'Pengajuan berhasil disubmit dan menunggu persetujuan.',
@@ -490,21 +524,53 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
       return updatedBooking;
     });
 
+    const vendorNote =
+      result.external_logistics_status === 'pending'
+        ? ' Harap lengkapi manifes vendor eksternal maks. H-3 sebelum acara.'
+        : '';
+
     await createNotification({
       user_id: result.user_id,
       role_target: 'PENGGUNA',
       title: 'Pengajuan Disetujui',
-      message: `Pengajuan ${result.event_name} Anda telah disetujui.`,
-      action_url: `/track/${result.booking_code}`,
-      urgency: 'LOW'
+      message: `Pengajuan ${result.event_name} (${result.nomor_surat || result.booking_code}) telah disetujui.${vendorNote}`,
+      action_url: '/user/dashboard',
+      urgency: 'LOW',
+      email: {
+        subject: `Pengajuan Disetujui - ${result.event_name} (${result.booking_code})`,
+        headline: 'Pengajuan Penggunaan Fasilitas Disetujui',
+        badgeText: 'DISETUJUI · SURAT IZIN TERBIT',
+        badgeTone: 'emerald',
+        ctaLabel: 'Unduh Surat Izin di Ruang Kerja Saya',
+        details: [
+          { label: 'Nomor Surat', value: result.nomor_surat || '-' },
+          { label: 'ID Tiket', value: result.booking_code },
+          { label: 'Nama Acara', value: result.event_name },
+          ...(result.external_logistics_status === 'pending'
+            ? [{ label: 'Catatan Logistik', value: 'Data vendor wajib dilengkapi maks. H-3 acara' }]
+            : []),
+        ],
+      },
     });
 
     await createNotification({
       role_target: 'PENGELOLA',
       title: 'Agenda Baru Disetujui',
-      message: `Kasubdit telah menyetujui ${result.event_name}. Persiapkan lapangan.`,
-      action_url: `/pengelola/dashboard`,
-      urgency: 'MEDIUM'
+      message: `Kasubdit telah menyetujui ${result.event_name} (${result.booking_code}). Persiapkan operasional lapangan.`,
+      action_url: '/pengelola/dashboard?scope=all_upcoming',
+      urgency: 'MEDIUM',
+      email: {
+        subject: `Agenda Disetujui - ${result.event_name} (${result.booking_code})`,
+        headline: 'Agenda Baru Siap Dipersiapkan Pengelola',
+        badgeText: 'APPROVED · AGENDA LAPANGAN',
+        badgeTone: 'emerald',
+        ctaLabel: 'Buka Monitor Eksekusi Harian',
+        details: [
+          { label: 'Nomor Surat', value: result.nomor_surat || '-' },
+          { label: 'ID Tiket', value: result.booking_code },
+          { label: 'Nama Acara', value: result.event_name },
+        ],
+      },
     });
 
     res.status(200).json({
@@ -754,8 +820,20 @@ export const rejectBooking = async (req: Request, res: Response): Promise<void> 
       role_target: 'PENGGUNA',
       title: 'Pengajuan Ditolak',
       message: `Pengajuan ${result.event_name} ditolak. Alasan: ${result.admin_notes}`,
-      action_url: `/track/${result.booking_code}`,
-      urgency: 'HIGH'
+      action_url: '/user/dashboard',
+      urgency: 'HIGH',
+      email: {
+        subject: `Pengajuan Ditolak - ${result.event_name} (${result.booking_code})`,
+        headline: 'Pengajuan Penggunaan Fasilitas Ditolak',
+        badgeText: 'DITOLAK',
+        badgeTone: 'red',
+        ctaLabel: 'Lihat Detail di Ruang Kerja Saya',
+        details: [
+          { label: 'ID Tiket', value: result.booking_code },
+          { label: 'Nama Acara', value: result.event_name },
+          { label: 'Alasan Penolakan', value: result.admin_notes || '-' },
+        ],
+      },
     });
 
     res.status(200).json({ message: 'Booking berhasil ditolak.', data: result });
@@ -835,16 +913,36 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
       role_target: 'PENGGUNA',
       title: 'Persetujuan Dicabut (Force Majeure)',
       message: `Persetujuan ${result.event_name} terpaksa dicabut. Alasan: ${reason}. Silakan ajukan reschedule.`,
-      action_url: `/track/${result.booking_code}`,
-      urgency: 'HIGH'
+      action_url: '/user/dashboard',
+      urgency: 'HIGH',
+      email: {
+        subject: `Pemberitahuan Pencabutan Izin - ${result.event_name} (${result.booking_code})`,
+        headline: 'Persetujuan Acara Dicabut (Force Majeure)',
+        badgeText: 'IZIN DICABUT · RESCHEDULE',
+        badgeTone: 'red',
+        ctaLabel: 'Ajukan Jadwal Pengganti',
+        details: [
+          { label: 'ID Tiket', value: result.booking_code },
+          { label: 'Nama Acara', value: result.event_name },
+          { label: 'Alasan', value: reason },
+        ],
+      },
     });
 
     await createNotification({
       role_target: 'PENGELOLA',
       title: 'Agenda Dibatalkan (Force Majeure)',
-      message: `Persetujuan ${result.event_name} dicabut. Hentikan persiapan.`,
-      action_url: `/pengelola/dashboard`,
-      urgency: 'HIGH'
+      message: `Persetujuan ${result.event_name} (${result.booking_code}) dicabut. Hentikan persiapan.`,
+      action_url: '/pengelola/dashboard',
+      urgency: 'HIGH',
+    });
+
+    await createNotification({
+      role_target: 'AUDITOR',
+      title: 'Pencabutan Izin (Force Majeure)',
+      message: `Kasubdit mencabut persetujuan acara ${result.event_name} (${result.booking_code}). Alasan: ${reason}`,
+      action_url: '/executive',
+      urgency: 'HIGH',
     });
 
     res.status(200).json({ message: 'Persetujuan berhasil dicabut (Force Majeure).', data: result });
@@ -1824,17 +1922,17 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
     await createNotification({
       role_target: 'KASUBDIT',
       title: 'Perubahan Jadwal (Reschedule)',
-      message: `Penyewa telah mengajukan perubahan jadwal untuk ${result.booking.event_name}.`,
-      action_url: `/admin?highlight=${result.booking.booking_code}`,
-      urgency: 'HIGH'
+      message: `Penyewa telah mengajukan perubahan jadwal untuk ${result.booking.event_name} (${result.booking.booking_code}).`,
+      action_url: '/admin?view=bookings&status=pending',
+      urgency: 'HIGH',
     });
 
     await createNotification({
       role_target: 'PENGELOLA',
       title: 'Perubahan Jadwal (Reschedule)',
-      message: `Terdapat pengajuan perubahan jadwal untuk ${result.booking.event_name}.`,
-      action_url: `/pengelola/dashboard`,
-      urgency: 'LOW'
+      message: `Terdapat pengajuan perubahan jadwal untuk ${result.booking.event_name} (${result.booking.booking_code}).`,
+      action_url: '/pengelola/dashboard?scope=all_upcoming',
+      urgency: 'LOW',
     });
 
     res.status(200).json({

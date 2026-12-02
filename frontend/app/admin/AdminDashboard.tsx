@@ -154,6 +154,24 @@ export default function AdminDashboard() {
     setQueryParams({ view: viewMode, status: nextStatus });
   };
 
+  useEffect(() => {
+    const syncFromNav = (e: Event) => {
+      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
+      const queryPart = detailUrl.includes('?') ? detailUrl.split('?')[1] : detailUrl;
+      const params = new URLSearchParams(queryPart);
+      const v = params.get('view');
+      const s = params.get('status');
+      if (v === 'kyc' || v === 'quickblock' || v === 'bookings') {
+        setViewMode(v);
+      }
+      if (s && ['all', 'pending', 'approved', 'rejected', 'revoked'].includes(s)) {
+        setActiveTab(s);
+      }
+    };
+    window.addEventListener('notifNavigate', syncFromNav);
+    return () => window.removeEventListener('notifNavigate', syncFromNav);
+  }, []);
+
   const [pendingKycUsers, setPendingKycUsers] = useState<KycUserItem[]>([]);
   const [loadingKyc, setLoadingKyc] = useState(false);
   const [kycPreviewUser, setKycPreviewUser] = useState<KycUserItem | null>(null);

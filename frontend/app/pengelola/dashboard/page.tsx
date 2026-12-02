@@ -124,6 +124,20 @@ export default function PengelolaDashboard() {
     setQueryParams({ scope: nextScope });
   };
 
+  useEffect(() => {
+    const syncFromNav = (e: Event) => {
+      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
+      const queryPart = detailUrl.includes('?') ? detailUrl.split('?')[1] : detailUrl;
+      const params = new URLSearchParams(queryPart);
+      const s = params.get('scope');
+      if (s === 'today' || s === 'upcoming' || s === 'all_upcoming' || s === 'pending_bap' || s === 'completed_bap' || s === 'warehouse') {
+        setScope(s);
+      }
+    };
+    window.addEventListener('notifNavigate', syncFromNav);
+    return () => window.removeEventListener('notifNavigate', syncFromNav);
+  }, []);
+
   const fetchWarehouseInventories = useCallback(async () => {
     setWarehouseLoading(true);
     try {

@@ -13,7 +13,7 @@ import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, rese
 import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
 import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus, reportInventoryCondition } from './controllers/operations.controller';
 import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings, getBrandingLogo, deleteBrandingLogo } from './controllers/settings.controller';
-import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
+import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, clearReadNotifications, deleteNotification } from './controllers/notification.controller';
 import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
 import {
   listUsers,
@@ -31,7 +31,7 @@ import {
   updateInventoryAdmin,
   deleteInventoryAdmin,
 } from './controllers/itAdmin.controller';
-import { ensureInventoryMetadataSchema } from './services/schemaSync.service';
+import { ensureInventoryMetadataSchema, ensureNotificationRoleTargetSchema } from './services/schemaSync.service';
 import { getAuditLogs, getExecutiveOverview } from './controllers/reports.controller';
 import { requireAuth, requireRole } from './middlewares/auth.middleware';
 import { requireVerifiedKYC } from './middlewares/kyc.middleware';
@@ -269,6 +269,7 @@ app.get('/api/notifications/stream', requireAuth, streamNotifications);
 app.get('/api/notifications/unread-count', requireAuth, getUnreadCount);
 app.get('/api/notifications', requireAuth, getNotifications);
 app.patch('/api/notifications/read-all', requireAuth, markAllAsRead);
+app.delete('/api/notifications/clear-read', requireAuth, clearReadNotifications);
 app.patch('/api/notifications/:id/read', requireAuth, markAsRead);
 app.delete('/api/notifications/:id', requireAuth, deleteNotification);
 
@@ -341,6 +342,7 @@ app.get('/api/seed-data', async (req, res) => {
 
 async function startServer() {
   await ensureInventoryMetadataSchema(prisma);
+  await ensureNotificationRoleTargetSchema(prisma);
   const frontendDir = path.resolve(__dirname, '../../frontend');
   const hasFrontendBuild = fs.existsSync(path.join(frontendDir, '.next'));
   const shouldServeFrontend =

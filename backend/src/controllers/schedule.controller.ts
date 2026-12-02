@@ -860,8 +860,19 @@ export const quickBlock = async (req: Request, res: Response): Promise<void> => 
         role_target: 'PENGGUNA',
         title: affected.wasApproved ? 'Izin Dicabut (Prioritas Institusi)' : 'Pengajuan Ditolak (Agenda Institusi)',
         message: `Jadwal ${affected.eventName} (${affected.bookingCode}) dibatalkan karena prioritas ${payload.eventName}. Alasan: ${payload.overrideReason}`,
-        action_url: `/track/${affected.bookingCode}`,
+        action_url: '/user/dashboard',
         urgency: 'HIGH',
+      });
+    }
+
+    if (txResult.affectedUsers.length > 0) {
+      await createNotification({
+        role_target: 'AUDITOR',
+        title: 'Override Jadwal oleh Blokir Institusi',
+        message: `Blokir institusi ${payload.eventName} membatalkan ${txResult.affectedUsers.length} pengajuan pengguna.`,
+        action_url: '/executive',
+        urgency: 'HIGH',
+        email: { skip: true },
       });
     }
 
@@ -1078,7 +1089,7 @@ export const updateQuickBlock = async (req: Request, res: Response): Promise<voi
         role_target: 'PENGGUNA',
         title: affected.wasApproved ? 'Izin Dicabut (Prioritas Institusi)' : 'Pengajuan Ditolak (Agenda Institusi)',
         message: `Jadwal ${affected.eventName} (${affected.bookingCode}) dibatalkan karena penyesuaian ${payload.eventName}. Alasan: ${payload.overrideReason}`,
-        action_url: `/track/${affected.bookingCode}`,
+        action_url: '/user/dashboard',
         urgency: 'HIGH',
       });
     }

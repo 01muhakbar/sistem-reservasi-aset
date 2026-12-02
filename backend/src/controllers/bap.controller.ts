@@ -118,6 +118,27 @@ export const initBap = async (req: Request, res: Response): Promise<void> => {
       ? `https://wa.me/${normalizedWa}?text=${waMessage}`
       : null;
 
+    await createNotification({
+      user_id: schedule.booking.user_id,
+      role_target: 'PENGGUNA',
+      title: 'Tanda Tangan BAP Diperlukan',
+      message: `Inspeksi akhir acara ${schedule.booking.event_name} telah diisi Pengelola (Status: ${statusKerusakan}). Mohon bubuhkan tanda tangan digital Anda.`,
+      action_url: `/bap/sign/${token}`,
+      urgency: statusKerusakan === 'AMAN' ? 'MEDIUM' : 'HIGH',
+      email: {
+        subject: `Permintaan Tanda Tangan Digital BAP - ${schedule.booking.event_name}`,
+        headline: 'Berita Acara Pemeriksaan (BAP) Menunggu Tanda Tangan Anda',
+        badgeText: statusKerusakan === 'AMAN' ? 'KONDISI AMAN' : statusKerusakan,
+        badgeTone: statusKerusakan === 'AMAN' ? 'emerald' : 'red',
+        ctaLabel: 'Tanda Tangani BAP Sekarang',
+        details: [
+          { label: 'Nama Acara', value: schedule.booking.event_name },
+          { label: 'Hasil Inspeksi', value: statusKerusakan },
+          ...(cleanDetail ? [{ label: 'Catatan Kerusakan', value: cleanDetail }] : []),
+        ],
+      },
+    });
+
     res.status(200).json({
       message: 'BAP diinisialisasi',
       data: {
@@ -254,6 +275,37 @@ export const finalizeBap = async (req: Request, res: Response): Promise<void> =>
       action_url: '/admin?view=bookings&status=approved',
       urgency: statusKerusakan === 'AMAN' ? 'LOW' : 'HIGH',
     });
+
+    await createNotification({
+      role_target: 'PENGELOLA',
+      title: 'BAP Selesai Ditandatangani Panitia',
+      message: `Panitia telah menandatangani BAP ${updatedSchedule.booking.event_name} (${updatedSchedule.venue?.name || 'Gedung'}). Dokumen PDF BAP kini siap diunduh.`,
+      action_url: '/pengelola/dashboard?scope=completed_bap',
+      urgency: statusKerusakan === 'AMAN' ? 'LOW' : 'MEDIUM',
+      email: { skip: true },
+    });
+
+    if (statusKerusakan !== 'AMAN') {
+      await createNotification({
+        role_target: 'AUDITOR',
+        title: `Alert Tata Kelola: Kerusakan BAP (${statusKerusakan})`,
+        message: `Inspeksi akhir ${updatedSchedule.booking.event_name} (${updatedSchedule.venue?.name || 'Gedung'}) mencatat ${statusKerusakan}${violatingVendor ? ` (Vendor: ${violatingVendor})` : ''}.`,
+        action_url: '/executive',
+        urgency: 'HIGH',
+        email: {
+          subject: `Alert Temuan Kerusakan BAP (${statusKerusakan}) - ${updatedSchedule.booking.event_name}`,
+          headline: 'Temuan Kerusakan Aset pada Berita Acara Pemeriksaan',
+          badgeText: statusKerusakan,
+          badgeTone: 'red',
+          ctaLabel: 'Buka Dashboard Eksekutif',
+          details: [
+            { label: 'Nama Acara', value: updatedSchedule.booking.event_name },
+            { label: 'Fasilitas', value: updatedSchedule.venue?.name || '-' },
+            { label: 'Pihak Bertanggung Jawab', value: violatingVendor ? `Vendor: ${violatingVendor}` : updatedSchedule.booking.user.name },
+          ],
+        },
+      });
+    }
 
     res.status(200).json({ message: 'BAP Berhasil diselesaikan.', downloadUrl: `/api/bap/${updatedSchedule.id}/download` });
   } catch (error: any) {

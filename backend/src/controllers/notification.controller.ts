@@ -7,9 +7,25 @@ const prisma = new PrismaClient();
 const mapRoleTarget = (role: string): RoleTarget | null => {
   if (role === 'kasubdit') return 'KASUBDIT';
   if (role === 'pengelola') return 'PENGELOLA';
+  if (role === 'it_admin') return 'IT_ADMIN';
+  if (role === 'auditor') return 'AUDITOR';
   if (['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(role)) return 'PENGGUNA';
   return null;
 };
+
+function buildNotificationScopeWhere(user: { id: string; role: string }) {
+  const roleTarget = mapRoleTarget(user.role);
+  // PENGGUNA never reads shared role_target rows — strictly isolated to their own user_id
+  if (!roleTarget || roleTarget === 'PENGGUNA') {
+    return { user_id: user.id };
+  }
+  return {
+    OR: [
+      { user_id: user.id },
+      { AND: [{ role_target: roleTarget }, { user_id: null }] },
+    ],
+  };
+}
 
 // GET /api/notifications/stream
 export const streamNotifications = (req: Request, res: Response) => {
@@ -19,25 +35,20 @@ export const streamNotifications = (req: Request, res: Response) => {
     'Connection': 'keep-alive',
   });
 
-  // Depending on authentication logic, you extract the user info.
-  // Assuming req.user is populated via requireAuth middleware.
   const user = (req as any).user;
   if (!user) {
     res.end();
     return;
   }
 
-  // Register the client under both user ID and RoleTarget
   addSSEClient(user.id, res);
 
-  // Map application roles to RoleTarget enum
   const roleTarget = mapRoleTarget(user.role);
-
-  if (roleTarget) {
+  // Subscribe staff roles to their role channel (PENGGUNA stays strictly per-user)
+  if (roleTarget && roleTarget !== 'PENGGUNA') {
     addSSEClient(roleTarget, res);
   }
 
-  // Initial dummy event to establish connection
   res.write('data: {"connected": true}\n\n');
 };
 
@@ -50,19 +61,11 @@ export const getUnreadCount = async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    const roleTarget = mapRoleTarget(user.role);
-
-    const conditions: any[] = [];
-    if (roleTarget) {
-      conditions.push({ role_target: roleTarget });
-    }
-    conditions.push({ user_id: user.id });
-
     const count = await prisma.notifications.count({
       where: {
         is_read: false,
-        OR: conditions.length > 0 ? conditions : undefined
-      }
+        ...buildNotificationScopeWhere(user),
+      },
     });
 
     res.status(200).json({ data: { count } });
@@ -80,20 +83,10 @@ export const getNotifications = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    const roleTarget = mapRoleTarget(user.role);
-
-    const conditions: any[] = [];
-    if (roleTarget) {
-      conditions.push({ role_target: roleTarget });
-    }
-    conditions.push({ user_id: user.id });
-
     const notifications = await prisma.notifications.findMany({
-      where: {
-        OR: conditions.length > 0 ? conditions : undefined
-      },
+      where: buildNotificationScopeWhere(user),
       orderBy: { created_at: 'desc' },
-      take: 20
+      take: 30,
     });
 
     res.status(200).json({ data: notifications });
@@ -105,10 +98,20 @@ export const getNotifications = async (req: Request, res: Response): Promise<voi
 // PATCH /api/notifications/:id/read
 export const markAsRead = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { id } = req.params;
+    const user = (req as any).user;
+    const id = String(req.params.id);
+
+    const target = await prisma.notifications.findFirst({
+      where: { id, ...buildNotificationScopeWhere(user) },
+    });
+    if (!target) {
+      res.status(404).json({ error: 'Notifikasi tidak ditemukan.' });
+      return;
+    }
+
     const notification = await prisma.notifications.update({
-      where: { id: id as string },
-      data: { is_read: true }
+      where: { id },
+      data: { is_read: true },
     });
     res.status(200).json({ data: notification });
   } catch (error: any) {
@@ -121,16 +124,29 @@ export const markAllAsRead = async (req: Request, res: Response): Promise<void> 
   try {
     const user = (req as any).user;
     await prisma.notifications.updateMany({
-      where: { 
+      where: {
         is_read: false,
-        OR: [
-          { user_id: user.id },
-          { role_target: user.role === 'kasubdit' ? 'KASUBDIT' : (user.role === 'pengelola' ? 'PENGELOLA' : 'PENGGUNA') }
-        ]
+        ...buildNotificationScopeWhere(user),
       },
-      data: { is_read: true }
+      data: { is_read: true },
     });
     res.status(200).json({ message: 'Semua notifikasi ditandai dibaca.' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// DELETE /api/notifications/clear-read
+export const clearReadNotifications = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const user = (req as any).user;
+    const result = await prisma.notifications.deleteMany({
+      where: {
+        is_read: true,
+        ...buildNotificationScopeWhere(user),
+      },
+    });
+    res.status(200).json({ message: `${result.count} notifikasi yang sudah dibaca dibersihkan.`, count: result.count });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -139,10 +155,18 @@ export const markAllAsRead = async (req: Request, res: Response): Promise<void> 
 // DELETE /api/notifications/:id
 export const deleteNotification = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { id } = req.params;
-    await prisma.notifications.delete({
-      where: { id: id as string }
+    const user = (req as any).user;
+    const id = String(req.params.id);
+
+    const target = await prisma.notifications.findFirst({
+      where: { id, ...buildNotificationScopeWhere(user) },
     });
+    if (!target) {
+      res.status(404).json({ error: 'Notifikasi tidak ditemukan.' });
+      return;
+    }
+
+    await prisma.notifications.delete({ where: { id } });
     res.status(200).json({ message: 'Notifikasi berhasil dihapus.' });
   } catch (error: any) {
     res.status(500).json({ error: error.message });

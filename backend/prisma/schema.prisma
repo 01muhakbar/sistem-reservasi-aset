@@ -263,6 +263,8 @@ enum RoleTarget {
   KASUBDIT
   PENGELOLA
   PENGGUNA
+  IT_ADMIN
+  AUDITOR
 }
 
 enum UrgencyLevel {
