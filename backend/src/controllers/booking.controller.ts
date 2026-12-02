@@ -1127,49 +1127,82 @@ function getFallbackInstansiLabel(role?: string | null): string {
 }
 
 const drawKopSurat = (doc: any) => {
-  const startY = 45;
+  const startY = 44;
   const marginX = 50;
   const docWidth = 595.28; // Lebar A4
   const endX = docWidth - marginX;
+  const logoWidth = 52;
+  const logoHeight = logoWidth * 1.1949; // Proporsi asli logo-unhas.png (857x1024 -> ~62.1 pt)
+  const midY = startY + logoHeight / 2;
 
   // 1. Render Logo (Blok Kiri)
   const logoPath = resolveUnhasLogoPath();
   if (logoPath) {
     try {
-      doc.image(logoPath, marginX, startY, { width: 58 });
+      doc.image(logoPath, marginX, startY, { width: logoWidth });
     } catch {
       // Fallback jika gagal membaca gambar
     }
   }
 
-  // 2. Render Identitas (Blok Tengah-Kiri)
-  const textStartX = marginX + 70;
-  const textStartY = startY + 8;
+  // 2. Render Identitas (Blok Tengah-Kiri, diseimbangkan vertikal terhadap tinggi logo)
+  const textStartX = marginX + logoWidth + 14;
+  const textWidth = 245;
+  const midBlockHeight = 45;
+  const midStartY = Math.round(midY - midBlockHeight / 2);
 
-  doc.font('Helvetica').fontSize(10.5).fillColor('#000000');
-  doc.text('KEMENTERIAN PENDIDIKAN TINGGI, SAINS,', textStartX, textStartY, { width: 250, align: 'left' });
-  doc.text('DAN TEKNOLOGI', textStartX, doc.y, { width: 250, align: 'left' });
+  doc.font('Helvetica').fontSize(10).fillColor('#000000');
+  doc.text('KEMENTERIAN PENDIDIKAN TINGGI, SAINS,', textStartX, midStartY, {
+    width: textWidth,
+    align: 'left',
+    lineGap: 1.5,
+  });
+  doc.text('DAN TEKNOLOGI', textStartX, doc.y + 1, {
+    width: textWidth,
+    align: 'left',
+    lineGap: 1.5,
+  });
 
   doc.font('Helvetica-Bold').fontSize(14);
-  doc.text('UNIVERSITAS HASANUDDIN', textStartX, doc.y, { width: 250, align: 'left' });
+  doc.text('UNIVERSITAS HASANUDDIN', textStartX, doc.y + 2, {
+    width: textWidth,
+    align: 'left',
+  });
 
-  // 3. Render Alamat (Blok Kanan)
+  // 3. Render Alamat (Blok Kanan, diseimbangkan vertikal terhadap tinggi logo)
   const addressStartX = 355;
   const addressWidth = endX - addressStartX;
+  const addrBlockHeight = 46;
+  const addrStartY = Math.round(midY - addrBlockHeight / 2);
 
   doc.font('Helvetica').fontSize(8.5);
-  doc.text('Jalan Perintis Kemerdekaan Km. 10', addressStartX, textStartY, { width: addressWidth, align: 'right' });
-  doc.text('Tamalanrea, Makassar 90245', addressStartX, doc.y, { width: addressWidth, align: 'right' });
-  doc.text('e-mail: office@unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
-  doc.text('Laman: www.unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
+  doc.text('Jalan Perintis Kemerdekaan Km. 10', addressStartX, addrStartY, {
+    width: addressWidth,
+    align: 'right',
+    lineGap: 1.5,
+  });
+  doc.text('Tamalanrea, Makassar 90245', addressStartX, doc.y, {
+    width: addressWidth,
+    align: 'right',
+    lineGap: 1.5,
+  });
+  doc.text('e-mail: office@unhas.ac.id', addressStartX, doc.y, {
+    width: addressWidth,
+    align: 'right',
+    lineGap: 1.5,
+  });
+  doc.text('Laman: www.unhas.ac.id', addressStartX, doc.y, {
+    width: addressWidth,
+    align: 'right',
+  });
 
-  // 4. Render Garis Pembatas Ganda Resmi Tata Naskah Dinas
-  const lineY = startY + 68;
+  // 4. Render Garis Pembatas Ganda Resmi dengan jarak bernapas di bawah logo & teks
+  const lineY = Math.ceil(startY + logoHeight + 10); // ~116 pt
   doc.moveTo(marginX, lineY).lineTo(endX, lineY).lineWidth(2).stroke('#000000');
   doc.moveTo(marginX, lineY + 3).lineTo(endX, lineY + 3).lineWidth(0.8).stroke('#000000');
 
   doc.lineWidth(1).fillColor('#000000');
-  doc.y = lineY + 22;
+  doc.y = lineY + 20;
 };
 
 // Generate PDF
