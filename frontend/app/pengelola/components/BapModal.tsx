@@ -9,12 +9,21 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
+  const [generatedSignUrl, setGeneratedSignUrl] = useState<string | null>(null);
+  const [generatedWaUrl, setGeneratedWaUrl] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
   const sigCanvas = useRef<any>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
+
+    if (statusKerusakan !== 'AMAN' && !details.trim()) {
+      setError('Detail kerusakan fisik wajib diisi jika kondisi tidak AMAN.');
+      setLoading(false);
+      return;
+    }
 
     if (sigCanvas.current?.isEmpty()) {
       setError('Tanda tangan Pengelola wajib diisi.');
@@ -30,7 +39,12 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           schedule_id: schedule.id,
-          bap_checklist: { status_kerusakan: statusKerusakan, detail_kerusakan: statusKerusakan === 'AMAN' ? null : details },
+          violating_vendor_name: statusKerusakan !== 'AMAN' && violatingVendor ? violatingVendor : null,
+          bap_checklist: {
+            status_kerusakan: statusKerusakan,
+            detail_kerusakan: statusKerusakan === 'AMAN' ? null : details.trim(),
+            violating_vendor_name: statusKerusakan !== 'AMAN' && violatingVendor ? violatingVendor : null,
+          },
           signature_pengelola: signatureData
         }),
         credentials: 'include'
@@ -40,14 +54,9 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
       if (!res.ok) {
         setError(data.error || 'Gagal membuat permintaan BAP.');
       } else {
+        setGeneratedSignUrl(data.data?.signUrl || null);
+        setGeneratedWaUrl(data.data?.waUrl || null);
         setIsSuccess(true);
-        const waUrl = data.data.waUrl;
-        setTimeout(() => {
-          if (waUrl) {
-            window.open(waUrl, '_blank', 'noopener,noreferrer');
-          }
-          onClose();
-        }, 2000);
       }
     } catch (err: any) {
       setError(err.message || 'Kesalahan jaringan.');
@@ -63,18 +72,51 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
       <div className="glass-card max-w-lg w-full max-h-[90vh] overflow-y-auto rounded-3xl p-6 relative">
         {isSuccess ? (
-          <div className="flex flex-col items-center justify-center py-10 space-y-4 animate-in zoom-in duration-300">
-            <div className="w-20 h-20 bg-green-500/20 rounded-full flex items-center justify-center">
-              <span className="text-4xl">✅</span>
+          <div className="flex flex-col items-center justify-center py-6 space-y-4 animate-in zoom-in duration-300 text-center">
+            <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center">
+              <span className="text-3xl">✅</span>
             </div>
-            <h3 className="text-xl font-bold text-white text-center">BAP Berhasil Disimpan!</h3>
-            <p className="text-slate-400 text-center text-sm px-4">
-              Mengarahkan Anda ke WhatsApp untuk meminta tanda tangan digital panitia...
+            <h3 className="text-xl font-bold text-white">Inspeksi BAP Tersimpan!</h3>
+            <p className="text-slate-400 text-sm px-2">
+              Kirimkan tautan di bawah ini kepada panitia agar mereka membubuhkan tanda tangan digital serah terima aset.
             </p>
-            <div className="mt-4 flex items-center gap-2 text-blue-400">
-              <span className="w-5 h-5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin"></span>
-              <span className="text-sm font-medium">Membuka WhatsApp...</span>
+            {generatedSignUrl && (
+              <div className="w-full p-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-blue-300 break-all">
+                {generatedSignUrl}
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2 w-full pt-2">
+              {generatedWaUrl && (
+                <a
+                  href={generatedWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 bg-green-600 hover:bg-green-500 text-white font-semibold py-2.5 px-4 rounded-xl text-sm transition-colors"
+                >
+                  Kirim via WhatsApp ↗
+                </a>
+              )}
+              {generatedSignUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(generatedSignUrl);
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  }}
+                  className="flex-1 bg-slate-800 hover:bg-slate-700 text-white font-medium py-2.5 px-4 rounded-xl text-sm border border-slate-700 transition-colors"
+                >
+                  {copiedLink ? '✓ Tautan Disalin' : 'Salin Tautan'}
+                </button>
+              )}
             </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full mt-2 py-2.5 rounded-xl text-sm font-medium text-slate-300 hover:bg-slate-800 transition-colors"
+            >
+              Tutup & Kembali ke Dashboard
+            </button>
           </div>
         ) : (
           <>

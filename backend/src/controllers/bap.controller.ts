@@ -1,57 +1,118 @@
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, ReputationFlag } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import PDFDocument from 'pdfkit';
 import path from 'path';
 import fs from 'fs';
 import { FRONTEND_URL } from '../config/env';
 import { recordAuditLog } from '../services/audit.service';
+import { createNotification } from '../services/notification.service';
 
 const prisma = new PrismaClient();
 
 // POST /api/bap/init
 export const initBap = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { schedule_id, bap_checklist, signature_pengelola } = req.body;
+    const { schedule_id, bap_checklist, signature_pengelola, violating_vendor_name } = req.body;
+    const actorId = (req as any).user.id;
 
-    if (!schedule_id || !signature_pengelola) {
-      res.status(400).json({ error: 'Data tidak lengkap.' });
+    if (!schedule_id || !signature_pengelola || !bap_checklist) {
+      res.status(400).json({ error: 'Data inspeksi BAP belum lengkap.' });
       return;
     }
 
-    const pengelolaUser = await prisma.users.findUnique({ where: { id: (req as any).user.id } });
-    if (pengelolaUser) {
-      bap_checklist.pengelola_name = pengelolaUser.name;
+    const existingSchedule = await prisma.schedules.findUnique({
+      where: { id: schedule_id },
+      include: { booking: true },
+    });
+
+    if (!existingSchedule) {
+      res.status(404).json({ error: 'Jadwal tidak ditemukan.' });
+      return;
     }
+
+    if (existingSchedule.bap_status === 'COMPLETED') {
+      res.status(400).json({ error: 'BAP untuk jadwal ini sudah selesai dan ditandatangani.' });
+      return;
+    }
+
+    if (existingSchedule.booking.booking_code.startsWith('VIP-')) {
+      res.status(400).json({ error: 'Agenda blokir institusi tidak memerlukan BAP panitia.' });
+      return;
+    }
+
+    const statusKerusakan = bap_checklist.status_kerusakan || 'AMAN';
+    const cleanDetail =
+      typeof bap_checklist.detail_kerusakan === 'string' ? bap_checklist.detail_kerusakan.trim() : '';
+
+    if (statusKerusakan !== 'AMAN' && !cleanDetail) {
+      res.status(400).json({ error: 'Detail kerusakan fisik wajib diisi jika kondisi tidak AMAN.' });
+      return;
+    }
+
+    const cleanViolatingVendor =
+      statusKerusakan !== 'AMAN' && typeof (violating_vendor_name || bap_checklist.violating_vendor_name) === 'string'
+        ? String(violating_vendor_name || bap_checklist.violating_vendor_name).trim() || null
+        : null;
+
+    const pengelolaUser = await prisma.users.findUnique({ where: { id: actorId } });
+    const enrichedChecklist = {
+      ...bap_checklist,
+      status_kerusakan: statusKerusakan,
+      detail_kerusakan: statusKerusakan === 'AMAN' ? null : cleanDetail,
+      violating_vendor_name: cleanViolatingVendor,
+      pengelola_name: pengelolaUser?.name || 'Staf Lapangan',
+      initialized_at: new Date().toISOString(),
+    };
 
     const token = uuidv4();
 
-    const schedule = await prisma.schedules.update({
-      where: { id: schedule_id },
-      data: {
-        bap_status: 'IN_PROGRESS',
-        bap_checklist,
-        signature_pengelola,
-        bap_token: token
-      },
-      include: {
-        booking: true
-      }
+    const schedule = await prisma.$transaction(async (tx) => {
+      const updated = await tx.schedules.update({
+        where: { id: schedule_id },
+        data: {
+          bap_status: 'IN_PROGRESS',
+          bap_checklist: enrichedChecklist,
+          signature_pengelola,
+          bap_token: token,
+        },
+        include: {
+          booking: true,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'INIT_BAP',
+        targetEntity: 'Schedule',
+        targetId: updated.id,
+        newValue: {
+          booking_code: updated.booking.booking_code,
+          status_kerusakan: statusKerusakan,
+          violating_vendor_name: cleanViolatingVendor,
+        },
+        req,
+      });
+
+      return updated;
     });
 
     const signUrl = `${FRONTEND_URL}/bap/sign/${token}`;
-    const waMessage = encodeURIComponent(`Halo Panitia, inspeksi fasilitas telah kami lakukan. Mohon klik tautan berikut untuk meninjau hasil inspeksi dan membubuhkan tanda tangan digital Anda sebagai bukti serah terima (Clear Area): ${signUrl}. Tautan ini kedaluwarsa dalam 2 jam.`);
-    
-    // We expect the frontend to open this URL
-    const waUrl = schedule.booking.whatsapp_number ? `https://wa.me/${schedule.booking.whatsapp_number}?text=${waMessage}` : null;
+    const waMessage = encodeURIComponent(
+      `Halo Panitia ${schedule.booking.event_name}, inspeksi fasilitas telah kami lakukan. Mohon klik tautan berikut untuk meninjau hasil inspeksi dan membubuhkan tanda tangan digital Anda sebagai bukti serah terima (Clear Area): ${signUrl}. Tautan berlaku satu kali hingga BAP selesai ditandatangani.`
+    );
+
+    const waUrl = schedule.booking.whatsapp_number
+      ? `https://wa.me/${schedule.booking.whatsapp_number}?text=${waMessage}`
+      : null;
 
     res.status(200).json({
       message: 'BAP diinisialisasi',
       data: {
         token,
         waUrl,
-        signUrl
-      }
+        signUrl,
+      },
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -115,6 +176,15 @@ export const finalizeBap = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
+    if (schedule.bap_status === 'COMPLETED') {
+      res.status(400).json({ error: 'BAP ini sudah selesai dan ditandatangani.' });
+      return;
+    }
+
+    const checklist: any = schedule.bap_checklist || {};
+    const statusKerusakan = checklist.status_kerusakan || 'AMAN';
+    const violatingVendor = checklist.violating_vendor_name || null;
+
     const updatedSchedule = await prisma.$transaction(async (tx) => {
       const updated = await tx.schedules.update({
         where: { bap_token: token },
@@ -129,21 +199,49 @@ export const finalizeBap = async (req: Request, res: Response): Promise<void> =>
         }
       });
 
+      // Reputation feedback loop: only flag user if damaged and not caused purely by external vendor
+      if ((statusKerusakan === 'RUSAK BERAT' || statusKerusakan === 'RUSAK RINGAN') && !violatingVendor) {
+        const nextFlag =
+          statusKerusakan === 'RUSAK BERAT'
+            ? ReputationFlag.blacklisted
+            : updated.booking.user.reputation_flag === ReputationFlag.blacklisted
+              ? ReputationFlag.blacklisted
+              : ReputationFlag.warning;
+
+        await tx.users.update({
+          where: { id: updated.booking.user_id },
+          data: { reputation_flag: nextFlag },
+        });
+      }
+
       await recordAuditLog(tx, {
         actorId: updated.booking.user_id,
         action: 'SIGN_BAP',
         targetEntity: 'Schedule',
         targetId: updated.id,
         oldValue: { bap_status: 'IN_PROGRESS' },
-        newValue: { bap_status: 'COMPLETED', booking_id: updated.booking_id },
+        newValue: {
+          bap_status: 'COMPLETED',
+          booking_id: updated.booking_id,
+          status_kerusakan: statusKerusakan,
+          violating_vendor_name: violatingVendor,
+        },
         req,
       });
 
       return updated;
     });
 
-    // Notify via WhatsApp (Mock)
-    console.log(`[WhatsApp Mock] Sending BAP completion to ${updatedSchedule.booking.whatsapp_number || updatedSchedule.booking.user.email}. Download endpoint: /api/bap/${updatedSchedule.id}/download`);
+    await createNotification({
+      role_target: 'KASUBDIT',
+      title: statusKerusakan === 'AMAN' ? 'BAP Selesai Ditandatangani' : `Temuan Kerusakan BAP (${statusKerusakan})`,
+      message:
+        statusKerusakan === 'AMAN'
+          ? `BAP ${updatedSchedule.booking.event_name} (${updatedSchedule.venue?.name || 'Gedung'}) selesai dalam kondisi AMAN.`
+          : `BAP ${updatedSchedule.booking.event_name} mencatat kondisi ${statusKerusakan}${violatingVendor ? ` (Vendor: ${violatingVendor})` : ''}.`,
+      action_url: '/admin?view=bookings&status=approved',
+      urgency: statusKerusakan === 'AMAN' ? 'LOW' : 'HIGH',
+    });
 
     res.status(200).json({ message: 'BAP Berhasil diselesaikan.', downloadUrl: `/api/bap/${updatedSchedule.id}/download` });
   } catch (error: any) {
@@ -245,10 +343,9 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
     doc.font('Helvetica').fontSize(10).text(`Nomor: ${bapData.booking.nomor_surat || bapData.booking.booking_code}`, 50, doc.y, { align: 'center', width: 495 });
     doc.moveDown(2);
 
-    const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
     const signedDate = bapData.bap_signed_at ? new Date(bapData.bap_signed_at) : new Date();
-    const formatHari = days[signedDate.getDay()];
-    const formatTanggal = signedDate.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+    const formatHari = signedDate.toLocaleDateString('id-ID', { weekday: 'long', timeZone: 'Asia/Makassar' });
+    const formatTanggal = signedDate.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Makassar' });
 
     const checklist: any = bapData.bap_checklist || {};
     const pengelolaName = checklist.pengelola_name || 'Staf Lapangan';
@@ -266,6 +363,9 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
     doc.text(`• Status Fasilitas: ${statusKerusakan}`, { indent: 20 });
     if (checklist.detail_kerusakan) {
       doc.text(`• Detail Kerusakan Fisik: ${checklist.detail_kerusakan}`, { indent: 20 });
+    }
+    if (checklist.violating_vendor_name) {
+      doc.text(`• Pihak Penanggung Jawab Logistik: Vendor ${checklist.violating_vendor_name}`, { indent: 20 });
     }
     
     doc.moveDown(1.5);
@@ -302,7 +402,7 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
 
     doc.moveDown(4);
     doc.font('Helvetica-Oblique').fontSize(8)
-       .text(`Ditandatangani digital pada: ${signedDate.toLocaleString('id-ID')}`, 50, doc.y, { align: 'center', width: 495 });
+       .text(`Ditandatangani digital pada: ${signedDate.toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA`, 50, doc.y, { align: 'center', width: 495 });
 
     doc.end();
   } catch (error: any) {

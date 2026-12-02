@@ -121,10 +121,10 @@ export default function GatepassModal({ schedule, onClose }: { schedule: any, on
                         <td className="py-4 pr-4 text-right">
                           <div className="flex flex-col items-end gap-1">
                             <span className="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded flex items-center gap-1 border border-slate-700/50">
-                              <span className="text-blue-500 font-bold">Masuk:</span> {new Date(vendor.loading_start).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })}
+                              <span className="text-blue-500 font-bold">Masuk:</span> {new Date(vendor.loading_start).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Makassar' })} WITA
                             </span>
                             <span className="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded flex items-center gap-1 border border-slate-700/50">
-                              <span className="text-red-500 font-bold">Keluar:</span> {new Date(vendor.unloading_end).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })}
+                              <span className="text-red-500 font-bold">Keluar:</span> {new Date(vendor.unloading_end).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Makassar' })} WITA
                             </span>
                           </div>
                         </td>

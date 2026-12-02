@@ -145,6 +145,14 @@ export default function BapSignPage() {
                   </p>
                 </div>
               )}
+              {checklist.violating_vendor_name && (
+                <div className="pt-2">
+                  <span className="block text-xs text-slate-500 mb-1">Pihak Penanggung Jawab Logistik:</span>
+                  <p className="text-sm text-amber-300 bg-amber-950/30 p-3 rounded-lg border border-amber-900/40">
+                    Vendor: {checklist.violating_vendor_name}
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </div>

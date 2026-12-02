@@ -4,46 +4,84 @@ import { Request, Response } from 'express';
 const prisma = new PrismaClient();
 
 // GET /api/operations/daily-roster
-// Fetch APPROVED bookings where start_time is in the next 0-48 hours
+// Fetch APPROVED bookings across scopes: upcoming (7 days), pending_bap, completed_bap
 export const getDailyRoster = async (req: Request, res: Response): Promise<void> => {
   try {
+    const scope = String(req.query.scope || 'upcoming');
     const now = new Date();
-    // 7 days from now (diperluas sementara dari 48 jam untuk keperluan testing)
-    const next48Hours = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const next7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-    const schedules = await prisma.schedules.findMany({
-      where: {
-        booking: {
-          status: BookingStatus.approved,
-        },
-        end_time: {
-          gte: now,
-        },
-        start_time: {
-          lte: next48Hours,
-        },
+    const upcomingWhere = {
+      booking: { status: BookingStatus.approved },
+      end_time: { gte: now },
+      start_time: { lte: next7Days },
+    };
+
+    const pendingBapWhere = {
+      booking: {
+        status: BookingStatus.approved,
+        booking_code: { not: { startsWith: 'VIP-' } },
       },
-      include: {
-        venue: true,
-        booking: {
-          include: {
-            user: {
-              select: { name: true, department_or_faculty: true, reputation_flag: true }
-            },
-            inventories: {
-              include: { inventory: true }
-            },
-            vendors: true,
-            inspectionReport: true
-          }
-        }
+      bap_status: { not: 'COMPLETED' as const },
+      start_time: { lte: now },
+    };
+
+    const completedBapWhere = {
+      booking: {
+        status: BookingStatus.approved,
+        booking_code: { not: { startsWith: 'VIP-' } },
       },
-      orderBy: {
-        start_time: 'asc'
-      }
+      bap_status: 'COMPLETED' as const,
+    };
+
+    const activeWhere =
+      scope === 'pending_bap'
+        ? pendingBapWhere
+        : scope === 'completed_bap'
+          ? completedBapWhere
+          : upcomingWhere;
+
+    const [schedules, upcomingCount, pendingBapCount, completedBapCount] = await Promise.all([
+      prisma.schedules.findMany({
+        where: activeWhere,
+        include: {
+          venue: true,
+          booking: {
+            include: {
+              user: {
+                select: { name: true, role: true, department_or_faculty: true, reputation_flag: true },
+              },
+              inventories: {
+                include: { inventory: true },
+              },
+              vendors: true,
+              inspectionReport: true,
+            },
+          },
+        },
+        orderBy: {
+          start_time: scope === 'completed_bap' ? 'desc' : 'asc',
+        },
+        take: scope === 'completed_bap' ? 50 : undefined,
+      }),
+      prisma.schedules.count({ where: upcomingWhere }),
+      prisma.schedules.count({ where: pendingBapWhere }),
+      prisma.schedules.count({ where: completedBapWhere }),
+    ]);
+
+    const enriched = schedules.map((s) => ({
+      ...s,
+      is_quick_block: s.booking?.booking_code?.startsWith('VIP-') || false,
+    }));
+
+    res.status(200).json({
+      data: enriched,
+      summary: {
+        upcoming: upcomingCount,
+        pending_bap: pendingBapCount,
+        completed_bap: completedBapCount,
+      },
     });
-
-    res.status(200).json({ data: schedules });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -53,7 +91,9 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
 // Get all available inventories
 export const getInventories = async (req: Request, res: Response): Promise<void> => {
   try {
-    const inventories = await prisma.inventories.findMany();
+    const inventories = await prisma.inventories.findMany({
+      orderBy: { item_name: 'asc' },
+    });
     res.status(200).json({ data: inventories });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -61,13 +101,23 @@ export const getInventories = async (req: Request, res: Response): Promise<void>
 };
 
 // POST /api/operations/inventories/allocate
-// Allocate extra inventory to a booking
+// Allocate or clear extra inventory to a booking
 export const allocateInventory = async (req: Request, res: Response): Promise<void> => {
   try {
     const { booking_id, inventory_id, quantity } = req.body;
+    const parsedQty = Number(quantity);
 
-    if (!booking_id || !inventory_id || !quantity) {
-      res.status(400).json({ error: 'Data booking_id, inventory_id, dan quantity wajib diisi.' });
+    if (!booking_id || !inventory_id || quantity === undefined || quantity === null || !Number.isInteger(parsedQty) || parsedQty < 0) {
+      res.status(400).json({ error: 'Data booking_id, inventory_id, dan jumlah (>= 0) yang valid wajib diisi.' });
+      return;
+    }
+
+    // Jika jumlah = 0, hapus alokasi yang ada
+    if (parsedQty === 0) {
+      await prisma.bookingInventories.deleteMany({
+        where: { booking_id, inventory_id },
+      });
+      res.status(200).json({ message: 'Alokasi inventaris dibatalkan (0 unit).' });
       return;
     }
 
@@ -78,12 +128,6 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    // Ambil semua peminjaman barang ini yang overlap dengan jadwal booking saat ini.
-    // Untuk sederhana (dan mengurangi query kompleks), kita ambil total dipinjam dari Bookings yang Approved.
-    // Dalam implementasi nyata, kita harus cek overlap Schedule.
-    
-    // Namun instruksi cukup: total_quantity dikurangi SUM(quantity_borrowed) pada rentang time-slot yang sama.
-    // Mari kita sederhanakan: ambil Booking yg dituju untuk tau rentang waktu acara utamanya
     const targetBooking = await prisma.bookings.findUnique({
       where: { id: booking_id },
       include: { schedules: true }
@@ -98,9 +142,10 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
     const mainSchedule = targetBooking.schedules.find(s => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday') || targetBooking.schedules[0];
     const { start_time, end_time } = mainSchedule;
 
-    // Cari booking lain yang menggunakan inventory ini pada waktu yang overlap
+    // Cari booking LAIN yang menggunakan inventory ini pada waktu yang overlap (kecualikan booking ini sendiri)
     const overlappingBookings = await prisma.schedules.findMany({
       where: {
+        booking_id: { not: booking_id },
         booking: {
           status: BookingStatus.approved,
           inventories: {
@@ -120,7 +165,6 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
     });
 
     let totalBorrowed = 0;
-    // Hindari double count jika satu booking punya banyak schedule yang overlap
     const seenBookingIds = new Set<string>();
     for (const schedule of overlappingBookings) {
       if (!seenBookingIds.has(schedule.booking_id)) {
@@ -131,7 +175,7 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
     }
 
     const availableStock = inventory.total_quantity - totalBorrowed;
-    if (quantity > availableStock) {
+    if (parsedQty > availableStock) {
       res.status(400).json({ error: `Stok tidak mencukupi pada rentang waktu ini. Sisa stok riil: ${availableStock}` });
       return;
     }
@@ -142,12 +186,12 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
         booking_id_inventory_id: { booking_id, inventory_id }
       },
       update: {
-        quantity_borrowed: quantity
+        quantity_borrowed: parsedQty
       },
       create: {
         booking_id,
         inventory_id,
-        quantity_borrowed: quantity
+        quantity_borrowed: parsedQty
       }
     });
 

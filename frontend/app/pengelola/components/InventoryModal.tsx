@@ -32,8 +32,8 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
   };
 
   const handleAllocate = async (inventory_id: string) => {
-    const qty = allocations[inventory_id] || 0;
-    if (qty <= 0) return;
+    const qty = allocations[inventory_id] ?? 0;
+    if (qty < 0) return;
 
     setSaving(true);
     setError('');
@@ -53,7 +53,7 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
       if (!res.ok) {
         setError(data.error || 'Gagal mengalokasikan inventaris.');
       } else {
-        setSuccessMsg('Inventaris berhasil diperbarui!');
+        setSuccessMsg(data.message || 'Inventaris berhasil diperbarui!');
         setTimeout(() => setSuccessMsg(''), 3000);
       }
     } catch (err) {
