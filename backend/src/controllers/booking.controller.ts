@@ -6,7 +6,7 @@ import PDFDocument from 'pdfkit-table';
 import QRCode from 'qrcode';
 import { format } from 'date-fns';
 import { id as localeId } from 'date-fns/locale';
-import { PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
+import { FRONTEND_URL, PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
 import { deleteUnreferencedProposalDocs } from '../utils/proposalStorage';
 
 const prisma = new PrismaClient();
@@ -1068,64 +1068,131 @@ export const getBookingDocument = async (req: Request, res: Response): Promise<v
   }
 };
 
+function resolveUnhasLogoPath(): string | null {
+  const candidates = [
+    path.resolve(__dirname, '../../assets/images/logo-unhas.png'),
+    path.resolve(__dirname, '../../assets/logo-unhas.png'),
+    path.resolve(process.cwd(), 'backend/assets/images/logo-unhas.png'),
+    path.resolve(process.cwd(), 'assets/images/logo-unhas.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function formatPdfWitaDate(value: string | Date): string {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Asia/Makassar',
+  });
+}
+
+function formatPdfWitaTime(value: string | Date): string {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Makassar',
+  });
+}
+
+function formatPdfWitaDateTimeShort(value: string | Date): string {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  return `${d.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    timeZone: 'Asia/Makassar',
+  })} ${formatPdfWitaTime(d)} WITA`;
+}
+
+function getFallbackInstansiLabel(role?: string | null): string {
+  switch (role) {
+    case 'umum_komersial':
+      return 'Eksternal / Event Organizer';
+    case 'internal_institusi':
+      return 'Unit Internal Universitas Hasanuddin';
+    case 'fakultas':
+      return 'Fakultas / Unit Kerja Unhas';
+    case 'mahasiswa':
+      return 'Organisasi Mahasiswa Unhas';
+    default:
+      return '-';
+  }
+}
+
 const drawKopSurat = (doc: any) => {
-  const startY = 50;
+  const startY = 45;
   const marginX = 50;
   const docWidth = 595.28; // Lebar A4
   const endX = docWidth - marginX;
 
   // 1. Render Logo (Blok Kiri)
-  try {
-    // Path logo harus sesuai dengan direktori aset di peladen
-    doc.image('assets/images/logo-unhas.png', marginX, startY, { width: 60 });
-  } catch (e) {
-    // Fallback jika tidak ada logo
+  const logoPath = resolveUnhasLogoPath();
+  if (logoPath) {
+    try {
+      doc.image(logoPath, marginX, startY, { width: 58 });
+    } catch {
+      // Fallback jika gagal membaca gambar
+    }
   }
 
   // 2. Render Identitas (Blok Tengah-Kiri)
-  const textStartX = marginX + 70 + 15; // 135
-  const textStartY = startY + 18; // Turun agar sejajar tengah dengan logo dan merapatkan space bawah
-  
-  doc.font('Helvetica').fontSize(11).fillColor('#000000');
-  doc.text('KEMENTERIAN PENDIDIKAN TINGGI, SAINS,', textStartX, textStartY, { width: 300, align: 'left' });
-  doc.text('DAN TEKNOLOGI', textStartX, doc.y, { width: 300, align: 'left' });
-  
-  doc.font('Helvetica-Bold').fontSize(15);
-  doc.text('UNIVERSITAS HASANUDDIN', textStartX, doc.y, { width: 300, align: 'left' });
+  const textStartX = marginX + 70;
+  const textStartY = startY + 8;
+
+  doc.font('Helvetica').fontSize(10.5).fillColor('#000000');
+  doc.text('KEMENTERIAN PENDIDIKAN TINGGI, SAINS,', textStartX, textStartY, { width: 250, align: 'left' });
+  doc.text('DAN TEKNOLOGI', textStartX, doc.y, { width: 250, align: 'left' });
+
+  doc.font('Helvetica-Bold').fontSize(14);
+  doc.text('UNIVERSITAS HASANUDDIN', textStartX, doc.y, { width: 250, align: 'left' });
 
   // 3. Render Alamat (Blok Kanan)
-  const addressStartX = 350;
-  const addressWidth = endX - addressStartX; // 195.28
-  
-  doc.font('Helvetica').fontSize(9);
+  const addressStartX = 355;
+  const addressWidth = endX - addressStartX;
+
+  doc.font('Helvetica').fontSize(8.5);
   doc.text('Jalan Perintis Kemerdekaan Km. 10', addressStartX, textStartY, { width: addressWidth, align: 'right' });
   doc.text('Tamalanrea, Makassar 90245', addressStartX, doc.y, { width: addressWidth, align: 'right' });
   doc.text('e-mail: office@unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
   doc.text('Laman: www.unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
 
-  // 4. Render Garis Pembatas (Separator)
-  const lineY = startY + 75; // Menurun dari elemen terbawah
-  // Garis horizontal telah dihapus sesuai permintaan
+  // 4. Render Garis Pembatas Ganda Resmi Tata Naskah Dinas
+  const lineY = startY + 68;
+  doc.moveTo(marginX, lineY).lineTo(endX, lineY).lineWidth(2).stroke('#000000');
+  doc.moveTo(marginX, lineY + 3).lineTo(endX, lineY + 3).lineWidth(0.8).stroke('#000000');
 
-  // Reset ketebalan garis dan beri ruang bernapas sebelum isi konten
-  doc.lineWidth(1);
-  doc.y = lineY + 20; // Pindahkan kursor ke bawah garis batas untuk konten utama
+  doc.lineWidth(1).fillColor('#000000');
+  doc.y = lineY + 22;
 };
 
 // Generate PDF
 export const getPdfBooking = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = req.params.id;
-    // ensure user owns it (or is kasubdit)
     const user = (req as any).user;
-    
-    const booking = await prisma.bookings.findUnique({ /* as any */
+
+    const booking = (await prisma.bookings.findUnique({
       where: { id: id as string },
-      include: { user: true, schedules: true, vendors: true }}) as any;
-    
+      include: {
+        user: true,
+        schedules: {
+          include: { venue: { select: { id: true, name: true } } },
+          orderBy: { start_time: 'asc' },
+        },
+        vendors: true,
+      },
+    })) as any;
+
     const sopSetting = await prisma.settings.findUnique({ where: { key: 'sop_text' } });
     const sopText = sopSetting ? sopSetting.value : 'SOP tidak tersedia.';
-    
+
     if (!booking) {
       res.status(404).json({ error: 'Data tidak ditemukan.' });
       return;
@@ -1146,179 +1213,236 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
     res.setHeader('Content-Disposition', `attachment; filename="Surat_Izin_${booking.booking_code}.pdf"`);
     doc.pipe(res);
 
-    // Tahap 1: Standardisasi Identitas Institusi (Kop Surat)
+    // Kop Surat
     drawKopSurat(doc);
-    
-    // Tahap 3: Restrukturisasi Tata Letak Isi Surat (Body Layout)
-    doc.fontSize(14).font('Helvetica-Bold').text('SURAT IZIN PENGGUNAAN FASILITAS', 50, 160, { align: 'center' });
-    doc.fontSize(11).font('Helvetica').text(`Nomor: ${booking.nomor_surat || booking.booking_code}`, 50, doc.y, { align: 'center' });
-    doc.moveDown(2.5);
 
-    doc.fontSize(11).font('Helvetica').text('Berdasarkan evaluasi sistem Baruga Reserve dan persetujuan Pimpinan, dengan ini memberikan izin kepada:', 50, doc.y, { align: 'justify' });
-    doc.moveDown(1);
-    
-    // Tahap 2: Sanitasi Data (Null Value Resolution)
-    const instansi = booking.user.department_or_faculty ? booking.user.department_or_faculty : '-';
-    
-    // Tahap 2: Penyelarasan Tabel (Absolute X)
-    const labelX = 70;
-    const colonX = 200;
-    const valueX = 215;
-    let startY = doc.y;
+    // Judul & Nomor Surat
+    doc.fontSize(13.5).font('Helvetica-Bold').text('SURAT IZIN PENGGUNAAN FASILITAS', 50, doc.y + 4, { align: 'center', width: 495 });
+    doc.fontSize(10.5).font('Helvetica').text(`Nomor: ${booking.nomor_surat || booking.booking_code}`, 50, doc.y + 2, { align: 'center', width: 495 });
+    doc.moveDown(1.8);
 
-    doc.text('Nama Pemohon', labelX, startY);
-    doc.text(':', colonX, startY);
-    doc.text(booking.user.name, valueX, startY);
-    
-    startY += 20;
-    doc.text('Asal Instansi', labelX, startY);
-    doc.text(':', colonX, startY);
-    doc.text(instansi, valueX, startY);
-    
-    startY += 30;
-    doc.text('Untuk menggunakan fasilitas Gedung Baruga A.P. Pettarani untuk kegiatan:', 50, startY);
-    
-    startY += 25;
-    doc.text('Nama Acara', labelX, startY);
-    doc.text(':', colonX, startY);
-    doc.text(booking.event_name, valueX, startY);
+    doc.fontSize(10.5).font('Helvetica').text(
+      'Berdasarkan evaluasi sistem Baruga Reserve dan persetujuan Pimpinan, dengan ini memberikan izin kepada:',
+      50,
+      doc.y,
+      { align: 'justify', width: 495 }
+    );
+    doc.moveDown(0.8);
 
-    // Tahap 2: Granularitas Waktu
+    const instansi =
+      booking.user?.department_or_faculty && String(booking.user.department_or_faculty).trim()
+        ? String(booking.user.department_or_faculty).trim()
+        : getFallbackInstansiLabel(booking.user?.role);
+
+    const venueNames = Array.from(
+      new Set(
+        (booking.schedules || [])
+          .map((s: any) => s?.venue?.name)
+          .filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0)
+      )
+    );
+    const venueDisplay = venueNames.length > 0 ? venueNames.join(', ') : 'Gedung Baruga A.P. Pettarani';
+
+    const labelX = 65;
+    const colonX = 205;
+    const valueX = 218;
+    const valueWidth = 327;
+
+    const writeFieldRow = (label: string, value: string, extraGap = 5) => {
+      const y = doc.y;
+      doc.font('Helvetica').fontSize(10.5).text(label, labelX, y, { width: colonX - labelX - 5 });
+      doc.text(':', colonX, y);
+      doc.text(value, valueX, y, { width: valueWidth });
+      doc.y = Math.max(doc.y, y + 14) + extraGap;
+    };
+
+    writeFieldRow('Nama Pemohon', booking.user?.name || '-');
+    writeFieldRow('Asal Instansi', instansi);
+
+    doc.moveDown(0.6);
+    doc.font('Helvetica').fontSize(10.5).text(
+      `Untuk menggunakan fasilitas ${venueDisplay} dengan rincian kegiatan sebagai berikut:`,
+      50,
+      doc.y,
+      { align: 'justify', width: 495 }
+    );
+    doc.moveDown(0.8);
+
+    writeFieldRow('Nama Acara', booking.event_name || '-');
+    writeFieldRow('Fasilitas', venueDisplay);
+    writeFieldRow('ID Tiket', booking.booking_code || '-');
+
+    // Jadwal Gladi & Hari H (WITA eksplisit)
     const gladi = booking.schedules.find((s: any) => s.usage_type === 'gladi_timeslot');
-    const mainSchedules = booking.schedules.filter((s: any) => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday');
+    const mainSchedules = booking.schedules.filter(
+      (s: any) => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday'
+    );
     mainSchedules.sort((a: any, b: any) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime());
 
-    startY += 20;
-    const teksGladi = gladi 
-      ? `${format(new Date(gladi.start_time), 'dd MMMM yyyy', { locale: localeId })} (${format(new Date(gladi.start_time), 'HH:mm')} - ${format(new Date(gladi.end_time), 'HH:mm')} WITA)`
-      : "Tidak Ada / Persiapan di Hari H";
-    doc.text('Jadwal Gladi', labelX, startY);
-    doc.text(':', colonX, startY);
-    doc.text(teksGladi, valueX, startY);
-    
-    if (mainSchedules.length > 0 || (booking as any).event_start_date) {
-      startY += 20;
-      const actualStart = (booking as any).actual_event_start || '08:00';
-      const actualEnd = (booking as any).actual_event_end || '17:00';
-      
-      let startD = mainSchedules.length > 0 ? new Date(mainSchedules[0].start_time) : new Date((booking as any).event_start_date);
-      let endD = mainSchedules.length > 0 ? new Date(mainSchedules[mainSchedules.length - 1].start_time) : ((booking as any).event_end_date ? new Date((booking as any).event_end_date) : startD);
+    const teksGladi = gladi
+      ? `${formatPdfWitaDate(gladi.start_time)} (${formatPdfWitaTime(gladi.start_time)} - ${formatPdfWitaTime(gladi.end_time)} WITA)`
+      : 'Tidak Ada / Persiapan di Hari H';
+    writeFieldRow('Jadwal Gladi', teksGladi);
 
-      const isSameDay = startD.toDateString() === endD.toDateString();
-      let hariHStr = '';
-      if (isSameDay) {
-        hariHStr = `${format(startD, 'dd MMMM yyyy', { locale: localeId })} (Blokir Penuh) | Acara: ${actualStart} - ${actualEnd} WITA`;
-      } else {
-        hariHStr = `${format(startD, 'dd MMMM yyyy', { locale: localeId })} s/d ${format(endD, 'dd MMMM yyyy', { locale: localeId })} (${actualStart} - ${actualEnd} WITA)`;
-      }
+    if (mainSchedules.length > 0 || booking.event_start_date) {
+      const actualStart = booking.actual_event_start || '08:00';
+      const actualEnd = booking.actual_event_end || '17:00';
 
-      doc.text('Jadwal Hari H', labelX, startY);
-      doc.text(':', colonX, startY);
-      doc.text(hariHStr, valueX, startY);
+      const startD = mainSchedules.length > 0 ? new Date(mainSchedules[0].start_time) : new Date(booking.event_start_date);
+      const endD =
+        mainSchedules.length > 0
+          ? new Date(mainSchedules[mainSchedules.length - 1].start_time)
+          : booking.event_end_date
+            ? new Date(booking.event_end_date)
+            : startD;
+
+      const isSameDay = extractWitaDateStr(startD) === extractWitaDateStr(endD);
+      const hariHStr = isSameDay
+        ? `${formatPdfWitaDate(startD)} (Blokir Penuh) | Acara: ${actualStart} - ${actualEnd} WITA`
+        : `${formatPdfWitaDate(startD)} s/d ${formatPdfWitaDate(endD)} (${actualStart} - ${actualEnd} WITA)`;
+
+      writeFieldRow('Jadwal Hari H', hariHStr);
     }
 
-    // Tahap 3: Injeksi Visibilitas Logistik
+    // Sinkronisasi Status Logistik Eksternal (Halaman 1 <-> Lampiran I)
     const hasLogistik = booking.vendors && booking.vendors.length > 0;
-    startY += 20;
-    doc.text('Izin Logistik Eksternal', labelX, startY);
-    doc.text(':', colonX, startY);
+    const extStatus = booking.external_logistics_status;
+    let logisticsSummary = 'TIDAK MENGGUNAKAN VENDOR EKSTERNAL';
     if (hasLogistik) {
-      doc.text('DIIZINKAN (Sesuai SOP Sekuensial Waktu Loading)', valueX, startY);
-    } else {
-      doc.text('TIDAK ADA / TIDAK DIIZINKAN', valueX, startY);
+      logisticsSummary = `DIIZINKAN (${booking.vendors.length} vendor — Lihat Lampiran I)`;
+    } else if (extStatus === 'pending') {
+      logisticsSummary = 'TERTUNDA (Menunggu Pengisian Data Vendor Maks. H-3)';
+    } else if (extStatus === 'rejected') {
+      logisticsSummary = 'DITOLAK / DITANGGUHKAN (Melewati Batas H-3)';
     }
+    writeFieldRow('Izin Logistik Eksternal', logisticsSummary);
 
-    startY += 40;
-    doc.text('Ketentuan: Seluruh tata tertib dan mitigasi risiko berlaku sesuai kesepakatan sistem Baruga Reserve.', 50, startY, { align: 'justify' });
-    
-    // Tahap 3: Tititimangsa
-    startY += 40;
-    const currentFormattedDate = format(new Date(), 'dd MMMM yyyy', { locale: localeId });
-    doc.text(`Makassar, ${currentFormattedDate}`, 350, startY);
+    doc.moveDown(1);
+    doc.fontSize(10).font('Helvetica').text(
+      'Ketentuan: Seluruh tata tertib, batas kapasitas fasilitas, dan mitigasi risiko berlaku sesuai Standar Operasional Prosedur (Lampiran II) sistem Baruga Reserve.',
+      50,
+      doc.y,
+      { align: 'justify', width: 495 }
+    );
 
-    // Tahap 4: Blok Otorisasi Digital
-    startY += 20;
-    doc.text('Kepala Subdirektorat Tata Usaha Rumah Tangga dan Keprotokolan,', 350, startY, { width: 200, align: 'left' });
+    // Titimangsa & Blok Otorisasi Digital (WITA)
+    doc.moveDown(1.8);
+    const signBlockX = 325;
+    const signBlockWidth = 220;
+    const currentFormattedDate = formatPdfWitaDate(new Date());
+    doc.fontSize(10.5).text(`Makassar, ${currentFormattedDate}`, signBlockX, doc.y, { width: signBlockWidth });
+    doc.moveDown(0.4);
+    doc.text('Kepala Subdirektorat Tata Usaha Rumah Tangga dan Keprotokolan,', signBlockX, doc.y, {
+      width: signBlockWidth,
+      align: 'left',
+    });
 
-    // QR Code Generation
-    const trackUrl = `https://baruga.unhas.ac.id/verify/${booking.booking_code}`;
-    const qrBuffer = await QRCode.toBuffer(trackUrl, { width: 80 });
-    
-    // Posisikan QR di bawah teks jabatan yang mungkin ter-wrap
-    startY = doc.y + 5;
-    doc.image(qrBuffer, 370, startY, { width: 80 });
+    // QR Code Verification -> Real /track/:code endpoint
+    const cleanFrontendUrl = FRONTEND_URL.replace(/\/$/, '');
+    const trackUrl = `${cleanFrontendUrl}/track/${encodeURIComponent(booking.booking_code)}`;
+    const qrBuffer = await QRCode.toBuffer(trackUrl, { width: 82 });
 
-    // Klausul Keabsahan Digital
-    doc.fontSize(8).font('Helvetica-Oblique').text('Dokumen ini diterbitkan secara otomatis oleh sistem Baruga Reserve dan telah disetujui secara elektronik oleh Kepala Subdirektorat Tata Usaha Rumah Tangga dan Keprotokolan Universitas Hasanuddin.', 50, doc.page.height - 70, { align: 'center', width: doc.page.width - 100 });
+    const qrY = doc.y + 8;
+    doc.image(qrBuffer, signBlockX + 12, qrY, { width: 78 });
+    doc.fontSize(7.5).font('Helvetica-Oblique').fillColor('#475569').text(
+      'Pindai QR untuk verifikasi\nkeabsahan dokumen',
+      signBlockX + 98,
+      qrY + 24,
+      { width: 120 }
+    );
+    doc.fillColor('#000000');
 
-    // TAHAP 1: Logika Kondisional & Inisiasi Halaman Baru
-    if (hasLogistik || booking.external_logistics_status === 'rejected' || booking.external_logistics_status === 'pending') {
+    // Klausul Keabsahan Digital Footer
+    doc.fontSize(8).font('Helvetica-Oblique').text(
+      'Dokumen ini diterbitkan secara otomatis oleh sistem Baruga Reserve dan telah disetujui secara elektronik oleh Kepala Subdirektorat Tata Usaha Rumah Tangga dan Keprotokolan Universitas Hasanuddin.',
+      50,
+      doc.page.height - 65,
+      { align: 'center', width: doc.page.width - 100 }
+    );
+
+    // LAMPIRAN I: Manifesto Logistik
+    if (hasLogistik || extStatus === 'rejected' || extStatus === 'pending') {
       doc.addPage();
-      
-      // TAHAP 2: Pembuatan Header Identitas Lampiran
       drawKopSurat(doc);
-      
-      doc.fontSize(12).font('Helvetica-Bold').text('LAMPIRAN I: MANIFESTO LOGISTIK & GATEPASS VENDOR', 50, doc.y, { align: 'center' });
-      doc.fontSize(10).font('Helvetica').text(`Nomor Registrasi: ${booking.booking_code}`, 50, doc.y, { align: 'center' });
-      doc.moveDown(3);
 
-      if (booking.external_logistics_status === 'rejected') {
-        doc.fontSize(14).fillColor('red').text('IZIN LOGISTIK EKSTERNAL: DITOLAK (Melewati Batas Waktu H-3)', 50, doc.y, { align: 'center' });
-        doc.fillColor('black');
-        doc.moveDown(2);
-        doc.fontSize(10).text('Pemohon gagal melengkapi daftar manifes logistik hingga batas waktu H-3. Akses kendaraan vendor ditangguhkan.', 50, doc.y, { align: 'center' });
-      } else if (booking.external_logistics_status === 'pending') {
-        doc.fontSize(14).fillColor('orange').text('IZIN LOGISTIK EKSTERNAL: TERTUNDA (Menunggu Data Vendor)', 50, doc.y, { align: 'center' });
-        doc.fillColor('black');
-        doc.moveDown(2);
-        doc.fontSize(10).text('Pemohon belum melengkapi daftar manifes logistik. Akses kendaraan vendor masih ditangguhkan.', 50, doc.y, { align: 'center' });
-      } else {
-
-      // TAHAP 3: Konstruksi Tabel Kertas Kerja
-      const table = {
-        headers: [
-          { label: "Kategori", property: 'category', width: 80, renderer: null },
-          { label: "Nama Vendor & PIC", property: 'vendor', width: 160, renderer: null },
-          { label: "Jadwal Masuk & Keluar", property: 'schedule', width: 140, renderer: null },
-          { label: "Paraf & Jam Tiba Aktual", property: 'paraf', width: 115, renderer: null }
-        ],
-        datas: booking.vendors.map((v: any) => ({
-          category: v.vendor_category,
-          vendor: `${v.vendor_name}\nPIC: ${v.pic_name}\n(${v.pic_phone})`,
-          schedule: `Masuk: ${format(new Date(v.loading_start), 'dd/MM/yyyy HH:mm')}\nKeluar: ${format(new Date(v.unloading_end), 'dd/MM/yyyy HH:mm')}`,
-          paraf: ''
-        }))
-      };
-
-      await (doc as any).table(table, { 
-        prepareHeader: () => doc.font('Helvetica-Bold').fontSize(10), 
-        prepareRow: () => doc.font('Helvetica').fontSize(9)
-      });
-
-      // TAHAP 4: Injeksi Klausul Keamanan
-      doc.moveDown(2);
-      const boxY = doc.y;
-      doc.rect(50, boxY, 495, 60).stroke();
-      doc.fontSize(9).font('Helvetica-Oblique').text(
-        'Peringatan Keamanan: Satuan Pengamanan (Satpam) dan Pengelola Baruga A.P. Pettarani Universitas Hasanuddin memiliki kewenangan penuh untuk menolak akses masuk logistik apabila identitas PIC/Vendor tidak sesuai dengan manifesto ini, atau apabila armada vendor tiba sebelum Jendela Waktu Masuk (Loading) yang telah ditetapkan oleh sistem.',
-        60, boxY + 10, { width: 475, align: 'justify' }
+      doc.fontSize(12).font('Helvetica-Bold').text('LAMPIRAN I: MANIFESTO LOGISTIK & GATEPASS VENDOR', 50, doc.y, { align: 'center', width: 495 });
+      doc.fontSize(9.5).font('Helvetica').text(
+        `Nomor Surat: ${booking.nomor_surat || '-'} | ID Tiket: ${booking.booking_code} | Acara: ${booking.event_name}`,
+        50,
+        doc.y + 3,
+        { align: 'center', width: 495 }
       );
+      doc.moveDown(2.2);
+
+      if (extStatus === 'rejected') {
+        doc.fontSize(13).font('Helvetica-Bold').fillColor('red').text('IZIN LOGISTIK EKSTERNAL: DITOLAK (Melewati Batas Waktu H-3)', 50, doc.y, { align: 'center', width: 495 });
+        doc.fillColor('black');
+        doc.moveDown(1.5);
+        doc.fontSize(10).font('Helvetica').text(
+          'Pemohon belum melengkapi daftar manifes logistik hingga batas waktu H-3. Akses kendaraan vendor tidak diizinkan memasuki area loading.',
+          50,
+          doc.y,
+          { align: 'center', width: 495 }
+        );
+      } else if (extStatus === 'pending') {
+        doc.fontSize(13).font('Helvetica-Bold').fillColor('#b45309').text('IZIN LOGISTIK EKSTERNAL: TERTUNDA (Menunggu Data Vendor)', 50, doc.y, { align: 'center', width: 495 });
+        doc.fillColor('black');
+        doc.moveDown(1.5);
+        doc.fontSize(10).font('Helvetica').text(
+          'Pemohon belum melengkapi daftar manifes vendor eksternal. Silakan lengkapi data vendor melalui menu Ruang Kerja Saya (maks. H-3), lalu unduh ulang Surat Izin ini agar daftar Gatepass Vendor tercantum.',
+          50,
+          doc.y,
+          { align: 'center', width: 495 }
+        );
+      } else {
+        const table = {
+          headers: [
+            { label: 'Kategori', property: 'category', width: 80, renderer: null },
+            { label: 'Nama Vendor & PIC', property: 'vendor', width: 155, renderer: null },
+            { label: 'Jadwal Masuk & Keluar (WITA)', property: 'schedule', width: 150, renderer: null },
+            { label: 'Paraf & Jam Tiba Aktual', property: 'paraf', width: 110, renderer: null },
+          ],
+          datas: booking.vendors.map((v: any) => ({
+            category: String(v.vendor_category || '').replace(/_/g, ' '),
+            vendor: `${v.vendor_name}\nPIC: ${v.pic_name}\n(${v.pic_phone})`,
+            schedule: `Masuk: ${formatPdfWitaDateTimeShort(v.loading_start)}\nKeluar: ${formatPdfWitaDateTimeShort(v.unloading_end)}`,
+            paraf: '',
+          })),
+        };
+
+        await (doc as any).table(table, {
+          prepareHeader: () => doc.font('Helvetica-Bold').fontSize(9.5),
+          prepareRow: () => doc.font('Helvetica').fontSize(8.5),
+        });
+
+        doc.moveDown(2);
+        const boxY = doc.y;
+        doc.rect(50, boxY, 495, 60).stroke();
+        doc.fontSize(9).font('Helvetica-Oblique').text(
+          'Peringatan Keamanan: Satuan Pengamanan (Satpam) dan Pengelola Baruga A.P. Pettarani Universitas Hasanuddin memiliki kewenangan penuh untuk menolak akses masuk logistik apabila identitas PIC/Vendor tidak sesuai dengan manifesto ini, atau apabila armada vendor tiba sebelum Jendela Waktu Masuk (Loading) yang telah ditetapkan oleh sistem.',
+          60,
+          boxY + 10,
+          { width: 475, align: 'justify' }
+        );
       }
     }
 
-    // TAHAP Tambahan: Lampiran II (SOP dan Deklarasi)
+    // LAMPIRAN II: SOP dan Deklarasi
     doc.addPage();
-    
-    // Header Lampiran
     drawKopSurat(doc);
-    
-    doc.fontSize(12).font('Helvetica-Bold').text('LAMPIRAN II: STANDAR OPERASIONAL PROSEDUR & DEKLARASI PERSETUJUAN', 50, doc.y, { align: 'center' });
-    doc.fontSize(10).font('Helvetica').text(`Nomor Registrasi: ${booking.booking_code}`, 50, doc.y, { align: 'center' });
-    doc.moveDown(3);
 
-    doc.fontSize(11).font('Helvetica-Bold').text('STANDAR OPERASIONAL PROSEDUR (SOP)', 50, doc.y, { align: 'center' });
+    doc.fontSize(12).font('Helvetica-Bold').text('LAMPIRAN II: STANDAR OPERASIONAL PROSEDUR & DEKLARASI PERSETUJUAN', 50, doc.y, { align: 'center', width: 495 });
+    doc.fontSize(9.5).font('Helvetica').text(
+      `Nomor Surat: ${booking.nomor_surat || '-'} | ID Tiket: ${booking.booking_code}`,
+      50,
+      doc.y + 3,
+      { align: 'center', width: 495 }
+    );
+    doc.moveDown(2);
+
+    doc.fontSize(11).font('Helvetica-Bold').text('STANDAR OPERASIONAL PROSEDUR (SOP)', 50, doc.y, { align: 'center', width: 495 });
     doc.moveDown(1);
-    
+
     const lines = sopText.split('\n');
     lines.forEach((line: string) => {
       let trimmed = line.trim();
@@ -1326,10 +1450,10 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
         doc.moveDown(0.5);
         return;
       }
-      
+
       let isBold = false;
       let isCenter = false;
-      
+
       if (trimmed.startsWith('# ')) {
         isBold = true;
         isCenter = true;
@@ -1359,7 +1483,7 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
       } else {
         doc.fontSize(10);
       }
-      
+
       trimmed = trimmed.replace(/\*\*/g, '');
 
       let currentX = 50;
@@ -1385,26 +1509,29 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
     });
     doc.moveDown(2);
 
-    // Ensure there is enough space for the Audit Trail Box
     if (doc.y > doc.page.height - 150) {
       doc.addPage();
       drawKopSurat(doc);
     }
 
-    // Audit Trail Section
     const boxY2 = doc.y;
-    doc.rect(50, boxY2, 495, 85).stroke();
-    
+    doc.rect(50, boxY2, 495, 88).stroke();
+
     doc.fontSize(9).font('Helvetica-Bold').text('DEKLARASI PERSETUJUAN HUKUM (DIGITAL CONSENT)', 60, boxY2 + 10);
     doc.moveDown(0.5);
-    
+
     doc.font('Helvetica-Oblique').text(
-      `Saya, ${booking.user.name}, menyatakan telah membaca, memahami, dan menyetujui seluruh Standar Operasional Prosedur (SOP) serta bersedia menanggung konsekuensi hukum atas pelanggaran aturan di atas.`,
-      60, doc.y, { width: 475, align: 'justify' }
+      `Saya, ${booking.user?.name || 'Pemohon'}, menyatakan telah membaca, memahami, dan menyetujui seluruh Standar Operasional Prosedur (SOP) serta bersedia menanggung konsekuensi hukum atas pelanggaran aturan di atas.`,
+      60,
+      doc.y,
+      { width: 475, align: 'justify' }
     );
-    
+
     doc.moveDown(1);
-    const tzFormat = booking.sop_agreed_at ? `${format(new Date(booking.sop_agreed_at), 'dd MMMM yyyy HH:mm', { locale: localeId })} WITA` : `${format(new Date(booking.created_at), 'dd MMMM yyyy HH:mm', { locale: localeId })} WITA (Pengajuan Awal)`;
+    const consentTimestamp = booking.sop_agreed_at || booking.created_at;
+    const tzFormat = booking.sop_agreed_at
+      ? formatPdfWitaDateTimeShort(consentTimestamp)
+      : `${formatPdfWitaDateTimeShort(consentTimestamp)} (Pengajuan Awal)`;
     doc.font('Helvetica').text(`Disetujui secara elektronik melalui sistem Baruga Reserve pada: ${tzFormat}.`, 60, doc.y);
 
     doc.end();

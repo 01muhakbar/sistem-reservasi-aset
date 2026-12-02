@@ -208,3 +208,73 @@ export const generatePengelolaWAMessage = (type: string, eventName: string) => {
       return '';
   }
 };
+
+export function buildUserToAdminWaMessage(ctx: WaBookingContext): string {
+  const status = (ctx.status || 'PENDING').toUpperCase();
+  const eventName = ctx.eventName || 'Kegiatan';
+  const requester = ctx.requesterName || 'Pemohon';
+  const bookingCode = ctx.bookingCode || '-';
+  const nomorSurat = ctx.nomorSurat || 'Belum diterbitkan';
+  const venueText = formatVenueText(ctx.venueNames);
+  const eventDateText = ctx.eventDateText || '-';
+  const adminNotes = ctx.adminNotes?.trim();
+
+  switch (status) {
+    case 'DRAFT':
+      return (
+        `Halo Admin Baruga Reserve Unhas,\n` +
+        `Saya *${requester}* sedang melengkapi pengajuan *${eventName}*:\n\n` +
+        `• ID Tiket: ${bookingCode}\n` +
+        `• Fasilitas: ${venueText}\n` +
+        `• Jadwal Hari H: ${eventDateText}\n\n` +
+        `Mohon arahan terkait proses unggah dokumen / finalisasi pengajuan agar dapat segera masuk antrean verifikasi. Terima kasih.`
+      );
+    case 'PENDING':
+      return (
+        `Yth. Admin/Kasubdit Baruga Reserve Unhas,\n` +
+        `Saya *${requester}* ingin mengonfirmasi pengajuan *${eventName}* yang berstatus Menunggu Verifikasi:\n\n` +
+        `• ID Tiket: ${bookingCode}\n` +
+        `• Fasilitas: ${venueText}\n` +
+        `• Jadwal Hari H: ${eventDateText}\n\n` +
+        `Apakah seluruh berkas permohonan kami sudah sesuai, atau ada informasi tambahan (seperti data sponsor atau vendor) yang perlu kami lengkapi? Terima kasih.`
+      );
+    case 'PENDING_RESCHEDULE':
+      return (
+        `Yth. Admin/Kasubdit Baruga Reserve Unhas,\n` +
+        `Saya *${requester}* telah mengajukan *Jadwal Pengganti (Reschedule)* untuk acara *${eventName}*:\n\n` +
+        `• ID Tiket: ${bookingCode}\n` +
+        `• Fasilitas: ${venueText}\n` +
+        `• Usulan Jadwal Baru: ${eventDateText}\n\n` +
+        `Mohon informasi perkembangan persetujuan jadwal pengganti tersebut. Terima kasih.`
+      );
+    case 'APPROVED':
+      return (
+        `Halo Admin/Pengelola Baruga Reserve Unhas,\n` +
+        `Pengajuan kami untuk *${eventName}* telah *DISETUJUI*:\n\n` +
+        `• ID Tiket: ${bookingCode}\n` +
+        `• Nomor Surat: ${nomorSurat}\n` +
+        `• Fasilitas: ${venueText}\n` +
+        `• Jadwal Hari H: ${eventDateText}\n\n` +
+        `Saya ingin berkonsultasi mengenai Surat Izin / persiapan teknis (gladi resik atau pengisian data vendor eksternal). Terima kasih.`
+      );
+    case 'REJECTED':
+      return (
+        `Yth. Admin/Kasubdit Baruga Reserve Unhas,\n` +
+        `Saya *${requester}* dari acara *${eventName}* (ID Tiket: ${bookingCode}) telah menerima catatan penolakan` +
+        `${adminNotes ? `: "${adminNotes}"` : '.'}\n\n` +
+        `Mohon panduan bagian mana yang perlu kami perbaiki sebelum mengajukan permohonan ulang. Terima kasih.`
+      );
+    case 'REVOKED':
+      return (
+        `Yth. Admin/Kasubdit Baruga Reserve Unhas,\n` +
+        `Kami dari panitia *${eventName}* (ID Tiket: ${bookingCode}, No. Surat: ${nomorSurat}) menerima pemberitahuan pencabutan jadwal (Force Majeure)` +
+        `${adminNotes ? ` dengan alasan: "${adminNotes}"` : '.'}\n\n` +
+        `Mohon arahan mengenai pengajuan jadwal pengganti melalui jalur Reschedule Prioritas. Terima kasih.`
+      );
+    default:
+      return (
+        `Halo Admin Baruga Reserve Unhas,\n` +
+        `Saya *${requester}* ingin menanyakan status pengajuan *${eventName}* (ID Tiket: ${bookingCode}, ${venueText}, ${eventDateText}). Terima kasih.`
+      );
+  }
+}

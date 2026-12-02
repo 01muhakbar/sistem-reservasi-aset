@@ -94,6 +94,11 @@ Pihak rektorat berhak mencabut izin penggunaan sewaktu-waktu tanpa kompensasi fi
         return;
       }
 
+      if (key === 'admin_whatsapp_number') {
+        res.status(200).json({ data: { key: 'admin_whatsapp_number', value: '' } });
+        return;
+      }
+
       res.status(404).json({ error: 'Setting tidak ditemukan.' });
       return;
     }

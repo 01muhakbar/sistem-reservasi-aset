@@ -5,6 +5,7 @@ import { useBranding } from '../../contexts/BrandingContext';
 import { useRouter } from 'next/navigation';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
+import { normalizeWaPhone } from '../../utils/whatsappHelper';
 
 const ROLE_OPTIONS = [
   'mahasiswa',
@@ -65,6 +66,8 @@ export default function ItAdminPage() {
   const logoObjectUrlRef = useRef<string | null>(null);
   const [kodeKlasifikasi, setKodeKlasifikasi] = useState('UN.4.1.6.3/BRG.TA.03.06');
   const [savingKlasifikasi, setSavingKlasifikasi] = useState(false);
+  const [adminWhatsappNumber, setAdminWhatsappNumber] = useState('');
+  const [savingAdminWa, setSavingAdminWa] = useState(false);
   const [smtpConfig, setSmtpConfig] = useState({
     host: '',
     port: 465,
@@ -143,10 +146,11 @@ export default function ItAdminPage() {
 
   const fetchSettingsData = async () => {
     try {
-      const [sopRes, brandRes, kodeRes, smtpRes] = await Promise.all([
+      const [sopRes, brandRes, kodeRes, waRes, smtpRes] = await Promise.all([
         fetch(apiUrl('/api/settings/sop_text')),
         fetch(apiUrl('/api/settings'), { cache: 'no-store' }),
         fetch(apiUrl('/api/settings/kode_klasifikasi_surat')),
+        fetch(apiUrl('/api/settings/admin_whatsapp_number')),
         fetch(apiUrl('/api/it-admin/smtp'), { credentials: 'include' }),
       ]);
       const sopJson = await sopRes.json();
@@ -162,6 +166,11 @@ export default function ItAdminPage() {
 
       const kodeJson = await kodeRes.json();
       if (kodeJson.data?.value) setKodeKlasifikasi(kodeJson.data.value);
+
+      const waJson = await waRes.json().catch(() => ({}));
+      if (waRes.ok && waJson.data?.value !== undefined) {
+        setAdminWhatsappNumber(String(waJson.data.value || ''));
+      }
 
       if (smtpRes.ok) {
         const smtpJson = await smtpRes.json();
@@ -384,6 +393,28 @@ export default function ItAdminPage() {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
     setSavingKlasifikasi(false);
+  };
+
+  const handleSaveAdminWhatsapp = async () => {
+    setSavingAdminWa(true);
+    try {
+      const normalized = adminWhatsappNumber.trim() ? normalizeWaPhone(adminWhatsappNumber.trim()) : '';
+      const res = await fetch(apiUrl('/api/settings/admin_whatsapp_number'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: normalized }),
+        credentials: 'include',
+      });
+      if (res.ok) {
+        setAdminWhatsappNumber(normalized);
+        showToast('Nomor WhatsApp layanan admin berhasil disimpan.');
+      } else {
+        showToast('Gagal menyimpan nomor WhatsApp admin.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setSavingAdminWa(false);
   };
 
   const handleSaveSmtp = async (e: React.FormEvent) => {
@@ -843,24 +874,54 @@ export default function ItAdminPage() {
           )}
 
           {settingsTab === 'tata_naskah' && (
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-300 mb-2">Kode Klasifikasi Institusi</label>
-                <input
-                  type="text"
-                  value={kodeKlasifikasi}
-                  onChange={(e) => setKodeKlasifikasi(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
-                />
+            <div className="space-y-6">
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-2">Kode Klasifikasi Institusi</label>
+                  <input
+                    type="text"
+                    value={kodeKlasifikasi}
+                    onChange={(e) => setKodeKlasifikasi(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    onClick={handleSaveKlasifikasi}
+                    disabled={savingKlasifikasi}
+                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                  >
+                    {savingKlasifikasi ? 'Menyimpan...' : 'Simpan Kode'}
+                  </button>
+                </div>
               </div>
-              <div className="flex justify-end">
-                <button
-                  onClick={handleSaveKlasifikasi}
-                  disabled={savingKlasifikasi}
-                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
-                >
-                  {savingKlasifikasi ? 'Menyimpan...' : 'Simpan Kode'}
-                </button>
+
+              <div className="border-t border-slate-800 pt-6 space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">
+                    Nomor WhatsApp Layanan Admin / Kasubdit
+                  </label>
+                  <p className="text-xs text-slate-400 mb-2">
+                    Digunakan oleh tombol &quot;💬 Tanya Admin&quot; di Ruang Kerja Saya (`/user/dashboard`) agar pemohon dapat langsung menghubungi admin dengan template pesan otomatis.
+                  </p>
+                  <input
+                    type="text"
+                    value={adminWhatsappNumber}
+                    onChange={(e) => setAdminWhatsappNumber(e.target.value)}
+                    placeholder="Cth: 081234567890 atau 6281234567890"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSaveAdminWhatsapp}
+                    disabled={savingAdminWa}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                  >
+                    {savingAdminWa ? 'Menyimpan...' : 'Simpan Nomor WhatsApp Admin'}
+                  </button>
+                </div>
               </div>
             </div>
           )}

@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 import BookingDocReviewModal, { ReviewDocTab } from '@/components/BookingDocReviewModal';
+import PermitPreviewModal, { IssuedDocTab } from '@/components/PermitPreviewModal';
+import { buildUserToAdminWaMessage, buildWaUrl } from '../../../utils/whatsappHelper';
 
 type StatusFilter = 'all' | 'pending_group' | 'approved' | 'issues' | 'draft';
 
@@ -69,6 +71,14 @@ export default function UserDashboard() {
   const [notesModal, setNotesModal] = useState<{ title: string; notes: string; tone: 'red' | 'orange' } | null>(null);
   const [cancelDraftTarget, setCancelDraftTarget] = useState<any | null>(null);
   const [docPreviewState, setDocPreviewState] = useState<{ booking: any; tab: ReviewDocTab } | null>(null);
+  const [permitPreviewState, setPermitPreviewState] = useState<{
+    booking: any;
+    completedBapScheduleId?: string | null;
+    tab: IssuedDocTab;
+  } | null>(null);
+  const [downloadingDocKey, setDownloadingDocKey] = useState<string | null>(null);
+  const [adminWaPhone, setAdminWaPhone] = useState('');
+  const [userWaModal, setUserWaModal] = useState<{ booking: any; message: string } | null>(null);
   const [cancelingDraft, setCancelingDraft] = useState(false);
   const [vendorModalBooking, setVendorModalBooking] = useState<any | null>(null);
   const [vendorRows, setVendorRows] = useState<VendorInputRow[]>([
@@ -124,6 +134,14 @@ export default function UserDashboard() {
       return;
     }
     fetchBookings();
+    fetch(apiUrl('/api/settings/admin_whatsapp_number'))
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.data?.value) {
+          setAdminWaPhone(String(data.data.value));
+        }
+      })
+      .catch(() => {});
   }, [isAuthenticated, user, router, fetchBookings]);
 
   useEffect(() => {
@@ -178,7 +196,14 @@ export default function UserDashboard() {
     });
   }, [bookings, statusFilter, searchQuery]);
 
-  const downloadAuthenticatedBlob = async (urlPath: string, filename: string, failMsg: string) => {
+  const downloadAuthenticatedBlob = async (
+    urlPath: string,
+    filename: string,
+    failMsg: string,
+    key?: string
+  ) => {
+    if (key && downloadingDocKey === key) return;
+    if (key) setDownloadingDocKey(key);
     try {
       const res = await fetch(apiUrl(urlPath), { credentials: 'include' });
       if (!res.ok) throw new Error(failMsg);
@@ -195,7 +220,43 @@ export default function UserDashboard() {
       }, 1000);
     } catch {
       showToast(failMsg, 'error');
+    } finally {
+      if (key) setDownloadingDocKey(null);
     }
+  };
+
+  const openUserWaHelpModal = (b: any) => {
+    const venueNames = Array.from(
+      new Set(
+        (b.schedules || [])
+          .map((s: any) => s?.venue?.name)
+          .filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0)
+      )
+    ) as string[];
+    const mainSchedule = (b.schedules || []).find(
+      (s: any) => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday'
+    );
+    const startRaw = mainSchedule?.start_time || b.event_start_date;
+    const eventDateText = startRaw
+      ? new Date(startRaw).toLocaleDateString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          timeZone: 'Asia/Makassar',
+        })
+      : '-';
+
+    const message = buildUserToAdminWaMessage({
+      status: b.status,
+      eventName: b.event_name,
+      bookingCode: b.booking_code,
+      nomorSurat: b.nomor_surat,
+      requesterName: user?.name,
+      venueNames,
+      eventDateText,
+      adminNotes: b.admin_notes,
+    });
+    setUserWaModal({ booking: b, message });
   };
 
   const handleConfirmCancelDraft = async () => {
@@ -613,35 +674,59 @@ export default function UserDashboard() {
 
                       {/* Aksi */}
                       <td className="p-4">
-                        <div className="flex flex-col gap-2 min-w-[165px]">
+                        <div className="flex flex-col gap-2 min-w-[175px]">
                           {b.status === 'approved' && (
                             <>
                               <button
                                 type="button"
                                 onClick={() =>
+                                  setPermitPreviewState({
+                                    booking: b,
+                                    completedBapScheduleId: completedBapSchedule?.id || null,
+                                    tab: 'permit',
+                                  })
+                                }
+                                className="bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full"
+                              >
+                                👁️ Lihat Surat Izin
+                              </button>
+                              <button
+                                type="button"
+                                disabled={downloadingDocKey === `permit-${b.id}`}
+                                onClick={() =>
                                   downloadAuthenticatedBlob(
                                     `/api/bookings/${b.id}/pdf`,
                                     `Surat_Izin_${b.booking_code}.pdf`,
-                                    'Terjadi kesalahan saat mengunduh Surat Izin PDF.'
+                                    'Terjadi kesalahan saat mengunduh Surat Izin PDF.',
+                                    `permit-${b.id}`
                                   )
                                 }
-                                className="bg-green-500/15 hover:bg-green-600 text-green-400 hover:text-white border border-green-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full"
+                                className="bg-green-500/15 hover:bg-green-600 text-green-400 hover:text-white border border-green-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full disabled:opacity-50"
                               >
-                                📥 Unduh Surat Izin
+                                {downloadingDocKey === `permit-${b.id}` ? '⏳ Mengunduh...' : '📥 Unduh Surat Izin'}
                               </button>
+                              {b.external_logistics_status === 'pending' && (
+                                <span className="text-[11px] text-amber-300/90 leading-snug">
+                                  ⓘ Unduh ulang Surat Izin setelah melengkapi data vendor.
+                                </span>
+                              )}
                               {completedBapSchedule && (
                                 <button
                                   type="button"
+                                  disabled={downloadingDocKey === `bap-${completedBapSchedule.id}`}
                                   onClick={() =>
                                     downloadAuthenticatedBlob(
                                       `/api/bap/${completedBapSchedule.id}/download`,
                                       `BAP_${b.booking_code}.pdf`,
-                                      'Terjadi kesalahan saat mengunduh BAP.'
+                                      'Terjadi kesalahan saat mengunduh BAP.',
+                                      `bap-${completedBapSchedule.id}`
                                     )
                                   }
-                                  className="bg-blue-500/15 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full"
+                                  className="bg-blue-500/15 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full disabled:opacity-50"
                                 >
-                                  ✅ Unduh BAP Serah Terima
+                                  {downloadingDocKey === `bap-${completedBapSchedule.id}`
+                                    ? '⏳ Mengunduh...'
+                                    : '✅ Unduh BAP Serah Terima'}
                                 </button>
                               )}
                             </>
@@ -737,6 +822,14 @@ export default function UserDashboard() {
                               </button>
                             </>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() => openUserWaHelpModal(b)}
+                            className="bg-slate-800/80 hover:bg-green-600/20 text-slate-300 hover:text-green-300 border border-slate-700 hover:border-green-500/40 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                          >
+                            💬 Tanya Admin
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -939,6 +1032,102 @@ export default function UserDashboard() {
         footerHint="Klik tab di atas untuk berpindah antara Surat Permohonan dan Surat Rekomendasi."
         onDownloadError={(msg) => showToast(msg, 'error')}
       />
+
+      {/* Issued Permit & BAP Preview Modal */}
+      <PermitPreviewModal
+        booking={permitPreviewState?.booking || null}
+        completedBapScheduleId={permitPreviewState?.completedBapScheduleId || null}
+        initialTab={permitPreviewState?.tab || 'permit'}
+        onClose={() => setPermitPreviewState(null)}
+        onDownloadError={(msg) => showToast(msg, 'error')}
+      />
+
+      {/* User Help / Tanya Admin Modal */}
+      {userWaModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="glass-card max-w-xl w-full rounded-2xl overflow-hidden flex flex-col border border-green-500/30 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex justify-between items-start gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  <span>💬</span> Pesan Bantuan ke Admin / Pengelola
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  {userWaModal.booking.event_name} ·{' '}
+                  <span className="font-mono text-blue-400">{userWaModal.booking.booking_code}</span> · Status:{' '}
+                  <span className="uppercase font-semibold text-slate-200">{userWaModal.booking.status}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUserWaModal(null)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              {!adminWaPhone && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                  ⓘ Nomor WhatsApp layanan admin belum diatur di Portal IT Admin. Anda tetap dapat menyalin template pesan di bawah ini untuk dikirim ke petugas layanan Baruga Unhas.
+                </div>
+              )}
+              <div className="flex justify-between items-center">
+                <label className="text-xs font-semibold text-slate-300">
+                  Template Otomatis Sesuai Status (Dapat Diedit)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => openUserWaHelpModal(userWaModal.booking)}
+                  className="text-xs text-blue-400 hover:text-blue-300"
+                >
+                  Reset Template
+                </button>
+              </div>
+              <textarea
+                rows={8}
+                value={userWaModal.message}
+                onChange={(e) =>
+                  setUserWaModal((prev) => (prev ? { ...prev, message: e.target.value } : null))
+                }
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3.5 text-sm text-slate-100 leading-relaxed focus:ring-2 focus:ring-green-500 outline-none"
+              />
+            </div>
+
+            <div className="p-5 border-t border-slate-700/50 bg-slate-900/70 flex flex-wrap justify-between items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(userWaModal.message);
+                  showToast('Teks pesan berhasil disalin!', 'success');
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+              >
+                📋 Salin Pesan
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUserWaModal(null)}
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Tutup
+                </button>
+                {adminWaPhone && (
+                  <a
+                    href={buildWaUrl(adminWaPhone, userWaModal.message)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="bg-green-600 hover:bg-green-500 px-5 py-2 rounded-xl text-sm font-semibold text-white inline-flex items-center gap-1.5"
+                  >
+                    💬 Kirim via WhatsApp ↗
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       <div
