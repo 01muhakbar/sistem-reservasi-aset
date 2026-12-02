@@ -232,6 +232,7 @@ app.put('/api/schedules/quick-block/:id', requireAuth, requireRole(['kasubdit'])
 app.delete('/api/schedules/quick-block/:id', requireAuth, requireRole(['kasubdit']), unblockQuickBlock);
 
 app.get('/api/bookings/my-bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), getMyBookings);
+app.get('/api/bookings/track', trackBooking);
 app.get('/api/bookings/track/:bookingCode', trackBooking);
 app.get('/api/bookings/:id/documents/:docType', requireAuth, getBookingDocument);
 app.get('/api/bookings/:id/pdf', requireAuth, getPdfBooking);

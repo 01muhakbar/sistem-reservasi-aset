@@ -1416,13 +1416,20 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
 // Track Booking (Public Endpoint)
 export const trackBooking = async (req: Request, res: Response): Promise<void> => {
   try {
-    const bookingCode = req.params.bookingCode;
+    const rawCode = req.query.code || req.params.bookingCode;
+    const bookingCode = typeof rawCode === 'string' ? rawCode.trim() : '';
+
+    if (!bookingCode) {
+      res.status(400).json({ error: 'Kode tiket atau nomor surat wajib diisi.' });
+      return;
+    }
+
     const booking = await prisma.bookings.findFirst({
-      where: { 
+      where: {
         OR: [
-          { booking_code: bookingCode as string },
-          { nomor_surat: bookingCode as string }
-        ]
+          { booking_code: bookingCode },
+          { nomor_surat: bookingCode },
+        ],
       },
       select: {
         id: true,
@@ -1432,7 +1439,22 @@ export const trackBooking = async (req: Request, res: Response): Promise<void> =
         admin_notes: true,
         created_at: true,
         nomor_surat: true,
-      }
+        event_start_date: true,
+        event_end_date: true,
+        actual_event_start: true,
+        actual_event_end: true,
+        schedules: {
+          select: {
+            id: true,
+            usage_type: true,
+            start_time: true,
+            end_time: true,
+            status: true,
+            venue: { select: { id: true, name: true } },
+          },
+          orderBy: { start_time: 'asc' },
+        },
+      },
     });
 
     if (!booking) {

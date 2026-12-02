@@ -24,7 +24,8 @@ export default function TrackPage() {
     setIsLoading(true);
     setTrackError('');
     try {
-      const res = await fetch(apiUrl(`/api/bookings/track/${trackCode}`));
+      const decoded = decodeURIComponent(trackCode).trim();
+      const res = await fetch(apiUrl(`/api/bookings/track?code=${encodeURIComponent(decoded)}`));
       const data = await res.json();
       
       if (res.ok) {
@@ -72,35 +73,74 @@ export default function TrackPage() {
               Ke Beranda
             </Link>
           </div>
-        ) : trackResult && (
+        ) : trackResult && (() => {
+          const isTrackPending =
+            trackResult.status === 'pending' ||
+            trackResult.status === 'pending_reschedule' ||
+            trackResult.status === 'draft';
+          const trackVenues: string[] = trackResult.schedules
+            ? Array.from(
+                new Set(
+                  trackResult.schedules
+                    .map((s: any) => s?.venue?.name)
+                    .filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                )
+              )
+            : [];
+
+          return (
           <div>
             <div className="flex flex-col items-center mb-8 text-center">
               <span className="text-sm text-slate-400 mb-1">Hasil Pelacakan untuk:</span>
               <span className="text-2xl font-mono font-bold text-blue-400">{trackResult.booking_code}</span>
+              {trackResult.nomor_surat && (
+                <span className="text-xs font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-3 py-0.5 rounded-full mt-1.5">
+                  No. Surat: {trackResult.nomor_surat}
+                </span>
+              )}
               <span className="text-lg font-medium text-white mt-2">{trackResult.event_name}</span>
-              <span className="text-sm text-slate-500 mt-1">Diajukan pada {new Date(trackResult.created_at).toLocaleDateString('id-ID')}</span>
+              {trackVenues.length > 0 && (
+                <span className="text-xs text-indigo-300 mt-1">🏛️ {trackVenues.join(', ')}</span>
+              )}
+              <span className="text-sm text-slate-500 mt-1">
+                Diajukan pada{' '}
+                {new Date(trackResult.created_at).toLocaleDateString('id-ID', {
+                  day: '2-digit',
+                  month: 'long',
+                  year: 'numeric',
+                  timeZone: 'Asia/Makassar',
+                })}
+              </span>
             </div>
 
             <div className="relative mb-12 mt-4 w-full">
               <div className="flex justify-between relative z-10 w-full">
                 {/* Step 1 */}
                 <div className="flex flex-col items-center flex-1 relative">
-                  {/* Connecting Line to next step */}
                   <div className="absolute top-6 left-[50%] w-full h-1 bg-slate-700 -z-10 rounded-r-full"></div>
-                  <div className={`absolute top-6 left-[50%] h-1 bg-blue-500 -z-10 rounded-r-full transition-all duration-700`} style={{ width: '100%' }}></div>
+                  <div
+                    className="absolute top-6 left-[50%] h-1 bg-blue-500 -z-10 rounded-r-full transition-all duration-700"
+                    style={{ width: trackResult.status === 'draft' ? '0%' : '100%' }}
+                  ></div>
                   
                   <div className="w-12 h-12 rounded-full bg-blue-500 text-white flex items-center justify-center font-bold text-lg shadow-[0_0_15px_rgba(59,130,246,0.5)] mb-3 border-4 border-slate-900">1</div>
-                  <span className="text-sm font-medium text-blue-400 text-center whitespace-nowrap">Diajukan</span>
+                  <span className="text-sm font-medium text-blue-400 text-center whitespace-nowrap">
+                    {trackResult.status === 'draft' ? 'Draft' : 'Diajukan'}
+                  </span>
                 </div>
 
                 {/* Step 2 */}
                 <div className="flex flex-col items-center flex-1 relative">
-                  {/* Connecting Line to next step */}
                   <div className="absolute top-6 left-[50%] w-full h-1 bg-slate-700 -z-10 rounded-r-full"></div>
-                  <div className={`absolute top-6 left-[50%] h-1 bg-blue-500 -z-10 rounded-r-full transition-all duration-700`} style={{ width: trackResult.status === 'pending' ? '0%' : '100%' }}></div>
+                  <div
+                    className="absolute top-6 left-[50%] h-1 bg-blue-500 -z-10 rounded-r-full transition-all duration-700"
+                    style={{ width: isTrackPending ? '0%' : '100%' }}
+                  ></div>
                   
-                  <div className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-lg mb-3 border-4 border-slate-900 transition-colors ${trackResult.status === 'pending' ? 'bg-slate-800 text-blue-400 border-blue-500/30' : 'bg-blue-500 text-white shadow-[0_0_15px_rgba(59,130,246,0.5)]'}`}>2</div>
-                  <span className={`text-sm font-medium text-center whitespace-nowrap ${trackResult.status === 'pending' ? 'text-blue-300' : 'text-blue-400'}`}>Verifikasi Kasubdit</span>
+                  <div className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-lg mb-3 border-4 border-slate-900 transition-colors ${isTrackPending ? 'bg-slate-800 text-blue-400 border-blue-500/30' : 'bg-blue-500 text-white shadow-[0_0_15px_rgba(59,130,246,0.5)]'}`}>2</div>
+                  <span className={`text-sm font-medium text-center whitespace-nowrap ${isTrackPending ? 'text-blue-300' : 'text-blue-400'}`}>
+                    {trackResult.status === 'pending_reschedule' ? 'Verifikasi Reschedule' : 'Verifikasi Kasubdit'}
+                  </span>
                 </div>
 
                 {/* Step 3 */}
@@ -178,7 +218,8 @@ export default function TrackPage() {
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

@@ -174,12 +174,22 @@ export const getActiveVenues = async (_req: Request, res: Response): Promise<voi
 export const getSchedules = async (req: Request, res: Response): Promise<void> => {
   try {
     const { venue_id, start_date, end_date } = req.query;
+    const now = new Date();
 
     const whereClause: any = {
-      status: { in: ['locked', 'confirmed', 'locked_temporary'] } // Only show unavailable slots
+      OR: [
+        { status: { in: ['locked', 'confirmed'] } },
+        {
+          status: 'locked_temporary',
+          OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+        },
+      ],
+      booking: {
+        status: { notIn: ['rejected', 'revoked'] },
+      },
     };
 
-    if (venue_id) {
+    if (venue_id && venue_id !== 'ALL') {
       whereClause.venue_id = String(venue_id);
     }
     
