@@ -102,6 +102,12 @@ export default function PengelolaWaModal({
           ? 'Blokir Penuh (Hari H)'
           : `${formatWitaTimeShort(schedule?.start_time)}–${formatWitaTimeShort(schedule?.end_time)} WITA`;
 
+    const startDate = schedule?.start_time ? new Date(schedule.start_time) : null;
+    const hMinus3Text =
+      startDate && !Number.isNaN(startDate.getTime())
+        ? formatWitaDateShort(new Date(startDate.getTime() - 3 * 24 * 60 * 60 * 1000))
+        : null;
+
     return {
       eventName: schedule?.booking?.event_name || 'Kegiatan',
       bookingCode: schedule?.booking?.booking_code,
@@ -110,6 +116,7 @@ export default function PengelolaWaModal({
       venueName: schedule?.venue?.name,
       scheduleDateText: formatWitaDateShort(schedule?.start_time),
       scheduleTimeText: timeText,
+      vendorDeadlineText: hMinus3Text,
       isGladi,
     };
   }, [schedule, isGladi]);

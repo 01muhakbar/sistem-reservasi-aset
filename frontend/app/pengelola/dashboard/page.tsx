@@ -11,11 +11,13 @@ import { normalizeWaPhone } from '../../../utils/whatsappHelper';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 
-type RosterScope = 'today' | 'upcoming' | 'pending_bap' | 'completed_bap';
+type RosterScope = 'today' | 'upcoming' | 'all_upcoming' | 'pending_bap' | 'completed_bap';
+type AgendaFilter = 'all' | 'main_event' | 'gladi' | 'pending_vendor';
 
 interface RosterSummary {
   today: number;
   upcoming: number;
+  all_upcoming: number;
   pending_bap: number;
   completed_bap: number;
 }
@@ -63,18 +65,20 @@ export default function PengelolaDashboard() {
 
   const [scope, setScope] = useState<RosterScope>(() => {
     const q = getQueryParam('scope');
-    return q === 'today' || q === 'pending_bap' || q === 'completed_bap' ? q : 'upcoming';
+    return q === 'today' || q === 'all_upcoming' || q === 'pending_bap' || q === 'completed_bap' ? q : 'upcoming';
   });
   const [schedules, setSchedules] = useState<any[]>([]);
   const [summary, setSummary] = useState<RosterSummary>({
     today: 0,
     upcoming: 0,
+    all_upcoming: 0,
     pending_bap: 0,
     completed_bap: 0,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [agendaFilter, setAgendaFilter] = useState<AgendaFilter>('all');
 
   const [selectedScheduleForInv, setSelectedScheduleForInv] = useState<any | null>(null);
   const [selectedScheduleForBap, setSelectedScheduleForBap] = useState<any | null>(null);
@@ -122,6 +126,7 @@ export default function PengelolaDashboard() {
           setSummary({
             today: data.summary.today ?? 0,
             upcoming: data.summary.upcoming ?? 0,
+            all_upcoming: data.summary.all_upcoming ?? 0,
             pending_bap: data.summary.pending_bap ?? 0,
             completed_bap: data.summary.completed_bap ?? 0,
           });
@@ -161,8 +166,13 @@ export default function PengelolaDashboard() {
 
   const filteredSchedules = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return schedules;
     return schedules.filter((s) => {
+      const isGladi = Boolean(s.usage_type?.includes('gladi'));
+      if (agendaFilter === 'main_event' && (isGladi || s.is_quick_block)) return false;
+      if (agendaFilter === 'gladi' && !isGladi) return false;
+      if (agendaFilter === 'pending_vendor' && s.booking?.external_logistics_status !== 'pending') return false;
+
+      if (!q) return true;
       const fields = [
         s.booking?.event_name,
         s.booking?.booking_code,
@@ -173,7 +183,7 @@ export default function PengelolaDashboard() {
       ];
       return fields.some((f) => typeof f === 'string' && f.toLowerCase().includes(q));
     });
-  }, [schedules, searchQuery]);
+  }, [schedules, searchQuery, agendaFilter]);
 
   const getStatusColor = (schedule: any) => {
     if (schedule.is_quick_block) return 'border-purple-500 bg-purple-500/10 text-purple-300';
@@ -312,6 +322,7 @@ export default function PengelolaDashboard() {
           {[
             { key: 'today' as RosterScope, label: 'Hari Ini', count: summary.today },
             { key: 'upcoming' as RosterScope, label: 'Agenda 7 Hari', count: summary.upcoming },
+            { key: 'all_upcoming' as RosterScope, label: 'Semua Mendatang', count: summary.all_upcoming },
             { key: 'pending_bap' as RosterScope, label: 'Perlu Penyelesaian BAP', count: summary.pending_bap },
             { key: 'completed_bap' as RosterScope, label: 'Riwayat BAP Selesai', count: summary.completed_bap },
           ].map((tab) => (
@@ -355,10 +366,34 @@ export default function PengelolaDashboard() {
         </div>
       </div>
 
-      {summary.pending_bap > 0 && scope === 'upcoming' && (
+      {/* Quick Filter Chips */}
+      <div className="flex flex-wrap items-center gap-2 mb-6">
+        <span className="text-xs text-slate-400 mr-1">Filter Cepat:</span>
+        {[
+          { key: 'all' as AgendaFilter, label: 'Semua Jadwal' },
+          { key: 'main_event' as AgendaFilter, label: 'Hari H Acara' },
+          { key: 'gladi' as AgendaFilter, label: 'Gladi Resik' },
+          { key: 'pending_vendor' as AgendaFilter, label: '⏳ Vendor Menyusul' },
+        ].map((chip) => (
+          <button
+            key={chip.key}
+            type="button"
+            onClick={() => setAgendaFilter(chip.key)}
+            className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+              agendaFilter === chip.key
+                ? 'bg-blue-500/20 text-blue-200 border-blue-500/50'
+                : 'bg-slate-900/50 text-slate-400 border-slate-700/60 hover:text-slate-200'
+            }`}
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
+
+      {summary.pending_bap > 0 && (scope === 'today' || scope === 'upcoming' || scope === 'all_upcoming') && (
         <div className="mb-6 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-200">
           <span>
-            ⚠️ Terdapat <strong>{summary.pending_bap} jadwal</strong> yang sudah berlangsung/selesai tetapi{' '}
+            ⚠️ Terdapat <strong>{summary.pending_bap} jadwal</strong> yang sudah selesai tetapi{' '}
             <strong>BAP belum tuntas</strong>.
           </span>
           <button
@@ -378,15 +413,17 @@ export default function PengelolaDashboard() {
       <div className="space-y-6">
         {filteredSchedules.length === 0 ? (
           <div className="glass-card p-12 text-center text-slate-500 rounded-2xl">
-            {searchQuery
-              ? 'Tidak ada agenda yang sesuai dengan pencarian.'
+            {searchQuery || agendaFilter !== 'all'
+              ? 'Tidak ada agenda yang sesuai dengan pencarian atau filter aktif.'
               : scope === 'today'
                 ? 'Tidak ada jadwal eksekusi untuk hari ini.'
-                : scope === 'pending_bap'
-                  ? 'Semua BAP untuk kegiatan yang telah berlangsung sudah selesai.'
-                  : scope === 'completed_bap'
-                    ? 'Belum ada riwayat BAP yang selesai ditandatangani.'
-                    : 'Tidak ada agenda eksekusi dalam 7 hari ke depan.'}
+                : scope === 'all_upcoming'
+                  ? 'Belum ada jadwal disetujui yang akan datang.'
+                  : scope === 'pending_bap'
+                    ? 'Semua BAP untuk kegiatan yang telah selesai sudah tuntas.'
+                    : scope === 'completed_bap'
+                      ? 'Belum ada riwayat BAP yang selesai ditandatangani.'
+                      : 'Tidak ada agenda eksekusi dalam 7 hari ke depan.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -706,6 +743,7 @@ export default function PengelolaDashboard() {
           booking={previewState.booking}
           completedBapScheduleId={previewState.completedBapScheduleId}
           initialTab={previewState.initialTab}
+          viewerRole="pengelola"
           onClose={() => setPreviewState(null)}
           onDownloadError={(msg) => showToast(msg, 'error')}
         />

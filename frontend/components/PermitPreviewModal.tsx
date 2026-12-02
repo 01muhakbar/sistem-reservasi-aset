@@ -18,6 +18,7 @@ interface PermitPreviewModalProps {
   booking: any | null;
   completedBapScheduleId?: string | null;
   initialTab?: IssuedDocTab;
+  viewerRole?: 'user' | 'pengelola' | 'kasubdit';
   onClose: () => void;
   onDownloadError?: (message: string) => void;
 }
@@ -26,6 +27,7 @@ export default function PermitPreviewModal({
   booking,
   completedBapScheduleId,
   initialTab = 'permit',
+  viewerRole = 'user',
   onClose,
   onDownloadError,
 }: PermitPreviewModalProps) {
@@ -143,8 +145,8 @@ export default function PermitPreviewModal({
         )}
 
         {/* Body */}
-        <div className="p-4 sm:p-6 flex-1 bg-slate-950/50 flex flex-col min-h-0">
-          <div className="w-full h-[58vh] bg-white rounded-xl shadow-2xl overflow-hidden relative border border-slate-700 flex flex-col">
+        <div className="p-3 sm:p-5 flex-1 bg-slate-950/50 flex flex-col min-h-0">
+          <div className="w-full h-[64vh] bg-white rounded-xl shadow-2xl overflow-hidden relative border border-slate-700 flex flex-col">
             <div className="bg-slate-100 border-b border-slate-200 p-3 flex flex-wrap justify-between items-center gap-2 text-slate-600 text-xs sm:text-sm">
               <span className="font-medium text-slate-700 truncate">
                 {activeLabel} ({booking.booking_code})
@@ -173,9 +175,11 @@ export default function PermitPreviewModal({
         </div>
 
         {/* Footer */}
-        <div className="p-4 sm:p-6 border-t border-slate-700/50 bg-slate-900/80 flex justify-between items-center gap-4">
+        <div className="p-3.5 sm:px-6 sm:py-4 border-t border-slate-700/50 bg-slate-900/80 flex justify-between items-center gap-4">
           <span className="text-xs text-slate-400">
-            Tunjukkan dokumen ini (beserta QR verifikasi) kepada petugas lapangan saat gladi maupun Hari H.
+            {viewerRole === 'pengelola' || viewerRole === 'kasubdit'
+              ? 'Verifikasi keabsahan QR surat izin & periksa Lampiran I Manifesto Vendor sebelum mengizinkan akses masuk/loading.'
+              : 'Tunjukkan dokumen ini (beserta QR verifikasi) kepada petugas lapangan saat gladi maupun Hari H.'}
           </span>
           <button
             type="button"

@@ -192,7 +192,9 @@ export default function Navbar() {
         </div>
         <nav className="hidden md:flex space-x-8 items-center">
           <Link href="/" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Kalender</Link>
-          <Link href="/booking" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Pengajuan</Link>
+          {(!isAuthenticated || !['pengelola', 'kasubdit', 'it_admin', 'auditor'].includes(user?.role || '')) && (
+            <Link href="/booking" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Pengajuan</Link>
+          )}
           
           {isAuthenticated && user?.role === 'kasubdit' && (
             <Link href="/admin" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Dashboard Kasubdit</Link>

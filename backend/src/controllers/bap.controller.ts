@@ -2,13 +2,24 @@ import { Request, Response } from 'express';
 import { PrismaClient, ReputationFlag } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import PDFDocument from 'pdfkit';
-import path from 'path';
-import fs from 'fs';
 import { FRONTEND_URL } from '../config/env';
 import { recordAuditLog } from '../services/audit.service';
 import { createNotification } from '../services/notification.service';
+import { drawKopSurat } from './booking.controller';
 
 const prisma = new PrismaClient();
+
+function normalizeWaPhone(phone?: string | null): string {
+  if (!phone) return '';
+  let digits = String(phone).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) {
+    digits = `62${digits.slice(1)}`;
+  } else if (digits.startsWith('8')) {
+    digits = `62${digits}`;
+  }
+  return digits;
+}
 
 // POST /api/bap/init
 export const initBap = async (req: Request, res: Response): Promise<void> => {
@@ -102,8 +113,9 @@ export const initBap = async (req: Request, res: Response): Promise<void> => {
       `Halo Panitia ${schedule.booking.event_name}, inspeksi fasilitas telah kami lakukan. Mohon klik tautan berikut untuk meninjau hasil inspeksi dan membubuhkan tanda tangan digital Anda sebagai bukti serah terima (Clear Area): ${signUrl}. Tautan berlaku satu kali hingga BAP selesai ditandatangani.`
     );
 
-    const waUrl = schedule.booking.whatsapp_number
-      ? `https://wa.me/${schedule.booking.whatsapp_number}?text=${waMessage}`
+    const normalizedWa = normalizeWaPhone(schedule.booking.whatsapp_number);
+    const waUrl = normalizedWa
+      ? `https://wa.me/${normalizedWa}?text=${waMessage}`
       : null;
 
     res.status(200).json({
@@ -288,56 +300,16 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    const doc = new PDFDocument({ margin: 50 });
+    const doc = new PDFDocument({ size: 'A4', margin: 50 });
     
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="BAP_${bapData.booking.booking_code}.pdf"`);
     
     doc.pipe(res);
 
-    const startY = 50;
-    const marginX = 50;
-    const docWidth = 595.28; // Lebar A4
-    const endX = docWidth - marginX;
-
-    const logoPath = path.join(__dirname, '../../assets/images/logo-unhas.png');
-    if (fs.existsSync(logoPath)) {
-      doc.image(logoPath, marginX, startY, { width: 60 });
-    }
-
-    const textStartX = marginX + 70 + 15; // 135
-    const textStartY = startY + 18; // Turun agar sejajar tengah dengan logo dan merapatkan space bawah
-    
-    doc.font('Helvetica').fontSize(11).fillColor('#000000');
-    doc.text('KEMENTERIAN PENDIDIKAN TINGGI, SAINS,', textStartX, textStartY, { width: 300, align: 'left' });
-    doc.text('DAN TEKNOLOGI', textStartX, doc.y, { width: 300, align: 'left' });
-    
-    doc.font('Helvetica-Bold').fontSize(15);
-    doc.text('UNIVERSITAS HASANUDDIN', textStartX, doc.y, { width: 300, align: 'left' });
-
-    const addressStartX = 350;
-    const addressWidth = endX - addressStartX; // 195.28
-    
-    doc.font('Helvetica').fontSize(9);
-    doc.text('Jalan Perintis Kemerdekaan Km. 10', addressStartX, textStartY, { width: addressWidth, align: 'right' });
-    doc.text('Tamalanrea, Makassar 90245', addressStartX, doc.y, { width: addressWidth, align: 'right' });
-    doc.text('e-mail: office@unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
-    doc.text('Laman: www.unhas.ac.id', addressStartX, doc.y, { width: addressWidth, align: 'right' });
-
-    const lineY = startY + 75; // Menurun dari elemen terbawah
-    doc.moveTo(marginX, lineY)
-       .lineTo(endX, lineY)
-       .lineWidth(2)
-       .stroke();
-
-    doc.moveTo(marginX, lineY + 3)
-       .lineTo(endX, lineY + 3)
-       .lineWidth(1)
-       .stroke();
-
-    doc.lineWidth(1);
+    drawKopSurat(doc);
     doc.x = 50;
-    doc.y = lineY + 30;
+    doc.y += 10;
 
     doc.font('Helvetica-Bold').fontSize(12).text('BERITA ACARA PEMERIKSAAN', 50, doc.y, { align: 'center', width: 495 });
     doc.font('Helvetica').fontSize(10).text(`Nomor: ${bapData.booking.nomor_surat || bapData.booking.booking_code}`, 50, doc.y, { align: 'center', width: 495 });

@@ -3,8 +3,57 @@ import { Request, Response } from 'express';
 
 const prisma = new PrismaClient();
 
+// Helper: hitung jumlah pinjaman terbanyak per inventory_id dari booking lain yang bertumpukan jadwalnya
+async function computeMaxBorrowedByOthersMap(
+  bookingId: string,
+  targetSchedules: Array<{ start_time: Date; end_time: Date }>,
+  onlyInventoryId?: string
+): Promise<Map<string, number>> {
+  const maxBorrowedMap = new Map<string, number>();
+
+  for (const s of targetSchedules) {
+    const overlappingSchedules = await prisma.schedules.findMany({
+      where: {
+        booking_id: { not: bookingId },
+        booking: {
+          status: BookingStatus.approved,
+          inventories: onlyInventoryId ? { some: { inventory_id: onlyInventoryId } } : { some: {} },
+        },
+        start_time: { lt: s.end_time },
+        end_time: { gt: s.start_time },
+      },
+      include: {
+        booking: {
+          include: {
+            inventories: onlyInventoryId ? { where: { inventory_id: onlyInventoryId } } : true,
+          },
+        },
+      },
+    });
+
+    const dayMap = new Map<string, number>();
+    const seenBookingIds = new Set<string>();
+    for (const os of overlappingSchedules) {
+      if (seenBookingIds.has(os.booking_id)) continue;
+      seenBookingIds.add(os.booking_id);
+      for (const bi of os.booking.inventories) {
+        dayMap.set(bi.inventory_id, (dayMap.get(bi.inventory_id) || 0) + bi.quantity_borrowed);
+      }
+    }
+
+    for (const [invId, count] of dayMap.entries()) {
+      const prev = maxBorrowedMap.get(invId) || 0;
+      if (count > prev) {
+        maxBorrowedMap.set(invId, count);
+      }
+    }
+  }
+
+  return maxBorrowedMap;
+}
+
 // GET /api/operations/daily-roster
-// Fetch APPROVED bookings across scopes: today, upcoming (7 days), pending_bap, completed_bap
+// Fetch APPROVED bookings across scopes: today, upcoming (7 days), all_upcoming, pending_bap, completed_bap
 export const getDailyRoster = async (req: Request, res: Response): Promise<void> => {
   try {
     const scope = String(req.query.scope || 'upcoming');
@@ -30,15 +79,20 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
       start_time: { lte: next7Days },
     };
 
+    const allUpcomingWhere = {
+      booking: { status: BookingStatus.approved },
+      end_time: { gte: now },
+    };
+
     const pendingBapWhere = {
       booking: {
         status: BookingStatus.approved,
         booking_code: { not: { startsWith: 'VIP-' } },
       },
-      // Hanya jadwal acara utama (bukan Gladi Resik) yang wajib penyelesaian BAP
+      // Hanya jadwal acara utama yang sudah melewati waktu akhir yang wajib penyelesaian BAP
       usage_type: { in: ['main_event_fullday', 'main_event_halfday'] as any },
       bap_status: { not: 'COMPLETED' as const },
-      start_time: { lte: now },
+      end_time: { lte: now },
     };
 
     const completedBapWhere = {
@@ -52,40 +106,44 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
     const activeWhere =
       scope === 'today'
         ? todayWhere
-        : scope === 'pending_bap'
-          ? pendingBapWhere
-          : scope === 'completed_bap'
-            ? completedBapWhere
-            : upcomingWhere;
+        : scope === 'all_upcoming'
+          ? allUpcomingWhere
+          : scope === 'pending_bap'
+            ? pendingBapWhere
+            : scope === 'completed_bap'
+              ? completedBapWhere
+              : upcomingWhere;
 
-    const [schedules, todayCount, upcomingCount, pendingBapCount, completedBapCount] = await Promise.all([
-      prisma.schedules.findMany({
-        where: activeWhere,
-        include: {
-          venue: true,
-          booking: {
-            include: {
-              user: {
-                select: { name: true, role: true, department_or_faculty: true, reputation_flag: true },
+    const [schedules, todayCount, upcomingCount, allUpcomingCount, pendingBapCount, completedBapCount] =
+      await Promise.all([
+        prisma.schedules.findMany({
+          where: activeWhere,
+          include: {
+            venue: true,
+            booking: {
+              include: {
+                user: {
+                  select: { name: true, role: true, department_or_faculty: true, reputation_flag: true },
+                },
+                inventories: {
+                  include: { inventory: true },
+                },
+                vendors: true,
+                inspectionReport: true,
               },
-              inventories: {
-                include: { inventory: true },
-              },
-              vendors: true,
-              inspectionReport: true,
             },
           },
-        },
-        orderBy: {
-          start_time: scope === 'completed_bap' ? 'desc' : 'asc',
-        },
-        take: scope === 'completed_bap' ? 50 : undefined,
-      }),
-      prisma.schedules.count({ where: todayWhere }),
-      prisma.schedules.count({ where: upcomingWhere }),
-      prisma.schedules.count({ where: pendingBapWhere }),
-      prisma.schedules.count({ where: completedBapWhere }),
-    ]);
+          orderBy: {
+            start_time: scope === 'completed_bap' ? 'desc' : 'asc',
+          },
+          take: scope === 'completed_bap' ? 50 : undefined,
+        }),
+        prisma.schedules.count({ where: todayWhere }),
+        prisma.schedules.count({ where: upcomingWhere }),
+        prisma.schedules.count({ where: allUpcomingWhere }),
+        prisma.schedules.count({ where: pendingBapWhere }),
+        prisma.schedules.count({ where: completedBapWhere }),
+      ]);
 
     const enriched = schedules.map((s) => ({
       ...s,
@@ -97,6 +155,7 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
       summary: {
         today: todayCount,
         upcoming: upcomingCount,
+        all_upcoming: allUpcomingCount,
         pending_bap: pendingBapCount,
         completed_bap: completedBapCount,
       },
@@ -107,7 +166,7 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
 };
 
 // GET /api/operations/inventories
-// Get all inventories (with real remaining stock on target booking dates when booking_id is supplied)
+// Get all inventories (with real remaining stock across all booking schedule days when booking_id is supplied)
 export const getInventories = async (req: Request, res: Response): Promise<void> => {
   try {
     const bookingId = typeof req.query.booking_id === 'string' ? req.query.booking_id.trim() : '';
@@ -122,60 +181,45 @@ export const getInventories = async (req: Request, res: Response): Promise<void>
 
     const targetBooking = await prisma.bookings.findUnique({
       where: { id: bookingId },
-      include: { schedules: true },
+      include: { schedules: true, inventories: true },
     });
+
+    const currentAllocMap = new Map<string, number>();
+    for (const bi of targetBooking?.inventories || []) {
+      currentAllocMap.set(bi.inventory_id, bi.quantity_borrowed);
+    }
 
     if (!targetBooking || targetBooking.schedules.length === 0) {
       res.status(200).json({
-        data: inventories.map((inv) => ({
-          ...inv,
-          borrowed_by_others: 0,
-          available_stock: inv.status === 'maintenance' ? 0 : inv.total_quantity,
-        })),
+        data: inventories.map((inv) => {
+          const currentAllocated = currentAllocMap.get(inv.id) || 0;
+          return {
+            ...inv,
+            borrowed_by_others: 0,
+            current_allocated: currentAllocated,
+            available_stock:
+              inv.status === 'maintenance' ? 0 : Math.max(0, inv.total_quantity - currentAllocated),
+          };
+        }),
       });
       return;
     }
 
-    const mainSchedule =
-      targetBooking.schedules.find(
-        (s) => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday'
-      ) || targetBooking.schedules[0];
-
-    const overlappingSchedules = await prisma.schedules.findMany({
-      where: {
-        booking_id: { not: bookingId },
-        booking: {
-          status: BookingStatus.approved,
-          inventories: { some: {} },
-        },
-        start_time: { lt: mainSchedule.end_time },
-        end_time: { gt: mainSchedule.start_time },
-      },
-      include: {
-        booking: {
-          include: { inventories: true },
-        },
-      },
-    });
-
-    const borrowedMap = new Map<string, number>();
-    const seenBookingIds = new Set<string>();
-    for (const s of overlappingSchedules) {
-      if (seenBookingIds.has(s.booking_id)) continue;
-      seenBookingIds.add(s.booking_id);
-      for (const bi of s.booking.inventories) {
-        borrowedMap.set(bi.inventory_id, (borrowedMap.get(bi.inventory_id) || 0) + bi.quantity_borrowed);
-      }
-    }
+    const borrowedMap = await computeMaxBorrowedByOthersMap(bookingId, targetBooking.schedules);
 
     const enriched = inventories.map((inv) => {
       const borrowedByOthers = borrowedMap.get(inv.id) || 0;
-      const availableStock =
+      const currentAllocated = currentAllocMap.get(inv.id) || 0;
+      const maxAllocatable =
         inv.status === 'maintenance' ? 0 : Math.max(0, inv.total_quantity - borrowedByOthers);
+      const remainingFree = Math.max(0, maxAllocatable - currentAllocated);
+
       return {
         ...inv,
         borrowed_by_others: borrowedByOthers,
-        available_stock: availableStock,
+        current_allocated: currentAllocated,
+        max_allocatable: maxAllocatable,
+        available_stock: remainingFree,
       };
     });
 
@@ -228,45 +272,17 @@ export const allocateInventory = async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    // Cari jadwal utama
-    const mainSchedule = targetBooking.schedules.find(s => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday') || targetBooking.schedules[0];
-    const { start_time, end_time } = mainSchedule;
+    // Hitung stok maksimal yang terpakai di seluruh jadwal booking ini (termasuk Gladi maupun Hari H)
+    const borrowedMap = await computeMaxBorrowedByOthersMap(
+      booking_id,
+      targetBooking.schedules,
+      inventory_id
+    );
+    const totalBorrowed = borrowedMap.get(inventory_id) || 0;
 
-    // Cari booking LAIN yang menggunakan inventory ini pada waktu yang overlap (kecualikan booking ini sendiri)
-    const overlappingBookings = await prisma.schedules.findMany({
-      where: {
-        booking_id: { not: booking_id },
-        booking: {
-          status: BookingStatus.approved,
-          inventories: {
-            some: { inventory_id }
-          }
-        },
-        start_time: { lt: end_time },
-        end_time: { gt: start_time },
-      },
-      include: {
-        booking: {
-          include: {
-            inventories: { where: { inventory_id } }
-          }
-        }
-      }
-    });
-
-    let totalBorrowed = 0;
-    const seenBookingIds = new Set<string>();
-    for (const schedule of overlappingBookings) {
-      if (!seenBookingIds.has(schedule.booking_id)) {
-        seenBookingIds.add(schedule.booking_id);
-        const inv = schedule.booking.inventories.find(i => i.inventory_id === inventory_id);
-        if (inv) totalBorrowed += inv.quantity_borrowed;
-      }
-    }
-
-    const availableStock = inventory.total_quantity - totalBorrowed;
-    if (parsedQty > availableStock) {
-      res.status(400).json({ error: `Stok tidak mencukupi pada rentang waktu ini. Sisa stok riil: ${availableStock}` });
+    const maxAllocatable = Math.max(0, inventory.total_quantity - totalBorrowed);
+    if (parsedQty > maxAllocatable) {
+      res.status(400).json({ error: `Stok tidak mencukupi pada rentang jadwal acara ini. Maksimal alokasi: ${maxAllocatable}` });
       return;
     }
 

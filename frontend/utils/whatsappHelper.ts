@@ -319,6 +319,7 @@ export interface PengelolaWaContext {
   venueName?: string | null;
   scheduleDateText?: string | null;
   scheduleTimeText?: string | null;
+  vendorDeadlineText?: string | null;
   isGladi?: boolean;
 }
 
@@ -349,12 +350,14 @@ export function buildPengelolaPanitiaWaMessage(
         `${ctx.isGladi ? '*Gladi Resik*' : '*Pelaksanaan Acara*'} pada ${dateText} (${timeText}) [ID: ${bookingCode}].\n\n` +
         `Mohon konfirmasi jam kedatangan perwakilan panitia di lokasi serta kesiapan teknis/inventaris sebelum pintu fasilitas dibuka. Terima kasih.`
       );
-    case 'VENDOR_REMINDER':
+    case 'VENDOR_REMINDER': {
+      const deadlineNote = ctx.vendorDeadlineText ? `maks. ${ctx.vendorDeadlineText} / H-3 jadwal` : 'maks. H-3 acara';
       return (
         `Halo Panitia *${eventName}*${requester},\n` +
         `Kami dari Pengelola *${venue}* Unhas mencatat pengajuan Anda (${bookingCode}) berencana menggunakan vendor eksternal, namun data manifes vendor belum dilengkapi.\n\n` +
-        `Mohon segera melengkapi data vendor, PIC, dan kategori di menu *Ruang Kerja Saya* (maks. H-3 acara) lalu mengunduh ulang Surat Izin agar Gatepass Vendor terbit. Terima kasih.`
+        `Mohon segera melengkapi data vendor, PIC, dan kategori di menu *Ruang Kerja Saya* (${deadlineNote}) lalu mengunduh ulang Surat Izin agar Gatepass Vendor terbit. Terima kasih.`
       );
+    }
     case 'INVENTORY':
       return (
         `Halo Panitia *${eventName}*${requester},\n` +

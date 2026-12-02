@@ -83,7 +83,9 @@ export default function BapSignPage() {
         <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-4 text-3xl">✅</div>
         <h2 className="text-2xl font-bold mb-2 text-white">Selesai!</h2>
         <p>Berita Acara Pemeriksaan telah berhasil ditandatangani.</p>
-        <p className="text-sm mt-4 text-green-500/70 mb-6">Dokumen PDF akan segera dikirimkan ke WhatsApp Anda.</p>
+        <p className="text-sm mt-4 text-green-300/80 mb-6">
+          Anda dapat langsung mengunduh salinan resmi PDF BAP melalui tombol di bawah ini atau dari Dashboard Anda.
+        </p>
         
         {pdfUrl && (
           <a 

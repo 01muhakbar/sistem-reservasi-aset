@@ -3,9 +3,16 @@ import SignatureCanvas from 'react-signature-canvas';
 import { apiUrl } from '@/utils/api';
 
 export default function BapModal({ schedule, onClose }: { schedule: any, onClose: () => void }) {
-  const [statusKerusakan, setStatusKerusakan] = useState<'AMAN' | 'RUSAK RINGAN' | 'RUSAK BERAT'>('AMAN');
-  const [details, setDetails] = useState('');
-  const [violatingVendor, setViolatingVendor] = useState('');
+  const existingChecklist = schedule?.bap_checklist || {};
+  const initialStatus =
+    existingChecklist.status_kerusakan === 'RUSAK RINGAN' ||
+    existingChecklist.status_kerusakan === 'RUSAK BERAT'
+      ? existingChecklist.status_kerusakan
+      : 'AMAN';
+
+  const [statusKerusakan, setStatusKerusakan] = useState<'AMAN' | 'RUSAK RINGAN' | 'RUSAK BERAT'>(initialStatus);
+  const [details, setDetails] = useState<string>(existingChecklist.detail_kerusakan || '');
+  const [violatingVendor, setViolatingVendor] = useState<string>(existingChecklist.violating_vendor_name || '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
@@ -177,7 +184,9 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
                     onChange={(e) => setViolatingVendor(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-red-500 outline-none"
                   >
-                    <option value="">Panitia Penyelenggara (Mahasiswa)</option>
+                    <option value="">
+                      Panitia Penyelenggara ({schedule.booking?.user?.name || 'Pemohon'})
+                    </option>
                     {schedule.booking.vendors.map((v: any) => (
                       <option key={v.id} value={v.vendor_name}>
                         Vendor: {v.vendor_name} ({v.vendor_category.replace('_', ' ')})

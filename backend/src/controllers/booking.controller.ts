@@ -1126,7 +1126,7 @@ function getFallbackInstansiLabel(role?: string | null): string {
   }
 }
 
-const drawKopSurat = (doc: any) => {
+export const drawKopSurat = (doc: any) => {
   const startY = 44;
   const marginX = 50;
   const docWidth = 595.28; // Lebar A4

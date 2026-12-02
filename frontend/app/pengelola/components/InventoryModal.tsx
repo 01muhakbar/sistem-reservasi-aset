@@ -57,10 +57,57 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
         setError(data.error || 'Gagal mengalokasikan inventaris.');
       } else {
         setSuccessMsg(data.message || 'Inventaris berhasil diperbarui!');
+        await fetchInventories();
         setTimeout(() => setSuccessMsg(''), 3000);
       }
     } catch (err) {
       setError('Kesalahan jaringan.');
+    }
+    setSaving(false);
+  };
+
+  const handleSaveAll = async () => {
+    const changedItems = inventories.filter((inv) => {
+      if (inv.status === 'maintenance') return false;
+      const desired = allocations[inv.id] ?? 0;
+      const current = typeof inv.current_allocated === 'number' ? inv.current_allocated : 0;
+      return desired !== current;
+    });
+
+    if (changedItems.length === 0) {
+      setSuccessMsg('Semua alokasi sudah sesuai, tidak ada perubahan.');
+      setTimeout(() => setSuccessMsg(''), 2500);
+      return;
+    }
+
+    setSaving(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      for (const inv of changedItems) {
+        const res = await fetch(apiUrl('/api/operations/inventories/allocate'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            booking_id: schedule.booking_id,
+            inventory_id: inv.id,
+            quantity: allocations[inv.id] ?? 0,
+          }),
+          credentials: 'include',
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(`${inv.item_name}: ${data.error || 'Gagal menyimpan alokasi.'}`);
+          await fetchInventories();
+          setSaving(false);
+          return;
+        }
+      }
+      await fetchInventories();
+      setSuccessMsg(`${changedItems.length} item inventaris berhasil diperbarui.`);
+      setTimeout(() => setSuccessMsg(''), 3000);
+    } catch {
+      setError('Kesalahan jaringan saat menyimpan semua alokasi.');
     }
     setSaving(false);
   };
@@ -96,8 +143,10 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
         ) : (
           <div className="space-y-4 max-h-[50vh] overflow-y-auto pr-2 custom-scrollbar">
             {inventories.map(inv => {
-              const availableStock = typeof inv.available_stock === 'number' ? inv.available_stock : inv.total_quantity;
               const isMaintenance = inv.status === 'maintenance';
+              const currentAllocated = typeof inv.current_allocated === 'number' ? inv.current_allocated : 0;
+              const maxAllocatable = typeof inv.max_allocatable === 'number' ? inv.max_allocatable : inv.total_quantity;
+              const remainingFree = typeof inv.available_stock === 'number' ? inv.available_stock : Math.max(0, maxAllocatable - currentAllocated);
               const borrowedByOthers = typeof inv.borrowed_by_others === 'number' ? inv.borrowed_by_others : 0;
 
               return (
@@ -105,25 +154,30 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h4 className="font-semibold text-slate-200">{inv.item_name}</h4>
+                      {currentAllocated > 0 && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                          Dialokasikan: {currentAllocated}
+                        </span>
+                      )}
                       {isMaintenance && (
                         <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
                           Pemeliharaan
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      Sisa Tersedia Tanggal Ini: <span className={availableStock > 0 && !isMaintenance ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>{isMaintenance ? 0 : availableStock}</span> / {inv.total_quantity}
-                      {borrowedByOthers > 0 ? ` (dipinjam jadwal lain: ${borrowedByOthers})` : ''}
+                    <p className="text-xs text-slate-300 mt-1">
+                      Sisa Bebas Tanggal Ini: <span className={remainingFree > 0 && !isMaintenance ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>{isMaintenance ? 0 : remainingFree}</span> / {inv.total_quantity}
+                      {borrowedByOthers > 0 ? ` · Dipinjam jadwal lain: ${borrowedByOthers}` : ''}
                     </p>
                   </div>
                   <div className="flex gap-2 items-center">
                     <input 
                       type="number"
                       min="0"
-                      max={isMaintenance ? 0 : availableStock}
+                      max={isMaintenance ? 0 : maxAllocatable}
                       disabled={isMaintenance}
-                      value={allocations[inv.id] || 0}
-                      onChange={(e) => setAllocations({ ...allocations, [inv.id]: parseInt(e.target.value) || 0 })}
+                      value={allocations[inv.id] ?? 0}
+                      onChange={(e) => setAllocations({ ...allocations, [inv.id]: Math.max(0, parseInt(e.target.value, 10) || 0) })}
                       className="w-20 bg-slate-900/50 border border-slate-700 rounded-lg px-3 py-1.5 text-center text-white focus:ring-2 focus:ring-blue-500 outline-none disabled:opacity-50"
                     />
                     <button 
@@ -139,7 +193,15 @@ export default function InventoryModal({ schedule, onClose }: { schedule: any, o
             })}
           </div>
         )}
-        <div className="mt-6 pt-4 border-t border-slate-700/60 flex justify-end">
+        <div className="mt-6 pt-4 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            disabled={saving || loading}
+            className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-sm font-medium transition-colors disabled:opacity-50"
+          >
+            {saving ? 'Menyimpan...' : 'Simpan Semua Perubahan'}
+          </button>
           <button
             type="button"
             onClick={onClose}
