@@ -24,16 +24,16 @@ export default function ItAdminPage() {
   const { updateSettings: updateBrandingContext } = useBranding();
   const router = useRouter();
 
-  const [tab, setTab] = useState<'settings' | 'users' | 'audit'>(() => {
+  const [tab, setTab] = useState<'settings' | 'assets' | 'users' | 'audit'>(() => {
     const q = getQueryParam('tab');
-    return q === 'users' || q === 'audit' ? q : 'settings';
+    return q === 'users' || q === 'audit' || q === 'assets' ? q : 'settings';
   });
   const [settingsTab, setSettingsTab] = useState<'sop' | 'branding' | 'tata_naskah' | 'smtp'>(() => {
     const q = getQueryParam('sub');
     return q === 'branding' || q === 'tata_naskah' || q === 'smtp' ? q : 'sop';
   });
 
-  const handleTabChange = (nextTab: 'settings' | 'users' | 'audit') => {
+  const handleTabChange = (nextTab: 'settings' | 'assets' | 'users' | 'audit') => {
     setTab(nextTab);
     setQueryParams({
       tab: nextTab,
@@ -79,9 +79,23 @@ export default function ItAdminPage() {
   const [smtpTestEmail, setSmtpTestEmail] = useState('');
   const [testingSmtp, setTestingSmtp] = useState(false);
 
+  // Assets (Venues & Inventories) states
+  const [venuesList, setVenuesList] = useState<any[]>([]);
+  const [inventoriesList, setInventoriesList] = useState<any[]>([]);
+  const [loadingAssets, setLoadingAssets] = useState(false);
+  const [newVenue, setNewVenue] = useState({ name: '', capacity: 500, status: 'active' });
+  const [creatingVenue, setCreatingVenue] = useState(false);
+  const [newInventory, setNewInventory] = useState({ item_name: '', total_quantity: 10, status: 'available' });
+  const [creatingInventory, setCreatingInventory] = useState(false);
+
   // User management states
   const [usersList, setUsersList] = useState<any[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState('all');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [resetPwdModal, setResetPwdModal] = useState<{ user: any; newPassword: string } | null>(null);
+  const [resettingPwd, setResettingPwd] = useState(false);
   const [newStaff, setNewStaff] = useState({
     name: '',
     email: '',
@@ -94,6 +108,10 @@ export default function ItAdminPage() {
   // Audit log states
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [auditSearch, setAuditSearch] = useState('');
+  const [debouncedAuditSearch, setDebouncedAuditSearch] = useState('');
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [selectedAuditLog, setSelectedAuditLog] = useState<any | null>(null);
 
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
     setToast({ show: true, message, type });
@@ -117,6 +135,11 @@ export default function ItAdminPage() {
       );
     }
   }, [isAuthenticated, user, router]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedAuditSearch(auditSearch), 300);
+    return () => clearTimeout(timer);
+  }, [auditSearch]);
 
   const fetchSettingsData = async () => {
     try {
@@ -161,14 +184,34 @@ export default function ItAdminPage() {
     }
   };
 
+  const fetchAssets = async () => {
+    setLoadingAssets(true);
+    try {
+      const [vRes, iRes] = await Promise.all([
+        fetch(apiUrl('/api/it-admin/venues'), { credentials: 'include', cache: 'no-store' }),
+        fetch(apiUrl('/api/it-admin/inventories'), { credentials: 'include', cache: 'no-store' }),
+      ]);
+      const vData = await vRes.json().catch(() => ({}));
+      const iData = await iRes.json().catch(() => ({}));
+      if (vRes.ok) setVenuesList(vData.data || []);
+      else showToast(vData.error || 'Gagal memuat daftar fasilitas.', 'error');
+      if (iRes.ok) setInventoriesList(iData.data || []);
+      else showToast(iData.error || 'Gagal memuat daftar inventaris.', 'error');
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat memuat aset.', 'error');
+    }
+    setLoadingAssets(false);
+  };
+
   const fetchUsers = async () => {
     setLoadingUsers(true);
     try {
-      const res = await fetch(apiUrl('/api/it-admin/users'), { credentials: 'include' });
-      const data = await res.json();
+      const res = await fetch(apiUrl('/api/it-admin/users'), { credentials: 'include', cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) setUsersList(data.data || []);
-    } catch (err) {
-      console.error(err);
+      else showToast(data.error || 'Gagal memuat daftar pengguna.', 'error');
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat memuat pengguna.', 'error');
     }
     setLoadingUsers(false);
   };
@@ -176,11 +219,18 @@ export default function ItAdminPage() {
   const fetchAuditLogs = async () => {
     setLoadingLogs(true);
     try {
-      const res = await fetch(apiUrl('/api/reports/audit-logs?limit=100'), { credentials: 'include' });
-      const data = await res.json();
+      const query = new URLSearchParams({ limit: '100' });
+      if (debouncedAuditSearch.trim()) query.append('search', debouncedAuditSearch.trim());
+      if (auditActionFilter) query.append('action', auditActionFilter);
+      const res = await fetch(apiUrl(`/api/reports/audit-logs?${query.toString()}`), {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) setAuditLogs(data.data || []);
-    } catch (err) {
-      console.error(err);
+      else showToast(data.error || 'Gagal memuat audit log.', 'error');
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat memuat audit log.', 'error');
     }
     setLoadingLogs(false);
   };
@@ -188,9 +238,10 @@ export default function ItAdminPage() {
   useEffect(() => {
     if (!isAuthenticated || user?.role !== 'it_admin') return;
     if (tab === 'settings') fetchSettingsData();
+    if (tab === 'assets') fetchAssets();
     if (tab === 'users') fetchUsers();
     if (tab === 'audit') fetchAuditLogs();
-  }, [tab, isAuthenticated, user]);
+  }, [tab, isAuthenticated, user, debouncedAuditSearch, auditActionFilter]);
 
   const handleSaveSop = async () => {
     setSavingSop(true);
@@ -413,7 +464,10 @@ export default function ItAdminPage() {
     setCreatingStaff(false);
   };
 
-  const handleUpdateUser = async (targetId: string, patch: { role?: string; is_active?: boolean }) => {
+  const handleUpdateUser = async (
+    targetId: string,
+    patch: { role?: string; is_active?: boolean; reputation_flag?: string }
+  ) => {
     try {
       const res = await fetch(apiUrl(`/api/it-admin/users/${targetId}`), {
         method: 'PATCH',
@@ -432,6 +486,138 @@ export default function ItAdminPage() {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
   };
+
+  const handleResetUserPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPwdModal) return;
+    setResettingPwd(true);
+    try {
+      const res = await fetch(apiUrl(`/api/it-admin/users/${resetPwdModal.user.id}/reset-password`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ new_password: resetPwdModal.newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(data.message || 'Kata sandi pengguna berhasil direset.');
+        setResetPwdModal(null);
+      } else {
+        showToast(data.error || 'Gagal mereset kata sandi.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setResettingPwd(false);
+  };
+
+  const handleCreateVenue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingVenue(true);
+    try {
+      const res = await fetch(apiUrl('/api/it-admin/venues'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(newVenue),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(data.message || 'Fasilitas baru berhasil ditambahkan.');
+        setNewVenue({ name: '', capacity: 500, status: 'active' });
+        fetchAssets();
+      } else {
+        showToast(data.error || 'Gagal menambah fasilitas.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setCreatingVenue(false);
+  };
+
+  const handleUpdateVenue = async (
+    id: string,
+    patch: { name?: string; capacity?: number; status?: string }
+  ) => {
+    try {
+      const res = await fetch(apiUrl(`/api/it-admin/venues/${id}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast('Data fasilitas diperbarui.');
+        fetchAssets();
+      } else {
+        showToast(data.error || 'Gagal memperbarui fasilitas.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+  };
+
+  const handleCreateInventory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingInventory(true);
+    try {
+      const res = await fetch(apiUrl('/api/it-admin/inventories'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(newInventory),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(data.message || 'Inventaris baru berhasil ditambahkan.');
+        setNewInventory({ item_name: '', total_quantity: 10, status: 'available' });
+        fetchAssets();
+      } else {
+        showToast(data.error || 'Gagal menambah inventaris.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+    setCreatingInventory(false);
+  };
+
+  const handleUpdateInventory = async (
+    id: string,
+    patch: { item_name?: string; total_quantity?: number; status?: string }
+  ) => {
+    try {
+      const res = await fetch(apiUrl(`/api/it-admin/inventories/${id}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast('Data inventaris diperbarui.');
+        fetchAssets();
+      } else {
+        showToast(data.error || 'Gagal memperbarui inventaris.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan.', 'error');
+    }
+  };
+
+  const filteredUsers = usersList.filter((u) => {
+    const q = userSearch.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      [u.name, u.email, u.department_or_faculty].some(
+        (field) => typeof field === 'string' && field.toLowerCase().includes(q)
+      );
+    const matchesRole = userRoleFilter === 'all' || u.role === userRoleFilter;
+    const matchesStatus =
+      userStatusFilter === 'all' ||
+      (userStatusFilter === 'active' ? u.is_active : !u.is_active);
+    return matchesQuery && matchesRole && matchesStatus;
+  });
 
   if (!isAuthenticated || user?.role !== 'it_admin') {
     return null;
@@ -453,7 +639,9 @@ export default function ItAdminPage() {
 
       <div className="mb-8">
         <h1 className="text-3xl font-bold text-white mb-2">Portal IT Admin</h1>
-        <p className="text-slate-400">Konfigurasi sistem, manajemen akses staf & pengguna, serta pemantauan audit log.</p>
+        <p className="text-slate-400">
+          Konfigurasi sistem, manajemen fasilitas & inventaris, akses staf/pengguna, serta pemantauan audit log.
+        </p>
       </div>
 
       <div className="flex flex-wrap gap-3 mb-6">
@@ -464,6 +652,14 @@ export default function ItAdminPage() {
           }`}
         >
           Pengaturan Sistem
+        </button>
+        <button
+          onClick={() => handleTabChange('assets')}
+          className={`px-4 py-2 rounded-lg font-medium transition-all ${
+            tab === 'assets' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+          }`}
+        >
+          Aset & Inventaris
         </button>
         <button
           onClick={() => handleTabChange('users')}
@@ -846,6 +1042,244 @@ export default function ItAdminPage() {
         </div>
       )}
 
+      {tab === 'assets' && (
+        <div className="space-y-8">
+          {/* Manajemen Fasilitas / Gedung */}
+          <div className="glass-card rounded-2xl p-6 space-y-5">
+            <div>
+              <h2 className="text-lg font-bold text-white">Manajemen Fasilitas & Gedung (Venues)</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Kelola ruangan/gedung yang dapat dipesan pengguna dan status pemeliharaannya.
+              </p>
+            </div>
+
+            <form onSubmit={handleCreateVenue} className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <input
+                type="text"
+                required
+                placeholder="Nama Fasilitas / Gedung"
+                value={newVenue.name}
+                onChange={(e) => setNewVenue({ ...newVenue, name: e.target.value })}
+                className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+              />
+              <input
+                type="number"
+                required
+                min={1}
+                placeholder="Kapasitas"
+                value={newVenue.capacity}
+                onChange={(e) => setNewVenue({ ...newVenue, capacity: Number(e.target.value || 1) })}
+                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+              />
+              <button
+                type="submit"
+                disabled={creatingVenue}
+                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
+              >
+                {creatingVenue ? 'Menyimpan...' : '+ Tambah Fasilitas'}
+              </button>
+            </form>
+
+            <div className="overflow-x-auto border border-slate-800 rounded-xl">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-800/60 border-b border-slate-700">
+                    <th className="p-3.5 text-slate-300">Nama Fasilitas</th>
+                    <th className="p-3.5 text-slate-300">Kapasitas</th>
+                    <th className="p-3.5 text-slate-300">Status</th>
+                    <th className="p-3.5 text-slate-300">Riwayat Jadwal</th>
+                    <th className="p-3.5 text-slate-300 text-right">Simpan Perubahan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {loadingAssets ? (
+                    <tr><td colSpan={5} className="p-6 text-center text-slate-400">Memuat data fasilitas...</td></tr>
+                  ) : venuesList.length === 0 ? (
+                    <tr><td colSpan={5} className="p-6 text-center text-slate-500">Belum ada fasilitas terdaftar.</td></tr>
+                  ) : venuesList.map((v) => (
+                    <tr key={`${v.id}-${v.name}-${v.capacity}-${v.status}`} className="hover:bg-slate-800/30">
+                      <td className="p-3.5">
+                        <form
+                          id={`venue-form-${v.id}`}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const fd = new FormData(e.currentTarget);
+                            handleUpdateVenue(v.id, {
+                              name: String(fd.get('name') || v.name),
+                              capacity: Number(fd.get('capacity') || v.capacity),
+                            });
+                          }}
+                        >
+                          <input
+                            name="name"
+                            type="text"
+                            required
+                            defaultValue={v.name}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                          />
+                        </form>
+                      </td>
+                      <td className="p-3.5">
+                        <input
+                          form={`venue-form-${v.id}`}
+                          name="capacity"
+                          type="number"
+                          min={1}
+                          required
+                          defaultValue={v.capacity}
+                          className="w-28 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                        />
+                      </td>
+                      <td className="p-3.5">
+                        <select
+                          value={v.status}
+                          onChange={(e) => handleUpdateVenue(v.id, { status: e.target.value })}
+                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border ${
+                            v.status === 'active'
+                              ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                              : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                          }`}
+                        >
+                          <option value="active">Aktif</option>
+                          <option value="under_maintenance">Pemeliharaan</option>
+                        </select>
+                      </td>
+                      <td className="p-3.5 text-xs text-slate-400">
+                        {v._count?.schedules ?? 0} slot jadwal
+                      </td>
+                      <td className="p-3.5 text-right">
+                        <button
+                          type="submit"
+                          form={`venue-form-${v.id}`}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-blue-600 text-xs font-medium text-white border border-slate-700 transition-colors"
+                        >
+                          Simpan
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Manajemen Inventaris Master */}
+          <div className="glass-card rounded-2xl p-6 space-y-5">
+            <div>
+              <h2 className="text-lg font-bold text-white">Manajemen Inventaris Master (Add-ons)</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Atur stok total perlengkapan ekstra yang dapat dialokasikan Pengelola Lapangan.
+              </p>
+            </div>
+
+            <form onSubmit={handleCreateInventory} className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <input
+                type="text"
+                required
+                placeholder="Nama Barang (mis. Kursi Tambahan / Proyektor)"
+                value={newInventory.item_name}
+                onChange={(e) => setNewInventory({ ...newInventory, item_name: e.target.value })}
+                className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+              />
+              <input
+                type="number"
+                required
+                min={0}
+                placeholder="Stok Total"
+                value={newInventory.total_quantity}
+                onChange={(e) => setNewInventory({ ...newInventory, total_quantity: Number(e.target.value || 0) })}
+                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+              />
+              <button
+                type="submit"
+                disabled={creatingInventory}
+                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
+              >
+                {creatingInventory ? 'Menyimpan...' : '+ Tambah Barang'}
+              </button>
+            </form>
+
+            <div className="overflow-x-auto border border-slate-800 rounded-xl">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-800/60 border-b border-slate-700">
+                    <th className="p-3.5 text-slate-300">Nama Barang</th>
+                    <th className="p-3.5 text-slate-300">Stok Total</th>
+                    <th className="p-3.5 text-slate-300">Status</th>
+                    <th className="p-3.5 text-slate-300 text-right">Simpan Perubahan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {loadingAssets ? (
+                    <tr><td colSpan={4} className="p-6 text-center text-slate-400">Memuat data inventaris...</td></tr>
+                  ) : inventoriesList.length === 0 ? (
+                    <tr><td colSpan={4} className="p-6 text-center text-slate-500">Belum ada inventaris terdaftar.</td></tr>
+                  ) : inventoriesList.map((inv) => (
+                    <tr key={`${inv.id}-${inv.item_name}-${inv.total_quantity}-${inv.status}`} className="hover:bg-slate-800/30">
+                      <td className="p-3.5">
+                        <form
+                          id={`inv-form-${inv.id}`}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const fd = new FormData(e.currentTarget);
+                            handleUpdateInventory(inv.id, {
+                              item_name: String(fd.get('item_name') || inv.item_name),
+                              total_quantity: Number(fd.get('total_quantity') ?? inv.total_quantity),
+                            });
+                          }}
+                        >
+                          <input
+                            name="item_name"
+                            type="text"
+                            required
+                            defaultValue={inv.item_name}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                          />
+                        </form>
+                      </td>
+                      <td className="p-3.5">
+                        <input
+                          form={`inv-form-${inv.id}`}
+                          name="total_quantity"
+                          type="number"
+                          min={0}
+                          required
+                          defaultValue={inv.total_quantity}
+                          className="w-28 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                        />
+                      </td>
+                      <td className="p-3.5">
+                        <select
+                          value={inv.status}
+                          onChange={(e) => handleUpdateInventory(inv.id, { status: e.target.value })}
+                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border ${
+                            inv.status === 'available'
+                              ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                              : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                          }`}
+                        >
+                          <option value="available">Tersedia</option>
+                          <option value="maintenance">Pemeliharaan</option>
+                        </select>
+                      </td>
+                      <td className="p-3.5 text-right">
+                        <button
+                          type="submit"
+                          form={`inv-form-${inv.id}`}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-blue-600 text-xs font-medium text-white border border-slate-700 transition-colors"
+                        >
+                          Simpan
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === 'users' && (
         <div className="space-y-6">
           <form onSubmit={handleCreateStaff} className="glass-card rounded-2xl p-6 space-y-4">
@@ -904,51 +1338,212 @@ export default function ItAdminPage() {
             </div>
           </form>
 
-          <div className="glass-card rounded-2xl overflow-x-auto">
+          {/* Filter & Search Users */}
+          <div className="glass-card rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="text-sm font-semibold text-white">
+                Daftar Akun ({filteredUsers.length} dari {usersList.length})
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  placeholder="Cari nama, email, unit..."
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white w-52"
+                />
+                <select
+                  value={userRoleFilter}
+                  onChange={(e) => setUserRoleFilter(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                >
+                  <option value="all">Semua Role</option>
+                  {ROLE_OPTIONS.map((r) => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+                <select
+                  value={userStatusFilter}
+                  onChange={(e) => setUserStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                >
+                  <option value="all">Semua Status</option>
+                  <option value="active">Aktif</option>
+                  <option value="inactive">Nonaktif</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-800/50 border-b border-slate-700">
+                    <th className="p-4 text-slate-300">Nama & Unit</th>
+                    <th className="p-4 text-slate-300">Email</th>
+                    <th className="p-4 text-slate-300">Role</th>
+                    <th className="p-4 text-slate-300">KYC</th>
+                    <th className="p-4 text-slate-300">Reputasi</th>
+                    <th className="p-4 text-slate-300">Status</th>
+                    <th className="p-4 text-slate-300">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {loadingUsers ? (
+                    <tr><td colSpan={7} className="p-6 text-center text-slate-400">Memuat data pengguna...</td></tr>
+                  ) : filteredUsers.length === 0 ? (
+                    <tr><td colSpan={7} className="p-6 text-center text-slate-500">Tidak ada pengguna yang sesuai filter.</td></tr>
+                  ) : filteredUsers.map((u) => (
+                    <tr key={u.id} className="hover:bg-slate-800/30">
+                      <td className="p-4">
+                        <div className="font-medium text-white">{u.name}</div>
+                        <div className="text-xs text-slate-400">{u.department_or_faculty || '-'}</div>
+                      </td>
+                      <td className="p-4 text-slate-400 text-xs">{u.email}</td>
+                      <td className="p-4">
+                        <select
+                          value={u.role}
+                          disabled={u.id === user.id}
+                          onChange={(e) => handleUpdateUser(u.id, { role: e.target.value })}
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white disabled:opacity-50"
+                        >
+                          {ROLE_OPTIONS.map((r) => (
+                            <option key={r} value={r}>{r}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="p-4 text-xs text-slate-300">{u.kyc_status}</td>
+                      <td className="p-4">
+                        <select
+                          value={u.reputation_flag || 'clear'}
+                          onChange={(e) => handleUpdateUser(u.id, { reputation_flag: e.target.value })}
+                          className={`border rounded-lg px-2 py-1 text-xs font-medium ${
+                            u.reputation_flag === 'blacklisted'
+                              ? 'bg-red-950/60 border-red-500/40 text-red-300'
+                              : u.reputation_flag === 'warning'
+                                ? 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          <option value="clear">clear</option>
+                          <option value="warning">warning</option>
+                          <option value="blacklisted">blacklisted</option>
+                        </select>
+                      </td>
+                      <td className="p-4">
+                        <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${u.is_active ? 'bg-green-500/15 text-green-400' : 'bg-red-500/15 text-red-400'}`}>
+                          {u.is_active ? 'Aktif' : 'Nonaktif'}
+                        </span>
+                      </td>
+                      <td className="p-4">
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={u.id === user.id}
+                            onClick={() => handleUpdateUser(u.id, { is_active: !u.is_active })}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                          >
+                            {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setResetPwdModal({ user: u, newPassword: '' })}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/25"
+                          >
+                            Reset Sandi
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'audit' && (
+        <div className="glass-card rounded-2xl overflow-hidden">
+          <div className="p-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <h2 className="text-base font-bold text-white">Log Aktivitas Tata Kelola (100 Terbaru)</h2>
+            <div className="flex flex-wrap gap-2">
+              <select
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              >
+                <option value="">Semua Aksi</option>
+                {[
+                  'APPROVE_BOOKING',
+                  'REJECT_BOOKING',
+                  'REVOKE_BOOKING',
+                  'APPROVE_KYC',
+                  'REJECT_KYC',
+                  'INIT_BAP',
+                  'SIGN_BAP',
+                  'CREATE_STAFF_ACCOUNT',
+                  'UPDATE_USER_ACCESS',
+                  'RESET_USER_PASSWORD',
+                  'CREATE_VENUE',
+                  'UPDATE_VENUE',
+                  'CREATE_INVENTORY',
+                  'UPDATE_INVENTORY',
+                  'UPDATE_SMTP_CONFIG',
+                  'TEST_SMTP',
+                ].map((act) => (
+                  <option key={act} value={act}>{act}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                placeholder="Cari aktor, entitas, ID, IP..."
+                value={auditSearch}
+                onChange={(e) => setAuditSearch(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white w-56"
+              />
+            </div>
+          </div>
+          <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-800/50 border-b border-slate-700">
-                  <th className="p-4 text-slate-300">Nama</th>
-                  <th className="p-4 text-slate-300">Email</th>
-                  <th className="p-4 text-slate-300">Role</th>
-                  <th className="p-4 text-slate-300">KYC</th>
-                  <th className="p-4 text-slate-300">Status</th>
+                  <th className="p-4 text-slate-300">Waktu (WITA)</th>
+                  <th className="p-4 text-slate-300">Aktor</th>
                   <th className="p-4 text-slate-300">Aksi</th>
+                  <th className="p-4 text-slate-300">Target</th>
+                  <th className="p-4 text-slate-300">IP</th>
+                  <th className="p-4 text-slate-300 text-right">Detail</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {loadingUsers ? (
-                  <tr><td colSpan={6} className="p-6 text-center text-slate-400">Memuat data pengguna...</td></tr>
-                ) : usersList.map((u) => (
-                  <tr key={u.id}>
-                    <td className="p-4 font-medium text-white">{u.name}</td>
-                    <td className="p-4 text-slate-400">{u.email}</td>
-                    <td className="p-4">
-                      <select
-                        value={u.role}
-                        disabled={u.id === user.id}
-                        onChange={(e) => handleUpdateUser(u.id, { role: e.target.value })}
-                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white disabled:opacity-50"
-                      >
-                        {ROLE_OPTIONS.map((r) => (
-                          <option key={r} value={r}>{r}</option>
-                        ))}
-                      </select>
+                {loadingLogs ? (
+                  <tr><td colSpan={6} className="p-6 text-center text-slate-400">Memuat audit log...</td></tr>
+                ) : auditLogs.length === 0 ? (
+                  <tr><td colSpan={6} className="p-6 text-center text-slate-500">Belum ada catatan audit log.</td></tr>
+                ) : auditLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-800/30">
+                    <td className="p-4 text-slate-400 whitespace-nowrap text-xs">
+                      {new Date(log.created_at).toLocaleString('id-ID', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                        timeZone: 'Asia/Makassar',
+                      })}{' '}
+                      WITA
                     </td>
-                    <td className="p-4 text-slate-300">{u.kyc_status}</td>
-                    <td className="p-4">
-                      <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${u.is_active ? 'bg-green-500/15 text-green-400' : 'bg-red-500/15 text-red-400'}`}>
-                        {u.is_active ? 'Aktif' : 'Nonaktif'}
-                      </span>
+                    <td className="p-4 text-white">
+                      <div>{log.actor?.name}</div>
+                      <div className="text-xs text-slate-400">{log.actor?.email} ({log.actor?.role})</div>
                     </td>
-                    <td className="p-4">
+                    <td className="p-4 font-mono text-xs text-blue-300">{log.action}</td>
+                    <td className="p-4 text-slate-300 text-xs font-mono">{log.target_entity}: {log.target_id}</td>
+                    <td className="p-4 text-slate-400 text-xs">{log.ip_address || '-'}</td>
+                    <td className="p-4 text-right">
                       <button
                         type="button"
-                        disabled={u.id === user.id}
-                        onClick={() => handleUpdateUser(u.id, { is_active: !u.is_active })}
-                        className="px-3 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                        onClick={() => setSelectedAuditLog(log)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700"
                       >
-                        {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                        Lihat Diff
                       </button>
                     </td>
                   </tr>
@@ -959,37 +1554,97 @@ export default function ItAdminPage() {
         </div>
       )}
 
-      {tab === 'audit' && (
-        <div className="glass-card rounded-2xl overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="bg-slate-800/50 border-b border-slate-700">
-                <th className="p-4 text-slate-300">Waktu</th>
-                <th className="p-4 text-slate-300">Aktor</th>
-                <th className="p-4 text-slate-300">Aksi</th>
-                <th className="p-4 text-slate-300">Target</th>
-                <th className="p-4 text-slate-300">IP</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {loadingLogs ? (
-                <tr><td colSpan={5} className="p-6 text-center text-slate-400">Memuat audit log...</td></tr>
-              ) : auditLogs.length === 0 ? (
-                <tr><td colSpan={5} className="p-6 text-center text-slate-500">Belum ada catatan audit log.</td></tr>
-              ) : auditLogs.map((log) => (
-                <tr key={log.id}>
-                  <td className="p-4 text-slate-400 whitespace-nowrap">{new Date(log.created_at).toLocaleString('id-ID')}</td>
-                  <td className="p-4 text-white">
-                    <div>{log.actor?.name}</div>
-                    <div className="text-xs text-slate-400">{log.actor?.email} ({log.actor?.role})</div>
-                  </td>
-                  <td className="p-4 font-mono text-xs text-blue-300">{log.action}</td>
-                  <td className="p-4 text-slate-300 text-xs font-mono">{log.target_entity}: {log.target_id}</td>
-                  <td className="p-4 text-slate-400 text-xs">{log.ip_address || '-'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {/* Reset Password Modal */}
+      {resetPwdModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="glass-card max-w-md w-full rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80">
+              <h3 className="text-lg font-bold text-white">Reset Kata Sandi Pengguna</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {resetPwdModal.user.name} ({resetPwdModal.user.email})
+              </p>
+            </div>
+            <form onSubmit={handleResetUserPassword} className="p-5 space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
+                  Kata Sandi Baru (min. 8 karakter)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={resetPwdModal.newPassword}
+                  onChange={(e) =>
+                    setResetPwdModal((prev) => (prev ? { ...prev, newPassword: e.target.value } : null))
+                  }
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white"
+                  placeholder="Masukkan kata sandi baru..."
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetPwdModal(null)}
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={resettingPwd || resetPwdModal.newPassword.length < 8}
+                  className="bg-blue-600 hover:bg-blue-500 px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  {resettingPwd ? 'Menyimpan...' : 'Simpan Kata Sandi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Audit Detail Diff Modal */}
+      {selectedAuditLog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="glass-card max-w-2xl w-full rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex justify-between items-center">
+              <div>
+                <h3 className="text-lg font-bold text-white">Detail Perubahan Audit</h3>
+                <p className="text-xs font-mono text-blue-300 mt-0.5">
+                  {selectedAuditLog.action} · {selectedAuditLog.target_entity}: {selectedAuditLog.target_id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAuditLog(null)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[70vh] overflow-y-auto text-xs">
+              <div>
+                <span className="block font-semibold text-slate-400 mb-1.5">Nilai Sebelumnya (`old_value`)</span>
+                <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 overflow-x-auto">
+                  {selectedAuditLog.old_value ? JSON.stringify(selectedAuditLog.old_value, null, 2) : '—'}
+                </pre>
+              </div>
+              <div>
+                <span className="block font-semibold text-emerald-400 mb-1.5">Nilai Baru (`new_value`)</span>
+                <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-emerald-200 overflow-x-auto">
+                  {selectedAuditLog.new_value ? JSON.stringify(selectedAuditLog.new_value, null, 2) : '—'}
+                </pre>
+              </div>
+            </div>
+            <div className="p-4 border-t border-slate-700/50 bg-slate-900/60 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedAuditLog(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-white"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

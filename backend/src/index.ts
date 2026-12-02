@@ -15,7 +15,21 @@ import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVen
 import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings, getBrandingLogo, deleteBrandingLogo } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification } from './controllers/notification.controller';
 import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
-import { listUsers, createStaffUser, updateUserAccess, getSmtpSettings, updateSmtpSettings, testSmtpConnection } from './controllers/itAdmin.controller';
+import {
+  listUsers,
+  createStaffUser,
+  updateUserAccess,
+  resetUserPasswordByAdmin,
+  getSmtpSettings,
+  updateSmtpSettings,
+  testSmtpConnection,
+  listVenuesAdmin,
+  createVenueAdmin,
+  updateVenueAdmin,
+  listInventoriesAdmin,
+  createInventoryAdmin,
+  updateInventoryAdmin,
+} from './controllers/itAdmin.controller';
 import { getAuditLogs, getExecutiveOverview } from './controllers/reports.controller';
 import { requireAuth, requireRole } from './middlewares/auth.middleware';
 import { requireVerifiedKYC } from './middlewares/kyc.middleware';
@@ -282,10 +296,17 @@ app.delete('/api/settings/branding/logo', requireAuth, requireRole(['it_admin'])
 app.get('/api/settings/:key', getSettings);
 app.put('/api/settings/:key', requireAuth, requireRole(['it_admin']), updateSettings);
 
-// IT Admin Routes (Staff & User Access Management + SMTP Diagnostics)
+// IT Admin Routes (Staff & User Access Management + Assets + SMTP Diagnostics)
 app.get('/api/it-admin/users', requireAuth, requireRole(['it_admin']), listUsers);
 app.post('/api/it-admin/users/staff', requireAuth, requireRole(['it_admin']), createStaffUser);
 app.patch('/api/it-admin/users/:id', requireAuth, requireRole(['it_admin']), updateUserAccess);
+app.post('/api/it-admin/users/:id/reset-password', requireAuth, requireRole(['it_admin']), resetUserPasswordByAdmin);
+app.get('/api/it-admin/venues', requireAuth, requireRole(['it_admin']), listVenuesAdmin);
+app.post('/api/it-admin/venues', requireAuth, requireRole(['it_admin']), createVenueAdmin);
+app.patch('/api/it-admin/venues/:id', requireAuth, requireRole(['it_admin']), updateVenueAdmin);
+app.get('/api/it-admin/inventories', requireAuth, requireRole(['it_admin']), listInventoriesAdmin);
+app.post('/api/it-admin/inventories', requireAuth, requireRole(['it_admin']), createInventoryAdmin);
+app.patch('/api/it-admin/inventories/:id', requireAuth, requireRole(['it_admin']), updateInventoryAdmin);
 app.get('/api/it-admin/smtp', requireAuth, requireRole(['it_admin']), getSmtpSettings);
 app.put('/api/it-admin/smtp', requireAuth, requireRole(['it_admin']), updateSmtpSettings);
 app.post('/api/it-admin/test-smtp', requireAuth, requireRole(['it_admin']), testSmtpConnection);

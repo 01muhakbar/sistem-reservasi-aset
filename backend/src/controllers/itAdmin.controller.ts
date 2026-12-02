@@ -1,4 +1,4 @@
-import { KycStatus, PrismaClient, Role } from '@prisma/client';
+import { InventoryStatus, KycStatus, PrismaClient, ReputationFlag, Role, VenueStatus } from '@prisma/client';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { recordAuditLog } from '../services/audit.service';
@@ -18,6 +18,7 @@ export const listUsers = async (req: Request, res: Response): Promise<void> => {
         role: true,
         department_or_faculty: true,
         kyc_status: true,
+        reputation_flag: true,
         is_active: true,
         created_at: true,
         updated_at: true,
@@ -106,11 +107,18 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
   try {
     const actorId = (req as any).user.id;
     const targetId = String(req.params.id);
-    const { role, is_active, department_or_faculty } = req.body;
+    const { role, is_active, department_or_faculty, reputation_flag } = req.body;
 
     const existing = await prisma.users.findUnique({
       where: { id: targetId },
-      select: { id: true, email: true, role: true, is_active: true, department_or_faculty: true },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        is_active: true,
+        department_or_faculty: true,
+        reputation_flag: true,
+      },
     });
 
     if (!existing) {
@@ -133,6 +141,11 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    if (reputation_flag !== undefined && !Object.values(ReputationFlag).includes(reputation_flag as ReputationFlag)) {
+      res.status(400).json({ error: 'Reputation flag tidak valid.' });
+      return;
+    }
+
     const updatedUser = await prisma.$transaction(async (tx) => {
       const updated = await tx.users.update({
         where: { id: targetId },
@@ -140,6 +153,7 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
           ...(role !== undefined ? { role: role as Role } : {}),
           ...(typeof is_active === 'boolean' ? { is_active } : {}),
           ...(department_or_faculty !== undefined ? { department_or_faculty } : {}),
+          ...(reputation_flag !== undefined ? { reputation_flag: reputation_flag as ReputationFlag } : {}),
         },
         select: {
           id: true,
@@ -148,6 +162,7 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
           role: true,
           department_or_faculty: true,
           kyc_status: true,
+          reputation_flag: true,
           is_active: true,
           updated_at: true,
         },
@@ -162,11 +177,13 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
           role: existing.role,
           is_active: existing.is_active,
           department_or_faculty: existing.department_or_faculty,
+          reputation_flag: existing.reputation_flag,
         },
         newValue: {
           role: updated.role,
           is_active: updated.is_active,
           department_or_faculty: updated.department_or_faculty,
+          reputation_flag: updated.reputation_flag,
         },
         req,
       });
@@ -177,6 +194,52 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
     res.status(200).json({ message: 'Akses pengguna berhasil diperbarui.', data: updatedUser });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memperbarui akses pengguna.' });
+  }
+};
+
+// POST /api/it-admin/users/:id/reset-password
+export const resetUserPasswordByAdmin = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const targetId = String(req.params.id);
+    const { new_password } = req.body;
+
+    if (!new_password || String(new_password).length < 8) {
+      res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
+      return;
+    }
+
+    const existing = await prisma.users.findUnique({
+      where: { id: targetId },
+      select: { id: true, email: true },
+    });
+
+    if (!existing) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    const password_hash = await bcrypt.hash(String(new_password), 12);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.users.update({
+        where: { id: targetId },
+        data: { password_hash },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'RESET_USER_PASSWORD',
+        targetEntity: 'User',
+        targetId,
+        newValue: { email: existing.email, password_reset: true },
+        req,
+      });
+    });
+
+    res.status(200).json({ message: `Kata sandi untuk ${existing.email} berhasil direset.` });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal mereset kata sandi pengguna.' });
   }
 };
 
@@ -267,5 +330,215 @@ export const testSmtpConnection = async (req: Request, res: Response): Promise<v
     });
   } catch (error: any) {
     res.status(400).json({ error: error.message || 'Gagal menghubungkan ke server SMTP.' });
+  }
+};
+
+// GET /api/it-admin/venues
+export const listVenuesAdmin = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const venues = await prisma.venues.findMany({
+      include: {
+        _count: { select: { schedules: true } },
+      },
+      orderBy: { name: 'asc' },
+    });
+    res.status(200).json({ data: venues });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memuat daftar fasilitas.' });
+  }
+};
+
+// POST /api/it-admin/venues
+export const createVenueAdmin = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const { name, capacity, status } = req.body;
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    const parsedCapacity = Number(capacity);
+
+    if (!cleanName || !Number.isInteger(parsedCapacity) || parsedCapacity < 1) {
+      res.status(400).json({ error: 'Nama fasilitas dan kapasitas (>= 1) wajib diisi.' });
+      return;
+    }
+
+    const venueStatus: VenueStatus =
+      status === 'under_maintenance' ? VenueStatus.under_maintenance : VenueStatus.active;
+
+    const existing = await prisma.venues.findUnique({ where: { name: cleanName } });
+    if (existing) {
+      res.status(400).json({ error: 'Nama fasilitas sudah terdaftar.' });
+      return;
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      const venue = await tx.venues.create({
+        data: { name: cleanName, capacity: parsedCapacity, status: venueStatus },
+      });
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'CREATE_VENUE',
+        targetEntity: 'Venue',
+        targetId: venue.id,
+        newValue: { name: venue.name, capacity: venue.capacity, status: venue.status },
+        req,
+      });
+      return venue;
+    });
+
+    res.status(201).json({ message: 'Fasilitas baru berhasil ditambahkan.', data: created });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal menambahkan fasilitas.' });
+  }
+};
+
+// PATCH /api/it-admin/venues/:id
+export const updateVenueAdmin = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const targetId = String(req.params.id);
+    const { name, capacity, status } = req.body;
+
+    const existing = await prisma.venues.findUnique({ where: { id: targetId } });
+    if (!existing) {
+      res.status(404).json({ error: 'Fasilitas tidak ditemukan.' });
+      return;
+    }
+
+    const nextName = typeof name === 'string' && name.trim() ? name.trim() : undefined;
+    const nextCapacity = capacity !== undefined ? Number(capacity) : undefined;
+    if (nextCapacity !== undefined && (!Number.isInteger(nextCapacity) || nextCapacity < 1)) {
+      res.status(400).json({ error: 'Kapasitas harus berupa bilangan bulat minimal 1.' });
+      return;
+    }
+
+    if (status !== undefined && !Object.values(VenueStatus).includes(status as VenueStatus)) {
+      res.status(400).json({ error: 'Status fasilitas tidak valid.' });
+      return;
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const venue = await tx.venues.update({
+        where: { id: targetId },
+        data: {
+          ...(nextName !== undefined ? { name: nextName } : {}),
+          ...(nextCapacity !== undefined ? { capacity: nextCapacity } : {}),
+          ...(status !== undefined ? { status: status as VenueStatus } : {}),
+        },
+      });
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'UPDATE_VENUE',
+        targetEntity: 'Venue',
+        targetId: venue.id,
+        oldValue: { name: existing.name, capacity: existing.capacity, status: existing.status },
+        newValue: { name: venue.name, capacity: venue.capacity, status: venue.status },
+        req,
+      });
+      return venue;
+    });
+
+    res.status(200).json({ message: 'Data fasilitas berhasil diperbarui.', data: updated });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memperbarui fasilitas.' });
+  }
+};
+
+// GET /api/it-admin/inventories
+export const listInventoriesAdmin = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const inventories = await prisma.inventories.findMany({
+      orderBy: { item_name: 'asc' },
+    });
+    res.status(200).json({ data: inventories });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memuat daftar inventaris.' });
+  }
+};
+
+// POST /api/it-admin/inventories
+export const createInventoryAdmin = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const { item_name, total_quantity, status } = req.body;
+    const cleanName = typeof item_name === 'string' ? item_name.trim() : '';
+    const parsedQty = Number(total_quantity);
+
+    if (!cleanName || !Number.isInteger(parsedQty) || parsedQty < 0) {
+      res.status(400).json({ error: 'Nama barang dan jumlah stok (>= 0) wajib diisi.' });
+      return;
+    }
+
+    const invStatus: InventoryStatus =
+      status === 'maintenance' ? InventoryStatus.maintenance : InventoryStatus.available;
+
+    const created = await prisma.$transaction(async (tx) => {
+      const inv = await tx.inventories.create({
+        data: { item_name: cleanName, total_quantity: parsedQty, status: invStatus },
+      });
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'CREATE_INVENTORY',
+        targetEntity: 'Inventory',
+        targetId: inv.id,
+        newValue: { item_name: inv.item_name, total_quantity: inv.total_quantity, status: inv.status },
+        req,
+      });
+      return inv;
+    });
+
+    res.status(201).json({ message: 'Barang inventaris berhasil ditambahkan.', data: created });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal menambahkan inventaris.' });
+  }
+};
+
+// PATCH /api/it-admin/inventories/:id
+export const updateInventoryAdmin = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = (req as any).user.id;
+    const targetId = String(req.params.id);
+    const { item_name, total_quantity, status } = req.body;
+
+    const existing = await prisma.inventories.findUnique({ where: { id: targetId } });
+    if (!existing) {
+      res.status(404).json({ error: 'Inventaris tidak ditemukan.' });
+      return;
+    }
+
+    const nextName = typeof item_name === 'string' && item_name.trim() ? item_name.trim() : undefined;
+    const nextQty = total_quantity !== undefined ? Number(total_quantity) : undefined;
+    if (nextQty !== undefined && (!Number.isInteger(nextQty) || nextQty < 0)) {
+      res.status(400).json({ error: 'Jumlah stok harus berupa bilangan bulat (>= 0).' });
+      return;
+    }
+    if (status !== undefined && !Object.values(InventoryStatus).includes(status as InventoryStatus)) {
+      res.status(400).json({ error: 'Status inventaris tidak valid.' });
+      return;
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const inv = await tx.inventories.update({
+        where: { id: targetId },
+        data: {
+          ...(nextName !== undefined ? { item_name: nextName } : {}),
+          ...(nextQty !== undefined ? { total_quantity: nextQty } : {}),
+          ...(status !== undefined ? { status: status as InventoryStatus } : {}),
+        },
+      });
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'UPDATE_INVENTORY',
+        targetEntity: 'Inventory',
+        targetId: inv.id,
+        oldValue: { item_name: existing.item_name, total_quantity: existing.total_quantity, status: existing.status },
+        newValue: { item_name: inv.item_name, total_quantity: inv.total_quantity, status: inv.status },
+        req,
+      });
+      return inv;
+    });
+
+    res.status(200).json({ message: 'Data inventaris berhasil diperbarui.', data: updated });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memperbarui inventaris.' });
   }
 };
