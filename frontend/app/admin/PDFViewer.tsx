@@ -26,9 +26,11 @@ export default function PDFViewer({ url }: { url: string }) {
     
     async function loadPdf() {
       fetchedUrlRef.current = url;
+      setFetchError(null);
+      setPdfData(null);
       try {
         console.log('Attempting to fetch PDF from:', url);
-        const response = await fetch(url);
+        const response = await fetch(url, { credentials: 'include' });
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status} ${response.statusText}`);
         }

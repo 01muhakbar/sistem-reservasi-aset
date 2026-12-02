@@ -6,8 +6,8 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import cookieParser from 'cookie-parser';
-import { CORS_ORIGINS, PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from './config/env';
-import { createBundledBooking, approveBooking, getBookings, finalizeBooking, cancelDraftBooking, rejectBooking, revokeBooking, getMyBookings, getPdfBooking, trackBooking, rescheduleBooking } from './controllers/booking.controller';
+import { CORS_ORIGINS, PRIVATE_KYC_DIR, PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR } from './config/env';
+import { createBundledBooking, approveBooking, getBookings, finalizeBooking, cancelDraftBooking, rejectBooking, revokeBooking, getMyBookings, getPdfBooking, getBookingDocument, trackBooking, rescheduleBooking } from './controllers/booking.controller';
 import { getActiveVenues, getSchedules, lockSchedule, checkQuickBlockConflicts, quickBlock, getQuickBlocks, updateQuickBlock, unblockQuickBlock } from './controllers/schedule.controller';
 import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
 import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
@@ -87,9 +87,12 @@ if (!fs.existsSync(brandingUploadDir)) {
 if (!fs.existsSync(PRIVATE_KYC_DIR)) {
   fs.mkdirSync(PRIVATE_KYC_DIR, { recursive: true });
 }
+if (!fs.existsSync(PRIVATE_PROPOSALS_DIR)) {
+  fs.mkdirSync(PRIVATE_PROPOSALS_DIR, { recursive: true });
+}
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, uploadDir),
+const proposalStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, PRIVATE_PROPOSALS_DIR),
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
     const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -97,7 +100,7 @@ const storage = multer.diskStorage({
   }
 });
 const proposalUpload = multer({
-  storage,
+  storage: proposalStorage,
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
@@ -183,13 +186,16 @@ const handleKycUpload: express.RequestHandler = (req, res, next) => {
   });
 };
 
-// Upload Endpoint (Authenticated for booking proposals/documents)
+// Upload Endpoint (Authenticated for booking proposals/recommendation documents stored in isolated private dir)
 app.post('/api/upload', requireAuth, handleProposalUpload, (req, res) => {
   if (!req.file) {
     res.status(400).json({ error: 'File dokumen PDF wajib dilampirkan.' });
     return;
   }
-  res.json({ url: `/uploads/${req.file.filename}` });
+  res.json({
+    url: `private/proposals/${req.file.filename}`,
+    filename: req.file.filename,
+  });
 });
 
 // Basic health check route
@@ -227,6 +233,7 @@ app.delete('/api/schedules/quick-block/:id', requireAuth, requireRole(['kasubdit
 
 app.get('/api/bookings/my-bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), getMyBookings);
 app.get('/api/bookings/track/:bookingCode', trackBooking);
+app.get('/api/bookings/:id/documents/:docType', requireAuth, getBookingDocument);
 app.get('/api/bookings/:id/pdf', requireAuth, getPdfBooking);
 
 app.get('/api/bookings', requireAuth, requireRole(['kasubdit']), getBookings);

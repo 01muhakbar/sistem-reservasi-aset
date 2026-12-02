@@ -25,6 +25,7 @@ export default function AdminDashboard() {
   const [bookings, setBookings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [reviewBooking, setReviewBooking] = useState<any | null>(null);
+  const [reviewDocTab, setReviewDocTab] = useState<'proposal' | 'recommendation'>('proposal');
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
   
   // New States
@@ -471,10 +472,13 @@ export default function AdminDashboard() {
                   {booking.status === 'approved' ? (
                     <div className="flex flex-col gap-2">
                       <button 
-                        onClick={() => setReviewBooking(booking)}
+                        onClick={() => {
+                          setReviewBooking(booking);
+                          setReviewDocTab('proposal');
+                        }}
                         className="flex items-center justify-center gap-2 text-sm text-slate-400 hover:text-slate-300 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg transition-colors border border-slate-700"
                       >
-                        📄 Lihat Proposal
+                        📄 {booking.recommendation_letter_url ? 'Lihat 2 Dokumen' : 'Lihat Proposal'}
                       </button>
                       <button 
                         onClick={() => handleDownloadPDF(booking.id)}
@@ -499,14 +503,17 @@ export default function AdminDashboard() {
                     </div>
                   ) : (
                     <button 
-                      onClick={() => setReviewBooking(booking)}
+                      onClick={() => {
+                        setReviewBooking(booking);
+                        setReviewDocTab('proposal');
+                      }}
                       className="flex items-center justify-center gap-2 text-sm text-blue-400 hover:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 px-3 py-1.5 rounded-lg transition-colors border border-blue-500/20"
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                       </svg>
-                      Review Proposal
+                      {booking.recommendation_letter_url ? 'Review 2 Dokumen' : 'Review Proposal'}
                     </button>
                   )}
                 </td>
@@ -680,13 +687,21 @@ export default function AdminDashboard() {
       )}
 
       {/* Review Document Modal */}
-      {reviewBooking && (
+      {reviewBooking && (() => {
+        const activeDocUrl =
+          reviewDocTab === 'proposal'
+            ? reviewBooking.document_url
+            : reviewBooking.recommendation_letter_url;
+        const activeDocLabel =
+          reviewDocTab === 'proposal' ? 'Surat Permohonan' : 'Surat Rekomendasi';
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300">
           <div className="glass-card max-w-4xl w-full max-h-[90vh] rounded-2xl overflow-hidden flex flex-col relative animate-in zoom-in-95 duration-500">
             {/* Header */}
             <div className="p-6 border-b border-slate-700/50 flex justify-between items-center bg-slate-900/50">
               <div>
-                <h3 className="text-xl font-bold text-white mb-1">Review Surat Permohonan</h3>
+                <h3 className="text-xl font-bold text-white mb-1">Tinjauan Dokumen Pengajuan</h3>
                 <p className="text-sm text-slate-400">Unified ID: <span className="font-mono text-blue-400">{reviewBooking.booking_code}</span> | Kegiatan: {reviewBooking.event_name}</p>
               </div>
               <button 
@@ -698,17 +713,57 @@ export default function AdminDashboard() {
                 </svg>
               </button>
             </div>
+
+            {/* Dual Document Tab Switcher */}
+            <div className="px-6 pt-3 bg-slate-900/70 border-b border-slate-700/60 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setReviewDocTab('proposal')}
+                className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+                  reviewDocTab === 'proposal'
+                    ? 'border-blue-400 text-blue-300'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>Surat Permohonan</span>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                  reviewBooking.document_url ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                }`}>
+                  {reviewBooking.document_url ? 'Tersedia' : 'Kosong'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setReviewDocTab('recommendation')}
+                className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+                  reviewDocTab === 'recommendation'
+                    ? 'border-blue-400 text-blue-300'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>Surat Rekomendasi</span>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                  reviewBooking.recommendation_letter_url
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : reviewBooking.user?.role === 'mahasiswa'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-slate-700 text-slate-300'
+                }`}>
+                  {reviewBooking.recommendation_letter_url ? 'Tersedia' : 'Tidak Dilampirkan'}
+                </span>
+              </button>
+            </div>
             
             {/* Body - Actual PDF Viewer */}
             <div className="p-6 flex-1 bg-slate-950/50 flex flex-col">
-              <div className="w-full h-[65vh] bg-white rounded-lg shadow-2xl overflow-hidden relative border border-slate-700">
-                {reviewBooking.document_url ? (
+              <div className="w-full h-[60vh] bg-white rounded-lg shadow-2xl overflow-hidden relative border border-slate-700">
+                {activeDocUrl ? (
                   <div className="flex flex-col h-full">
                     {/* Persistent Toolbar */}
                     <div className="bg-slate-100 border-b border-slate-200 p-3 flex justify-between items-center text-slate-600 text-sm">
-                      <span className="font-mono truncate max-w-md">{reviewBooking.document_url.split('/').pop()}</span>
+                      <span className="font-medium text-slate-700">{activeDocLabel} ({reviewBooking.booking_code})</span>
                       <a 
-                        href={apiUrl(encodeURI(reviewBooking.document_url))}
+                        href={apiUrl(encodeURI(activeDocUrl))}
                         target="_blank" 
                         rel="noreferrer"
                         className="flex items-center gap-2 px-3 py-1.5 bg-blue-500 text-white font-medium rounded-lg hover:bg-blue-600 transition-colors shadow-sm"
@@ -720,11 +775,15 @@ export default function AdminDashboard() {
                       </a>
                     </div>
                     {/* PDF Viewer using dynamically imported component */}
-                    <PDFViewer url={apiUrl(encodeURI(reviewBooking.document_url))} />
+                    <PDFViewer url={apiUrl(encodeURI(activeDocUrl))} />
                   </div>
                 ) : (
-                  <div className="flex items-center justify-center h-full text-slate-500">
-                    <p>File tidak ditemukan atau format tidak didukung.</p>
+                  <div className="flex items-center justify-center h-full text-slate-500 text-sm px-6 text-center">
+                    <p>
+                      {reviewDocTab === 'recommendation'
+                        ? 'Pemohon tidak melampirkan Surat Rekomendasi terpisah.'
+                        : 'Berkas Surat Permohonan tidak ditemukan atau belum diunggah.'}
+                    </p>
                   </div>
                 )}
               </div>
@@ -755,7 +814,8 @@ export default function AdminDashboard() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Reject Modal */}
       {rejectModalData && (

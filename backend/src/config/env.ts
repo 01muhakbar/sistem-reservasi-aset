@@ -45,6 +45,7 @@ export const PRIVATE_UPLOAD_DIR = process.env.PRIVATE_UPLOAD_DIR
   : path.resolve(PUBLIC_UPLOAD_DIR, '..', 'uploads_private');
 
 export const PRIVATE_KYC_DIR = path.join(PRIVATE_UPLOAD_DIR, 'kyc');
+export const PRIVATE_PROPOSALS_DIR = path.join(PRIVATE_UPLOAD_DIR, 'proposals');
 
 /**
  * Resolves Express cookie options consistently for setting and clearing the auth cookie.

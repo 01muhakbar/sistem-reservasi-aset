@@ -93,6 +93,7 @@ export default function BookingPage() {
   const [bookingCode, setBookingCode] = useState('');
   const [bookingId, setBookingId] = useState('');
   const [fileToUpload, setFileToUpload] = useState<File | null>(null);
+  const [recommendationFile, setRecommendationFile] = useState<File | null>(null);
 
   // Gladi State
   const [useGladi, setUseGladi] = useState(false);
@@ -393,6 +394,7 @@ export default function BookingPage() {
         fileName: '',
       });
       setFileToUpload(null);
+      setRecommendationFile(null);
       setTimeLeft(15 * 60);
       fetchAvailability(selectedVenueId);
       showToast('Sesi kunci sementara (15 menit) telah kedaluwarsa dan jadwal dibebaskan. Silakan ulangi pengajuan.', 'error');
@@ -538,11 +540,16 @@ export default function BookingPage() {
     setCancelingDraft(false);
   };
 
-  const handleSelectPdfFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const isRecommendationRequired = user?.role === 'mahasiswa';
+
+  const handleSelectPdfFile = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    docKind: 'proposal' | 'recommendation'
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-      showToast('Dokumen surat permohonan wajib berformat PDF.', 'error');
+      showToast('Dokumen wajib berformat PDF.', 'error');
       e.target.value = '';
       return;
     }
@@ -551,8 +558,27 @@ export default function BookingPage() {
       e.target.value = '';
       return;
     }
-    setFileToUpload(file);
-    setFormData((prev) => ({ ...prev, fileName: file.name }));
+    if (docKind === 'proposal') {
+      setFileToUpload(file);
+      setFormData((prev) => ({ ...prev, fileName: file.name }));
+    } else {
+      setRecommendationFile(file);
+    }
+  };
+
+  const uploadPdfDocument = async (file: File): Promise<string> => {
+    const uploadData = new FormData();
+    uploadData.append('file', file);
+    const uploadRes = await fetch(apiUrl('/api/upload'), {
+      method: 'POST',
+      body: uploadData,
+      credentials: 'include',
+    });
+    const uploadJson = await uploadRes.json().catch(() => ({}));
+    if (!uploadRes.ok || !uploadJson.url) {
+      throw new Error(uploadJson.error || `Gagal mengunggah file ${file.name}.`);
+    }
+    return uploadJson.url as string;
   };
 
   const handleWhatsAppChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1177,36 +1203,75 @@ export default function BookingPage() {
               </div>
             )}
 
-            <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1.5">Unggah Surat Permohonan Resmi (PDF, Maks. 10 MB) *</label>
-              <div
-                className="border-2 border-dashed border-slate-700 hover:border-blue-500/70 rounded-xl p-8 text-center hover:bg-slate-800/40 transition-colors cursor-pointer relative"
-                onClick={() => document.getElementById('file-upload')?.click()}
-              >
-                <input
-                  type="file"
-                  id="file-upload"
-                  accept=".pdf,application/pdf"
-                  className="hidden"
-                  onChange={handleSelectPdfFile}
-                />
-                <svg className="w-10 h-10 text-slate-500 mx-auto mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-                </svg>
-                {fileToUpload ? (
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-blue-400">{formData.fileName}</p>
-                    <p className="text-xs text-slate-400">
-                      {(fileToUpload.size / (1024 * 1024) >= 1
-                        ? `${(fileToUpload.size / (1024 * 1024)).toFixed(2)} MB`
-                        : `${(fileToUpload.size / 1024).toFixed(1)} KB`)}{' '}
-                      • Klik untuk mengganti file
-                    </p>
+            <div className="space-y-5">
+              {[
+                {
+                  kind: 'proposal' as const,
+                  inputId: 'file-upload-proposal',
+                  label: 'Unggah Surat Permohonan Resmi (PDF, Maks. 10 MB) *',
+                  emptyHint: 'Klik untuk memilih file Surat Permohonan (.pdf)',
+                  selectedFile: fileToUpload,
+                  onClear: () => {
+                    setFileToUpload(null);
+                    setFormData((prev) => ({ ...prev, fileName: '' }));
+                  },
+                },
+                {
+                  kind: 'recommendation' as const,
+                  inputId: 'file-upload-recommendation',
+                  label: isRecommendationRequired
+                    ? 'Unggah Surat Rekomendasi / Izin Kegiatan Kemahasiswaan/Fakultas (PDF, Maks. 10 MB) *'
+                    : 'Unggah Surat Rekomendasi / Lampiran Pendukung (PDF, Maks. 10 MB — Opsional)',
+                  emptyHint: isRecommendationRequired
+                    ? 'Wajib untuk akun Mahasiswa/Organisasi — klik untuk memilih file (.pdf)'
+                    : 'Opsional — klik untuk melampirkan surat rekomendasi/izin pendukung (.pdf)',
+                  selectedFile: recommendationFile,
+                  onClear: () => setRecommendationFile(null),
+                },
+              ].map((docBox) => (
+                <div key={docBox.kind}>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-sm font-medium text-slate-300">{docBox.label}</label>
+                    {docBox.selectedFile && docBox.kind === 'recommendation' && (
+                      <button
+                        type="button"
+                        onClick={docBox.onClear}
+                        className="text-xs text-red-400 hover:text-red-300"
+                      >
+                        Hapus file
+                      </button>
+                    )}
                   </div>
-                ) : (
-                  <p className="text-sm text-slate-400">Klik untuk memilih file Surat Permohonan (.pdf)</p>
-                )}
-              </div>
+                  <div
+                    className="border-2 border-dashed border-slate-700 hover:border-blue-500/70 rounded-xl p-6 text-center hover:bg-slate-800/40 transition-colors cursor-pointer relative"
+                    onClick={() => document.getElementById(docBox.inputId)?.click()}
+                  >
+                    <input
+                      type="file"
+                      id={docBox.inputId}
+                      accept=".pdf,application/pdf"
+                      className="hidden"
+                      onChange={(e) => handleSelectPdfFile(e, docBox.kind)}
+                    />
+                    <svg className="w-8 h-8 text-slate-500 mx-auto mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                    </svg>
+                    {docBox.selectedFile ? (
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-blue-400">{docBox.selectedFile.name}</p>
+                        <p className="text-xs text-slate-400">
+                          {(docBox.selectedFile.size / (1024 * 1024) >= 1
+                            ? `${(docBox.selectedFile.size / (1024 * 1024)).toFixed(2)} MB`
+                            : `${(docBox.selectedFile.size / 1024).toFixed(1)} KB`)}{' '}
+                          • Klik untuk mengganti file
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-slate-400">{docBox.emptyHint}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3">
@@ -1225,29 +1290,26 @@ export default function BookingPage() {
                     showToast('Harap unggah surat permohonan PDF terlebih dahulu.', 'error');
                     return;
                   }
+                  if (isRecommendationRequired && !recommendationFile) {
+                    showToast('Akun mahasiswa/organisasi wajib melampirkan Surat Rekomendasi (PDF).', 'error');
+                    return;
+                  }
 
                   setIsSubmitting(true);
                   try {
-                    const uploadData = new FormData();
-                    uploadData.append('file', fileToUpload);
-
-                    const uploadRes = await fetch(apiUrl('/api/upload'), {
-                      method: 'POST',
-                      body: uploadData,
-                      credentials: 'include',
-                    });
-                    const uploadJson = await uploadRes.json().catch(() => ({}));
-                    if (!uploadRes.ok || !uploadJson.url) {
-                      showToast(uploadJson.error || 'Gagal mengunggah file PDF.', 'error');
-                      setIsSubmitting(false);
-                      return;
-                    }
+                    const proposalUrl = await uploadPdfDocument(fileToUpload);
+                    const recommendationUrl = recommendationFile
+                      ? await uploadPdfDocument(recommendationFile)
+                      : null;
 
                     const res = await fetch(apiUrl(`/api/bookings/${bookingId}/finalize`), {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
                       credentials: 'include',
-                      body: JSON.stringify({ document_url: uploadJson.url }),
+                      body: JSON.stringify({
+                        document_url: proposalUrl,
+                        ...(recommendationUrl ? { recommendation_letter_url: recommendationUrl } : {}),
+                      }),
                     });
 
                     const data = await res.json();
@@ -1257,12 +1319,12 @@ export default function BookingPage() {
                     } else {
                       showToast(data.error || 'Gagal menyelesaikan pengajuan.', 'error');
                     }
-                  } catch {
-                    showToast('Terjadi kesalahan koneksi.', 'error');
+                  } catch (err: any) {
+                    showToast(err?.message || 'Terjadi kesalahan koneksi.', 'error');
                   }
                   setIsSubmitting(false);
                 }}
-                disabled={isSubmitting || cancelingDraft || !fileToUpload}
+                disabled={isSubmitting || cancelingDraft || !fileToUpload || (isRecommendationRequired && !recommendationFile)}
                 className="sm:w-2/3 premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 flex items-center justify-center"
               >
                 {isSubmitting ? (

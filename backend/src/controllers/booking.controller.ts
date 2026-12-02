@@ -1,9 +1,12 @@
 import { PrismaClient, UsageType } from '@prisma/client';
 import { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
 import PDFDocument from 'pdfkit-table';
 import QRCode from 'qrcode';
 import { format } from 'date-fns';
 import { id as localeId } from 'date-fns/locale';
+import { PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
 
 const prisma = new PrismaClient();
 import { createNotification } from '../services/notification.service';
@@ -17,6 +20,26 @@ import {
   isValidTimeStr,
   toWitaDate,
 } from '../utils/scheduleTime';
+
+function isValidStoredDocRef(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 190) return false;
+  if (trimmed.includes('..') || trimmed.includes('\\') || trimmed.includes('://')) return false;
+  return trimmed.startsWith('private/proposals/') || trimmed.startsWith('/uploads/');
+}
+
+function mapBookingDocumentUrls<T extends { id: string; document_url?: string | null; recommendation_letter_url?: string | null }>(
+  booking: T
+): T {
+  return {
+    ...booking,
+    document_url: booking.document_url ? `/api/bookings/${booking.id}/documents/proposal` : null,
+    recommendation_letter_url: booking.recommendation_letter_url
+      ? `/api/bookings/${booking.id}/documents/recommendation`
+      : null,
+  };
+}
 
 // Create a new booking with bundled schedules (Hari H and Gladi Resik)
 export const createBundledBooking = async (req: Request, res: Response): Promise<void> => {
@@ -183,18 +206,29 @@ export const createBundledBooking = async (req: Request, res: Response): Promise
 export const finalizeBooking = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
-    const actorId = (req as any).user?.id;
-    const { document_url } = req.body;
+    const authUser = (req as any).user;
+    const actorId = authUser?.id;
+    const { document_url, recommendation_letter_url } = req.body;
 
-    if (!document_url || typeof document_url !== 'string' || !document_url.startsWith('/uploads/') || document_url.includes('..')) {
-      res.status(400).json({ error: 'Dokumen permohonan PDF yang valid wajib diunggah.' });
+    if (!isValidStoredDocRef(document_url)) {
+      res.status(400).json({ error: 'Dokumen surat permohonan PDF yang valid wajib diunggah.' });
       return;
+    }
+
+    if (recommendation_letter_url !== undefined && recommendation_letter_url !== null && recommendation_letter_url !== '') {
+      if (!isValidStoredDocRef(recommendation_letter_url)) {
+        res.status(400).json({ error: 'Referensi dokumen surat rekomendasi PDF tidak valid.' });
+        return;
+      }
     }
 
     const result = await prisma.$transaction(async (tx) => {
       const booking = await tx.bookings.findUnique({
         where: { id },
-        include: { schedules: { select: { id: true, status: true, expires_at: true } } },
+        include: {
+          user: { select: { role: true } },
+          schedules: { select: { id: true, status: true, expires_at: true } },
+        },
       });
       if (!booking) {
         const err: any = new Error('Booking tidak ditemukan atau sesi telah kedaluwarsa.');
@@ -211,6 +245,13 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
         err.statusCode = 400;
         throw err;
       }
+      if (booking.user?.role === 'mahasiswa' && !isValidStoredDocRef(recommendation_letter_url)) {
+        const err: any = new Error(
+          'Akun mahasiswa/organisasi wajib melampirkan Surat Rekomendasi / Izin Kegiatan dari Kemahasiswaan atau Fakultas (PDF).'
+        );
+        err.statusCode = 400;
+        throw err;
+      }
 
       const now = new Date();
       const hasExpired = booking.schedules.some((s) => s.expires_at && new Date(s.expires_at) < now);
@@ -221,10 +262,16 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
         throw err;
       }
 
+      const cleanRecUrl = isValidStoredDocRef(recommendation_letter_url) ? recommendation_letter_url.trim() : null;
+
       // Update Booking
       const updatedBooking = await tx.bookings.update({
         where: { id },
-        data: { document_url, status: 'pending' },
+        data: {
+          document_url: document_url.trim(),
+          recommendation_letter_url: cleanRecUrl,
+          status: 'pending',
+        },
       });
 
       // Update Schedules (Remove Temporary Lock)
@@ -239,7 +286,9 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
           booking_id: id,
           actor_id: booking.user_id,
           action_type: 'CREATED',
-          details: 'Pengguna menyelesaikan pengajuan booking dan mengunggah dokumen.',
+          details: cleanRecUrl
+            ? 'Pengguna menyelesaikan pengajuan booking dan mengunggah Surat Permohonan & Surat Rekomendasi.'
+            : 'Pengguna menyelesaikan pengajuan booking dan mengunggah Surat Permohonan.',
         },
       });
 
@@ -427,7 +476,7 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
     const bookings = await prisma.bookings.findMany({
       where: whereClause,
       include: {
-        user: { select: { name: true, department_or_faculty: true, reputation_flag: true } },
+        user: { select: { name: true, role: true, department_or_faculty: true, reputation_flag: true } },
         schedules: { select: { id: true, bap_status: true, usage_type: true, start_time: true, end_time: true, setup_buffer_minutes: true, teardown_buffer_minutes: true } },
         vendors: true
       },
@@ -436,7 +485,7 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
 
     res.status(200).json({
       message: 'Berhasil mengambil daftar booking.',
-      data: bookings
+      data: bookings.map(mapBookingDocumentUrls)
     });
   } catch (error: any) {
     res.status(500).json({
@@ -600,9 +649,69 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
       orderBy: { created_at: 'desc' }
     });
 
-    res.status(200).json({ message: 'Berhasil.', data: bookings });
+    res.status(200).json({ message: 'Berhasil.', data: bookings.map(mapBookingDocumentUrls) });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+};
+
+// GET Authorized Booking Document PDF (proposal | recommendation)
+export const getBookingDocument = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const docType = String(req.params.docType);
+    const authUser = (req as any).user;
+
+    if (docType !== 'proposal' && docType !== 'recommendation') {
+      res.status(400).json({ error: 'Tipe dokumen tidak valid.' });
+      return;
+    }
+
+    const booking = await prisma.bookings.findUnique({
+      where: { id },
+      select: { id: true, user_id: true, document_url: true, recommendation_letter_url: true },
+    });
+
+    if (!booking) {
+      res.status(404).json({ error: 'Pengajuan tidak ditemukan.' });
+      return;
+    }
+
+    const allowedStaffRoles = ['kasubdit', 'pengelola', 'auditor', 'it_admin'];
+    if (!authUser || (!allowedStaffRoles.includes(authUser.role) && booking.user_id !== authUser.id)) {
+      res.status(403).json({ error: 'Akses ditolak. Anda tidak memiliki izin melihat dokumen ini.' });
+      return;
+    }
+
+    const rawDocRef = docType === 'proposal' ? booking.document_url : booking.recommendation_letter_url;
+    if (!rawDocRef) {
+      res.status(404).json({ error: 'Berkas dokumen tidak dilampirkan.' });
+      return;
+    }
+
+    const safeFilename = path.basename(rawDocRef);
+    const privatePath = path.join(PRIVATE_PROPOSALS_DIR, safeFilename);
+    const legacyPublicPath = path.join(PUBLIC_UPLOAD_DIR, safeFilename);
+
+    let resolvedPath: string | null = null;
+    if (fs.existsSync(privatePath)) {
+      resolvedPath = privatePath;
+    } else if (rawDocRef.startsWith('/uploads/') && fs.existsSync(legacyPublicPath)) {
+      resolvedPath = legacyPublicPath;
+    }
+
+    if (!resolvedPath) {
+      res.status(404).json({ error: 'File dokumen tidak ditemukan di penyimpanan server.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${safeFilename.replace(/"/g, '')}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.sendFile(resolvedPath);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memuat dokumen pengajuan.' });
   }
 };
 
