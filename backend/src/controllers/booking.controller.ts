@@ -1352,13 +1352,16 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
     );
     doc.fillColor('#000000');
 
-    // Klausul Keabsahan Digital Footer
-    doc.fontSize(8).font('Helvetica-Oblique').text(
+    // Klausul Keabsahan Digital Footer (dipastikan aman di atas margin bawah A4 791.89 pt)
+    const footerLineY = doc.page.height - 92;
+    doc.moveTo(50, footerLineY).lineTo(doc.page.width - 50, footerLineY).lineWidth(0.5).stroke('#cbd5e1');
+    doc.lineWidth(1).fillColor('#475569').fontSize(8).font('Helvetica-Oblique').text(
       'Dokumen ini diterbitkan secara otomatis oleh sistem Baruga Reserve dan telah disetujui secara elektronik oleh Kepala Subdirektorat Tata Usaha Rumah Tangga dan Keprotokolan Universitas Hasanuddin.',
       50,
-      doc.page.height - 65,
+      doc.page.height - 84,
       { align: 'center', width: doc.page.width - 100 }
     );
+    doc.fillColor('#000000');
 
     // LAMPIRAN I: Manifesto Logistik
     if (hasLogistik || extStatus === 'rejected' || extStatus === 'pending') {
@@ -1529,9 +1532,10 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
 
     doc.moveDown(1);
     const consentTimestamp = booking.sop_agreed_at || booking.created_at;
+    const formattedConsentDate = `${formatPdfWitaDate(consentTimestamp)} pukul ${formatPdfWitaTime(consentTimestamp)} WITA`;
     const tzFormat = booking.sop_agreed_at
-      ? formatPdfWitaDateTimeShort(consentTimestamp)
-      : `${formatPdfWitaDateTimeShort(consentTimestamp)} (Pengajuan Awal)`;
+      ? formattedConsentDate
+      : `${formattedConsentDate} (Pengajuan Awal)`;
     doc.font('Helvetica').text(`Disetujui secara elektronik melalui sistem Baruga Reserve pada: ${tzFormat}.`, 60, doc.y);
 
     doc.end();
