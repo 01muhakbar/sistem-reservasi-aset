@@ -1,77 +1,75 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { useAuth } from '../../contexts/AuthContext';
-import { useRouter, useSearchParams } from 'next/navigation';
-import DatePicker from "react-datepicker";
-import "react-datepicker/dist/react-datepicker.css";
-import { differenceInCalendarDays, format } from "date-fns";
-import { apiUrl } from "@/utils/api";
-import { buildLoginRedirectUrl } from "@/utils/urlState";
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import DatePicker from 'react-datepicker';
+import 'react-datepicker/dist/react-datepicker.css';
+import { differenceInCalendarDays, format } from 'date-fns';
+import { apiUrl } from '@/utils/api';
+import { buildLoginRedirectUrl, getQueryParam } from '@/utils/urlState';
+
+interface VenueItem {
+  id: string;
+  name: string;
+  capacity?: number;
+}
+
+const STEP_LABELS = [
+  'Persetujuan SOP',
+  'Acara & Tanggal',
+  'Gladi & Logistik',
+  'Unggah Dokumen',
+];
+
+function toDateStr(d: Date): string {
+  return format(d, 'yyyy-MM-dd');
+}
+
+function parseDateStrToLocalDate(dateStr: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function getWitaDateStrFromIso(isoOrDate: string | Date): string | null {
+  const dt = new Date(isoOrDate);
+  if (Number.isNaN(dt.getTime())) return null;
+  const wita = new Date(dt.getTime() + 8 * 60 * 60 * 1000);
+  const y = wita.getUTCFullYear();
+  const m = String(wita.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(wita.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function enumerateDateStringsClient(startStr: string, endStr: string): string[] {
+  const [sy, sm, sd] = startStr.split('-').map(Number);
+  const [ey, em, ed] = endStr.split('-').map(Number);
+  const cur = new Date(Date.UTC(sy, sm - 1, sd));
+  const end = new Date(Date.UTC(ey, em - 1, ed));
+  const list: string[] = [];
+  while (cur <= end) {
+    const y = cur.getUTCFullYear();
+    const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(cur.getUTCDate()).padStart(2, '0');
+    list.push(`${y}-${m}-${d}`);
+    cur.setUTCDate(cur.getUTCDate() + 1);
+  }
+  return list;
+}
+
 export default function BookingPage() {
   const { user, isAuthenticated } = useAuth();
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const reschedule_id = searchParams.get('reschedule_id');
-  const draft_id = searchParams.get('draft_id');
-  
-  const [defaultVenueId, setDefaultVenueId] = useState<string>('');
+  const reschedule_id = getQueryParam('reschedule_id');
+  const draft_id = getQueryParam('draft_id');
+
+  const [venues, setVenues] = useState<VenueItem[]>([]);
+  const [selectedVenueId, setSelectedVenueId] = useState<string>('');
+  const [availabilitySchedules, setAvailabilitySchedules] = useState<any[]>([]);
   const [sopText, setSopText] = useState<string>('Memuat SOP...');
-
-  useEffect(() => {
-    if (!isAuthenticated) {
-      router.push(buildLoginRedirectUrl('/login'));
-    }
-    
-    // Ambil default venue ID
-    fetch(apiUrl('/api/seed-data'))
-      .then(res => res.json())
-      .then(data => {
-        if (data.venue) {
-          setDefaultVenueId(data.venue.id);
-        }
-      })
-      .catch(err => console.error(err));
-
-    // Fetch SOP
-    fetch(apiUrl('/api/settings/sop_text'))
-      .then(res => res.json())
-      .then(data => {
-        if (data.data?.value) setSopText(data.data.value);
-      })
-      .catch(err => console.error(err));
-      
-    if (reschedule_id || draft_id) {
-      const targetId = reschedule_id || draft_id;
-      fetch(apiUrl('/api/bookings/my-bookings'), { credentials: 'include' })
-        .then(res => res.json())
-        .then(data => {
-          const target = data.data?.find((b: any) => b.id === targetId);
-          if (target) {
-            setFormData(prev => ({
-              ...prev,
-              eventName: target.event_name,
-              whatsappNumber: target.whatsapp_number || prev.whatsappNumber
-            }));
-            if (target.vendors && target.vendors.length > 0) {
-              setUseExternalVendor(true);
-              setVendors(target.vendors.map((v: any) => ({
-                category: v.vendor_category,
-                name: v.vendor_name,
-                pic_name: v.pic_name,
-                pic_phone: v.pic_phone
-              })));
-            }
-            setAgreedToTOS(true);
-            setStep(1); 
-            if (draft_id) {
-              setBookingId(target.id);
-            }
-          }
-        })
-        .catch(err => console.error(err));
-    }
-  }, [isAuthenticated, router, reschedule_id, draft_id]);
+  const [loadingSop, setLoadingSop] = useState<boolean>(true);
 
   const [step, setStep] = useState(0);
   const [agreedToTOS, setAgreedToTOS] = useState(false);
@@ -87,63 +85,320 @@ export default function BookingPage() {
     rehearsalStartTime: '13:00',
     rehearsalEndTime: '15:00',
     documentUrl: '',
-    fileName: ''
+    fileName: '',
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [cancelingDraft, setCancelingDraft] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [bookingCode, setBookingCode] = useState('');
   const [bookingId, setBookingId] = useState('');
   const [fileToUpload, setFileToUpload] = useState<File | null>(null);
-  
+
   // Gladi State
   const [useGladi, setUseGladi] = useState(false);
 
   // Vendor State
   const [useExternalVendor, setUseExternalVendor] = useState(false);
   const [vendorPending, setVendorPending] = useState(false);
-  const [vendors, setVendors] = useState<{ category: string, name: string, pic_name: string, pic_phone: string }[]>([]);
+  const [vendors, setVendors] = useState<{ category: string; name: string; pic_name: string; pic_phone: string }[]>([]);
   const [vendorSchedules, setVendorSchedules] = useState<any[]>([]);
-  
+
   // Timer TTL State
-  const [timeLeft, setTimeLeft] = useState<number>(15 * 60); // 15 minutes
-  
+  const [timeLeft, setTimeLeft] = useState<number>(15 * 60);
+
   // Toast State
-  const [toast, setToast] = useState<{ show: boolean; message: string; type: 'error' | 'info' }>({ show: false, message: '', type: 'info' });
-  const showToast = (message: string, type: 'error' | 'info' = 'info') => {
+  const [toast, setToast] = useState<{ show: boolean; message: string; type: 'error' | 'info' }>({
+    show: false,
+    message: '',
+    type: 'info',
+  });
+  const showToast = useCallback((message: string, type: 'error' | 'info' = 'info') => {
     setToast({ show: true, message, type });
-    setTimeout(() => setToast(prev => ({ ...prev, show: false })), 5000);
-  };
+    setTimeout(() => setToast((prev) => ({ ...prev, show: false })), 5000);
+  }, []);
 
-  const isVendorValid = !useExternalVendor || vendorPending || (vendors.length > 0 && vendors.every(v => v.category && v.name && v.pic_name && v.pic_phone));
-
-  const handleNext = () => {
-    if (step === 0 && agreedToTOS) {
-      setStep(1);
-    } else if (step === 1 && startDate && isVendorValid) {
-      setStep(2);
+  useEffect(() => {
+    if (!isAuthenticated) {
+      router.push(buildLoginRedirectUrl('/login'));
+      return;
     }
+
+    // Load active venues (fallback to /api/seed-data)
+    fetch(apiUrl('/api/venues'))
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((data) => {
+        const list: VenueItem[] = data.data || [];
+        if (list.length > 0) {
+          setVenues(list);
+          setSelectedVenueId((prev) => prev || list[0].id);
+        } else {
+          return Promise.reject();
+        }
+      })
+      .catch(() => {
+        fetch(apiUrl('/api/seed-data'))
+          .then((res) => res.json())
+          .then((data) => {
+            if (data.venue) {
+              setVenues([data.venue]);
+              setSelectedVenueId((prev) => prev || data.venue.id);
+            }
+          })
+          .catch((err) => console.error(err));
+      });
+
+    // Fetch SOP
+    setLoadingSop(true);
+    fetch(apiUrl('/api/settings/sop_text'))
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.data?.value) setSopText(data.data.value);
+      })
+      .catch((err) => {
+        console.error(err);
+        setSopText('SOP standar penggunaan Gedung Baruga A.P. Pettarani berlaku.');
+      })
+      .finally(() => setLoadingSop(false));
+
+    // Pre-fill existing draft or reschedule target
+    if (reschedule_id || draft_id) {
+      const targetId = reschedule_id || draft_id;
+      fetch(apiUrl('/api/bookings/my-bookings'), { credentials: 'include' })
+        .then((res) => res.json())
+        .then((data) => {
+          const target = data.data?.find((b: any) => b.id === targetId);
+          if (!target) return;
+
+          const mainSchedules = (target.schedules || []).filter((s: any) => s.usage_type === 'main_event_fullday');
+          const gladiSchedule = (target.schedules || []).find((s: any) => s.usage_type === 'gladi_timeslot');
+          const firstVenueId = mainSchedules[0]?.venue_id;
+          if (firstVenueId) setSelectedVenueId(firstVenueId);
+
+          if (target.event_start_date || mainSchedules[0]?.start_time) {
+            const sStr = getWitaDateStrFromIso(target.event_start_date || mainSchedules[0].start_time);
+            const eStr = getWitaDateStrFromIso(
+              target.event_end_date || mainSchedules[mainSchedules.length - 1]?.end_time || target.event_start_date
+            );
+            const sLocal = sStr ? parseDateStrToLocalDate(sStr) : null;
+            const eLocal = eStr ? parseDateStrToLocalDate(eStr) : sLocal;
+            if (sLocal) {
+              setDateRange([sLocal, eLocal]);
+            }
+          }
+
+          let prefilledRehearsalDate = '';
+          let prefilledRehearsalStart = '13:00';
+          let prefilledRehearsalEnd = '15:00';
+          if (gladiSchedule) {
+            setUseGladi(true);
+            prefilledRehearsalDate = getWitaDateStrFromIso(gladiSchedule.start_time) || '';
+            const gs = new Date(new Date(gladiSchedule.start_time).getTime() + 8 * 60 * 60 * 1000);
+            const ge = new Date(new Date(gladiSchedule.end_time).getTime() + 8 * 60 * 60 * 1000);
+            prefilledRehearsalStart = `${String(gs.getUTCHours()).padStart(2, '0')}:${String(gs.getUTCMinutes()).padStart(2, '0')}`;
+            prefilledRehearsalEnd = `${String(ge.getUTCHours()).padStart(2, '0')}:${String(ge.getUTCMinutes()).padStart(2, '0')}`;
+          }
+
+          setFormData((prev) => ({
+            ...prev,
+            eventName: target.event_name || '',
+            whatsappNumber: target.whatsapp_number || prev.whatsappNumber,
+            actualEventStart: target.actual_event_start || prev.actualEventStart,
+            actualEventEnd: target.actual_event_end || prev.actualEventEnd,
+            rehearsalDate: prefilledRehearsalDate,
+            rehearsalStartTime: prefilledRehearsalStart,
+            rehearsalEndTime: prefilledRehearsalEnd,
+          }));
+
+          if (target.vendors && target.vendors.length > 0) {
+            setUseExternalVendor(true);
+            setVendors(
+              target.vendors.map((v: any) => ({
+                category: v.vendor_category,
+                name: v.vendor_name,
+                pic_name: v.pic_name,
+                pic_phone: v.pic_phone,
+              }))
+            );
+          } else if (target.external_logistics_status === 'pending') {
+            setUseExternalVendor(true);
+            setVendorPending(true);
+          }
+
+          setAgreedToTOS(true);
+          setStep(1);
+          if (draft_id) {
+            setBookingId(target.id);
+          }
+        })
+        .catch((err) => console.error(err));
+    }
+  }, [isAuthenticated, router, reschedule_id, draft_id]);
+
+  // Load availability whenever selected venue changes
+  const fetchAvailability = useCallback((venueId: string) => {
+    if (!venueId) return;
+    fetch(apiUrl(`/api/schedules/availability?venue_id=${encodeURIComponent(venueId)}`), { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data) => setAvailabilitySchedules(data.data || []))
+      .catch((err) => console.error(err));
+  }, []);
+
+  useEffect(() => {
+    fetchAvailability(selectedVenueId);
+  }, [selectedVenueId, fetchAvailability]);
+
+  // Role-based max booking lead time
+  const maxMonthsAhead = useMemo(() => {
+    if (user?.role === 'kasubdit') return 12;
+    if (user?.role && ['fakultas', 'internal_institusi', 'umum_komersial'].includes(user.role)) return 6;
+    return 3;
+  }, [user?.role]);
+
+  const maxAllowedDate = useMemo(() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() + maxMonthsAhead);
+    return d;
+  }, [maxMonthsAhead]);
+
+  // Compute excluded/booked full-day date strings on the selected venue
+  const blockedDateSet = useMemo(() => {
+    const set = new Set<string>();
+    const ownIgnoreId = bookingId || reschedule_id || '';
+    for (const s of availabilitySchedules) {
+      if (ownIgnoreId && s.booking_id === ownIgnoreId) continue;
+      if (s.usage_type === 'main_event_fullday') {
+        const sStr = getWitaDateStrFromIso(s.start_time);
+        const eStr = getWitaDateStrFromIso(s.end_time);
+        if (sStr && eStr) {
+          for (const d of enumerateDateStringsClient(sStr, eStr)) {
+            set.add(d);
+          }
+        }
+      }
+    }
+    return set;
+  }, [availabilitySchedules, bookingId, reschedule_id]);
+
+  const excludedDates = useMemo(() => {
+    const dates: Date[] = [];
+    blockedDateSet.forEach((dStr) => {
+      const dt = parseDateStrToLocalDate(dStr);
+      if (dt) dates.push(dt);
+    });
+    return dates;
+  }, [blockedDateSet]);
+
+  const rangeIncludesBlockedDate = useMemo(() => {
+    if (!startDate) return false;
+    const sStr = toDateStr(startDate);
+    const eStr = toDateStr(endDate || startDate);
+    const days = enumerateDateStringsClient(sStr, eStr);
+    return days.some((d) => blockedDateSet.has(d));
+  }, [startDate, endDate, blockedDateSet]);
+
+  const isActualTimeInvalid = Boolean(
+    formData.actualEventStart && formData.actualEventEnd && formData.actualEventEnd <= formData.actualEventStart
+  );
+  const isWhatsappValid = formData.whatsappNumber.replace(/\D/g, '').length >= 9;
+  const isVendorValid =
+    !useExternalVendor ||
+    vendorPending ||
+    (vendors.length > 0 && vendors.every((v) => v.category && v.name.trim() && v.pic_name.trim() && v.pic_phone.trim()));
+
+  const step1MissingItems = useMemo(() => {
+    const missing: string[] = [];
+    if (!selectedVenueId) missing.push('Pilih fasilitas');
+    if (!formData.eventName.trim()) missing.push('Nama acara');
+    if (!isWhatsappValid) missing.push('Nomor WhatsApp aktif panitia (min. 9 digit)');
+    if (!startDate) missing.push('Tanggal Hari H');
+    if (rangeIncludesBlockedDate) missing.push('Rentang tanggal mencakup hari yang sudah terisi');
+    if (isActualTimeInvalid) missing.push('Waktu selesai acara harus lebih besar dari waktu mulai');
+    if (!isVendorValid) missing.push('Lengkapi data vendor eksternal (atau centang opsi detail menyusul)');
+    return missing;
+  }, [
+    selectedVenueId,
+    formData.eventName,
+    isWhatsappValid,
+    startDate,
+    rangeIncludesBlockedDate,
+    isActualTimeInvalid,
+    isVendorValid,
+  ]);
+
+  const isStep1Valid = step1MissingItems.length === 0;
+
+  const getSuggestedHMinusOne = useCallback(() => {
+    if (!startDate) return '';
+    const candidate = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() - 1);
+    const today = new Date();
+    const todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    if (candidate < todayMid) return '';
+    return toDateStr(candidate);
+  }, [startDate]);
+
+  const getMaxRehearsalDate = () => {
+    if (!startDate) return undefined;
+    const main = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() - 1);
+    return toDateStr(main);
   };
+
+  const getTodayLocalDate = () => toDateStr(new Date());
+
+  const startDateStr = startDate ? toDateStr(startDate) : '';
+  const endDateStr = endDate ? toDateStr(endDate) : startDateStr;
+
+  const isRehearsalDateInvalid = Boolean(
+    useGladi &&
+      formData.rehearsalDate &&
+      startDateStr &&
+      (formData.rehearsalDate >= startDateStr || formData.rehearsalDate < getTodayLocalDate())
+  );
+  const isRehearsalTimeInvalid = Boolean(
+    useGladi &&
+      formData.rehearsalStartTime &&
+      formData.rehearsalEndTime &&
+      formData.rehearsalEndTime <= formData.rehearsalStartTime
+  );
+  const isRehearsalBlockedDay = Boolean(useGladi && formData.rehearsalDate && blockedDateSet.has(formData.rehearsalDate));
+
+  const isStep2Valid = useGladi
+    ? Boolean(
+        formData.rehearsalDate &&
+          formData.rehearsalStartTime &&
+          formData.rehearsalEndTime &&
+          !isRehearsalDateInvalid &&
+          !isRehearsalTimeInvalid &&
+          !isRehearsalBlockedDay
+      )
+    : true;
 
   // Timer Effect
   useEffect(() => {
     let timer: NodeJS.Timeout;
     if (step === 3 && timeLeft > 0) {
-      timer = setInterval(() => setTimeLeft(prev => prev - 1), 1000);
+      timer = setInterval(() => setTimeLeft((prev) => prev - 1), 1000);
     } else if (step === 3 && timeLeft === 0) {
-      // Waktu habis, reset form
       setStep(0);
       setAgreedToTOS(false);
       setBookingId('');
-      setFormData({ 
-        eventName: '', whatsappNumber: '', actualEventStart: '08:00', actualEventEnd: '17:00', 
-        rehearsalDate: '', rehearsalStartTime: '13:00', rehearsalEndTime: '15:00', documentUrl: '', fileName: '' 
+      setFormData({
+        eventName: '',
+        whatsappNumber: '',
+        actualEventStart: '08:00',
+        actualEventEnd: '17:00',
+        rehearsalDate: '',
+        rehearsalStartTime: '13:00',
+        rehearsalEndTime: '15:00',
+        documentUrl: '',
+        fileName: '',
       });
       setFileToUpload(null);
       setTimeLeft(15 * 60);
-      showToast('Sesi Anda telah kedaluwarsa. Jadwal telah dibebaskan. Silakan ulangi pengajuan.', 'error');
+      fetchAvailability(selectedVenueId);
+      showToast('Sesi kunci sementara (15 menit) telah kedaluwarsa dan jadwal dibebaskan. Silakan ulangi pengajuan.', 'error');
     }
     return () => clearInterval(timer);
-  }, [step, timeLeft]);
+  }, [step, timeLeft, selectedVenueId, fetchAvailability, showToast]);
 
   const formatTime = (seconds: number) => {
     const m = Math.floor(seconds / 60);
@@ -151,56 +406,90 @@ export default function BookingPage() {
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
+  const handleToggleGladi = (checked: boolean) => {
+    setUseGladi(checked);
+    if (checked) {
+      const hMinusOne = getSuggestedHMinusOne();
+      setFormData((prev) => ({
+        ...prev,
+        rehearsalDate: prev.rehearsalDate && prev.rehearsalDate < startDateStr ? prev.rehearsalDate : hMinusOne,
+      }));
+    } else {
+      setFormData((prev) => ({
+        ...prev,
+        rehearsalDate: '',
+        rehearsalStartTime: '13:00',
+        rehearsalEndTime: '15:00',
+      }));
+    }
+  };
+
+  const handleToggleVendor = (checked: boolean) => {
+    setUseExternalVendor(checked);
+    if (checked && !vendorPending && vendors.length === 0) {
+      setVendors([{ category: '', name: '', pic_name: '', pic_phone: '' }]);
+    }
+    if (!checked) {
+      setVendorPending(false);
+    }
+  };
+
+  const handleNext = () => {
+    if (step === 0 && agreedToTOS && !loadingSop) {
+      setStep(1);
+      return;
+    }
+    if (step === 1 && isStep1Valid) {
+      setStep(2);
+    }
+  };
+
   const handleLockSchedule = async () => {
     setIsSubmitting(true);
     try {
       if (!user) return;
-      
-      // Guard Clause - Validasi Dinamis Gladi Resik
+      if (!selectedVenueId) {
+        showToast('Pilih fasilitas terlebih dahulu.', 'error');
+        setIsSubmitting(false);
+        return;
+      }
       if (useGladi && (!formData.rehearsalDate || !formData.rehearsalStartTime || !formData.rehearsalEndTime)) {
         showToast('Data jadwal gladi wajib diisi jika opsi diaktifkan.', 'error');
         setIsSubmitting(false);
         return;
       }
-      
+
       const payload = {
         user_id: user.id,
-        event_name: formData.eventName,
+        event_name: formData.eventName.trim(),
         whatsapp_number: formData.whatsappNumber,
-        main_event_venue_id: defaultVenueId, 
-        main_event_start: startDate ? new Date(`${format(startDate, 'yyyy-MM-dd')}T00:01:00`).toISOString() : '',
-        main_event_end: (endDate || startDate) ? new Date(`${format(endDate || startDate || new Date(), 'yyyy-MM-dd')}T23:59:00`).toISOString() : '',
+        main_event_venue_id: selectedVenueId,
+        main_event_start_date: startDateStr,
+        main_event_end_date: endDateStr || startDateStr,
         actual_event_start: formData.actualEventStart,
         actual_event_end: formData.actualEventEnd,
-        rehearsal_venue_id: useGladi ? defaultVenueId : null, 
-        rehearsal_start: (useGladi && formData.rehearsalDate) ? new Date(`${formData.rehearsalDate}T${formData.rehearsalStartTime}:00`).toISOString() : null,
-        rehearsal_end: (useGladi && formData.rehearsalDate) ? new Date(`${formData.rehearsalDate}T${formData.rehearsalEndTime}:00`).toISOString() : null,
+        rehearsal_venue_id: useGladi ? selectedVenueId : null,
+        rehearsal_date: useGladi ? formData.rehearsalDate : null,
+        rehearsal_start_time: useGladi ? formData.rehearsalStartTime : null,
+        rehearsal_end_time: useGladi ? formData.rehearsalEndTime : null,
         agreed_to_tos: true,
         is_sop_agreed: agreedToTOS,
-        vendors: vendorPending ? [] : (useExternalVendor ? vendors : []),
+        vendors: vendorPending ? [] : useExternalVendor ? vendors : [],
         pending_vendor_submission: vendorPending,
-        previous_booking_id: bookingId || undefined
+        previous_booking_id: bookingId || undefined,
       };
 
-      if (!defaultVenueId) {
-        showToast('Gagal memuat data gedung (Venue ID). Coba muat ulang halaman.', 'error');
-        setIsSubmitting(false);
-        return;
-      }
-
-      const endpoint = reschedule_id 
-        ? apiUrl(`/api/bookings/${reschedule_id}/reschedule`) 
+      const endpoint = reschedule_id
+        ? apiUrl(`/api/bookings/${reschedule_id}/reschedule`)
         : apiUrl('/api/schedules/lock');
 
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
       });
-      
+
       const data = await res.json();
       if (res.ok) {
         if (reschedule_id) {
@@ -211,43 +500,63 @@ export default function BookingPage() {
         setBookingId(data.data.booking.id);
         setVendorSchedules(data.data.vendorSchedules || []);
         setTimeLeft(15 * 60);
+        fetchAvailability(selectedVenueId);
         setStep(3);
       } else {
         showToast(data.error || 'Gagal mengunci jadwal.', 'error');
       }
-    } catch (e) {
+    } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
     setIsSubmitting(false);
   };
 
-  const getMaxRehearsalDate = () => {
-    if (!startDate) return undefined;
-    const main = new Date(startDate);
-    main.setDate(main.getDate() - 1);
-    const year = main.getFullYear();
-    const month = String(main.getMonth() + 1).padStart(2, '0');
-    const day = String(main.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+  const handleCancelDraftAndBack = async () => {
+    if (!bookingId) {
+      setStep(2);
+      return;
+    }
+    setCancelingDraft(true);
+    try {
+      const res = await fetch(apiUrl(`/api/bookings/${bookingId}/draft`), {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (res.ok) {
+        setBookingId('');
+        setVendorSchedules([]);
+        fetchAvailability(selectedVenueId);
+        showToast('Kunci sementara dilepas. Silakan sesuaikan kembali jadwal Anda.', 'info');
+        setStep(2);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Gagal melepaskan kunci sementara.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat melepaskan jadwal sementara.', 'error');
+    }
+    setCancelingDraft(false);
   };
 
-  const getTodayLocalDate = () => {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+  const handleSelectPdfFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+      showToast('Dokumen surat permohonan wajib berformat PDF.', 'error');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('Ukuran dokumen PDF maksimal 10 MB.', 'error');
+      e.target.value = '';
+      return;
+    }
+    setFileToUpload(file);
+    setFormData((prev) => ({ ...prev, fileName: file.name }));
   };
-
-  const isRehearsalInvalid = !!(useGladi && formData.rehearsalDate && startDate && new Date(formData.rehearsalDate) >= startDate);
-
-  const isStep2Valid = useGladi 
-    ? formData.rehearsalDate && formData.rehearsalStartTime && formData.rehearsalEndTime && !isRehearsalInvalid
-    : true;
 
   const handleWhatsAppChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    let val = e.target.value;
-    val = val.replace(/\D/g, '');
+    let val = e.target.value.replace(/\D/g, '');
     if (val.startsWith('0')) {
       val = '62' + val.substring(1);
     }
@@ -289,127 +598,207 @@ export default function BookingPage() {
     );
   }
 
+  const selectedVenue = venues.find((v) => v.id === selectedVenueId);
+
   return (
     <div className="max-w-3xl mx-auto px-4 py-12">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold mb-2">Pengajuan Reservasi</h1>
-        <p className="text-slate-400">Ikuti langkah-langkah berikut untuk mengamankan jadwal Anda.</p>
+        <h1 className="text-3xl font-bold mb-2">
+          {reschedule_id ? 'Ajukan Jadwal Pengganti (Reschedule)' : 'Pengajuan Reservasi'}
+        </h1>
+        <p className="text-slate-400">Ikuti 4 langkah berurutan untuk memeriksa ketersediaan dan mengamankan jadwal Anda.</p>
       </div>
 
-      {/* Progress Bar */}
-      <div className="flex items-center justify-between mb-8 relative">
-        <div className="absolute left-0 top-1/2 -translate-y-1/2 w-full h-1 bg-slate-800 -z-10 rounded"></div>
-        <div className="absolute left-0 top-1/2 -translate-y-1/2 h-1 bg-blue-500 -z-10 rounded transition-all duration-300" style={{ width: step === 1 ? '33%' : step === 2 ? '66%' : '100%' }}></div>
-        
-        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${step >= 1 ? 'premium-gradient text-white shadow-lg shadow-blue-500/30' : 'bg-slate-800 text-slate-400'}`}>1</div>
-        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${step >= 2 ? 'premium-gradient text-white shadow-lg shadow-blue-500/30' : 'bg-slate-800 text-slate-400'}`}>2</div>
-        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${step >= 3 ? 'premium-gradient text-white shadow-lg shadow-blue-500/30' : 'bg-slate-800 text-slate-400'}`}>3</div>
+      {/* 4-Step Progress Bar */}
+      <div className="mb-8">
+        <div className="relative flex items-center justify-between">
+          <div className="absolute left-4 right-4 top-4 h-1 bg-slate-800 -z-10 rounded"></div>
+          <div
+            className="absolute left-4 top-4 h-1 bg-blue-500 -z-10 rounded transition-all duration-300"
+            style={{ width: `calc((100% - 2rem) * ${step / 3})` }}
+          ></div>
+
+          {STEP_LABELS.map((label, idx) => {
+            const active = step === idx;
+            const completed = step > idx;
+            return (
+              <div key={label} className="flex flex-col items-center text-center w-20 sm:w-28">
+                <div
+                  className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm transition-all ${
+                    active || completed
+                      ? 'premium-gradient text-white shadow-lg shadow-blue-500/30 ring-2 ring-blue-400/40'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  {completed ? '✓' : idx + 1}
+                </div>
+                <span
+                  className={`mt-2 text-[11px] sm:text-xs font-medium leading-tight ${
+                    active ? 'text-blue-300' : completed ? 'text-slate-200' : 'text-slate-500'
+                  }`}
+                >
+                  {label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       <div className="glass-card rounded-2xl p-6 md:p-8">
+        {/* STEP 0: SOP */}
         {step === 0 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div>
-              <h2 className="text-xl font-semibold mb-4 text-white">SOP & Tata Tertib Penggunaan Gedung</h2>
+              <h2 className="text-xl font-semibold mb-4 text-white">1. SOP & Tata Tertib Penggunaan Gedung</h2>
               <div className="bg-slate-900/80 border border-slate-700 rounded-xl p-4 h-64 overflow-y-auto text-sm text-slate-300 shadow-inner prose prose-invert prose-sm max-w-none">
-                <ReactMarkdown>{sopText}</ReactMarkdown>
+                {loadingSop ? (
+                  <div className="h-full flex items-center justify-center text-slate-400">Memuat dokumen SOP...</div>
+                ) : (
+                  <ReactMarkdown>{sopText}</ReactMarkdown>
+                )}
               </div>
             </div>
-            
+
             <div className="flex items-start gap-3">
-              <input 
-                type="checkbox" 
+              <input
+                type="checkbox"
                 id="tos_agree"
+                disabled={loadingSop}
                 checked={agreedToTOS}
                 onChange={(e) => setAgreedToTOS(e.target.checked)}
-                className="mt-1 w-5 h-5 rounded border-slate-700 text-blue-500 focus:ring-blue-500 focus:ring-offset-slate-900 bg-slate-800"
+                className="mt-1 w-5 h-5 rounded border-slate-700 text-blue-500 focus:ring-blue-500 focus:ring-offset-slate-900 bg-slate-800 disabled:opacity-50"
               />
               <label htmlFor="tos_agree" className="text-sm text-slate-300 cursor-pointer">
                 Saya menyatakan telah membaca, memahami, dan menyetujui seluruh Standar Operasional Prosedur (SOP) serta bersedia menanggung konsekuensi hukum atas pelanggaran aturan di atas.
               </label>
             </div>
 
-            <button 
+            <button
+              type="button"
               onClick={handleNext}
-              disabled={!agreedToTOS}
+              disabled={!agreedToTOS || loadingSop}
               className="w-full premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Setuju dan Lanjutkan
+              Setuju dan Lanjutkan ke Detail Acara
             </button>
           </div>
         )}
 
+        {/* STEP 1: DETAIL ACARA & TANGGAL */}
         {step === 1 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div>
-              <h2 className="text-xl font-semibold mb-4 text-white">Detail Acara (Hari H)</h2>
+              <h2 className="text-xl font-semibold mb-4 text-white">2. Detail Acara, Fasilitas & Tanggal Hari H</h2>
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-1">Nama Acara</label>
-                  <input 
-                    type="text" 
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Fasilitas yang Diajukan *</label>
+                  <select
+                    value={selectedVenueId}
+                    onChange={(e) => {
+                      setSelectedVenueId(e.target.value);
+                      setDateRange([null, null]);
+                    }}
+                    className="w-full bg-slate-900/70 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none"
+                  >
+                    {venues.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} {v.capacity ? `(Kapasitas maks. ${v.capacity.toLocaleString('id-ID')} orang)` : ''}
+                      </option>
+                    ))}
+                    {venues.length === 0 && <option value="">Memuat daftar fasilitas...</option>}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Nama Acara *</label>
+                  <input
+                    type="text"
                     className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-                    placeholder="Contoh: Seminar Nasional"
+                    placeholder="Contoh: Seminar Nasional Kepemimpinan"
                     value={formData.eventName}
-                    onChange={e => setFormData({...formData, eventName: e.target.value})}
+                    onChange={(e) => setFormData({ ...formData, eventName: e.target.value })}
                   />
                 </div>
+
                 <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-1">Nomor WhatsApp Aktif Panitia</label>
-                  <input 
-                    type="text" 
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Nomor WhatsApp Aktif Panitia *</label>
+                  <input
+                    type="text"
                     className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-                    placeholder="Contoh: 08123456789 (akan otomatis diubah ke 62...)"
+                    placeholder="Contoh: 08123456789 (otomatis menjadi 628...)"
                     value={formData.whatsappNumber}
                     onChange={handleWhatsAppChange}
                   />
                 </div>
+
                 <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-1">Tanggal Hari H</label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block text-sm font-medium text-slate-300">Tanggal Hari H *</label>
+                    <span className="text-[11px] text-slate-400">
+                      Batas pengajuan akun Anda: maks. {maxMonthsAhead} bulan ke depan
+                    </span>
+                  </div>
                   <DatePicker
                     selectsRange={true}
                     startDate={startDate || undefined}
                     endDate={endDate || undefined}
                     onChange={(update) => setDateRange(update as [Date | null, Date | null])}
                     minDate={new Date()}
-                    maxDate={new Date(new Date().setMonth(new Date().getMonth() + 6))}
+                    maxDate={maxAllowedDate}
+                    excludeDates={excludedDates}
                     className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-                    placeholderText="Pilih rentang tanggal acara"
+                    placeholderText="Pilih tanggal atau rentang tanggal acara"
                     dateFormat="dd/MM/yyyy"
                     wrapperClassName="w-full"
                   />
-                  {startDate && (
-                    <div className="mt-2 flex items-center gap-2 text-sm text-blue-400 bg-blue-950/30 p-2.5 rounded-lg border border-blue-900/50">
+                  <p className="mt-1.5 text-[11px] text-slate-400">
+                    Tanggal yang dicoret merah di kalender sudah terisi / diblokir dan tidak dapat dipilih.
+                  </p>
+
+                  {rangeIncludesBlockedDate && (
+                    <div className="mt-2 text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg p-2.5">
+                      Rentang tanggal yang Anda pilih melewati hari yang sudah terisi. Silakan pilih rentang tanggal yang kosong.
+                    </div>
+                  )}
+
+                  {startDate && !rangeIncludesBlockedDate && (
+                    <div className="mt-2 flex items-center gap-2 text-sm text-blue-300 bg-blue-950/40 p-2.5 rounded-lg border border-blue-900/60">
                       <svg className="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                       </svg>
-                      {endDate && endDate.getTime() !== startDate.getTime() ? `Eksklusif ${differenceInCalendarDays(endDate, startDate) + 1} Hari Penuh (00:01 - 23:59)` : 'Eksklusif 1 Hari Penuh (00:01 - 23:59)'}
+                      {endDate && endDate.getTime() !== startDate.getTime()
+                        ? `Eksklusif ${differenceInCalendarDays(endDate, startDate) + 1} Hari Penuh (${format(startDate, 'dd/MM/yyyy')} – ${format(endDate, 'dd/MM/yyyy')}, 00:01–23:59 WITA)`
+                        : `Eksklusif 1 Hari Penuh (${format(startDate, 'dd/MM/yyyy')}, 00:01–23:59 WITA)`}
                     </div>
                   )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1">Waktu Mulai Acara</label>
-                    <input 
-                      type="time" 
+                    <label className="block text-sm font-medium text-slate-300 mb-1">Waktu Mulai Acara (WITA)</label>
+                    <input
+                      type="time"
                       className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                       value={formData.actualEventStart}
-                      onChange={e => setFormData({...formData, actualEventStart: e.target.value})}
+                      onChange={(e) => setFormData({ ...formData, actualEventStart: e.target.value })}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1">Waktu Selesai Acara</label>
-                    <input 
-                      type="time" 
+                    <label className="block text-sm font-medium text-slate-300 mb-1">Waktu Selesai Acara (WITA)</label>
+                    <input
+                      type="time"
                       className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                       value={formData.actualEventEnd}
-                      onChange={e => setFormData({...formData, actualEventEnd: e.target.value})}
+                      onChange={(e) => setFormData({ ...formData, actualEventEnd: e.target.value })}
                     />
                   </div>
                 </div>
-                <div className="text-sm text-slate-500 italic">
-                  Catatan: Waktu ini digunakan sebagai acuan operasional dan jadwal bongkar-muat (loading) vendor logistik. Fasilitas tetap diblokir secara eksklusif untuk Anda selama satu hari penuh.
+                {isActualTimeInvalid && (
+                  <p className="text-xs text-red-400">Waktu selesai acara harus lebih besar dari waktu mulai acara.</p>
+                )}
+                <div className="text-xs text-slate-400 italic">
+                  Catatan: Jam ini menjadi acuan operasional & bongkar-muat vendor logistik. Fasilitas tetap diblokir penuh seharian untuk acara Anda.
                 </div>
               </div>
             </div>
@@ -417,26 +806,33 @@ export default function BookingPage() {
             {/* Vendor Form Toggle */}
             <div className="pt-4 border-t border-slate-700/50">
               <label className="flex items-center gap-3 cursor-pointer">
-                <input 
-                  type="checkbox" 
+                <input
+                  type="checkbox"
                   checked={useExternalVendor}
-                  onChange={e => setUseExternalVendor(e.target.checked)}
+                  onChange={(e) => handleToggleVendor(e.target.checked)}
                   className="w-5 h-5 rounded border-slate-700 text-blue-500 focus:ring-blue-500 bg-slate-800"
                 />
                 <span className="text-sm font-medium text-slate-300">Apakah acara ini menggunakan vendor logistik dari luar Unhas?</span>
               </label>
+
               {useExternalVendor && (
                 <div className="mt-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4">
                   <label className="flex items-start gap-3 cursor-pointer">
-                    <input 
-                      type="checkbox" 
+                    <input
+                      type="checkbox"
                       checked={vendorPending}
-                      onChange={e => setVendorPending(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setVendorPending(checked);
+                        if (!checked && vendors.length === 0) {
+                          setVendors([{ category: '', name: '', pic_name: '', pic_phone: '' }]);
+                        }
+                      }}
                       className="mt-0.5 w-5 h-5 rounded border-yellow-700 text-yellow-500 focus:ring-yellow-500 bg-yellow-900/50"
                     />
                     <div className="text-sm text-yellow-200">
                       <span className="font-bold block text-yellow-400">Detail vendor belum tersedia (Akan diisi maksimal H-14 acara)</span>
-                      Jika Anda belum menyewa vendor secara spesifik hari ini, centang opsi ini. Anda dapat menyusul mengisinya di dashboard nanti. Kegagalan melengkapi data hingga H-3 akan membatalkan izin masuk kendaraan vendor.
+                      Jika belum menyewa vendor hari ini, centang opsi ini agar dapat disusulkan lewat dashboard. Batas akhir pengisian H-3.
                     </div>
                   </label>
                 </div>
@@ -446,16 +842,22 @@ export default function BookingPage() {
                 <div className="mt-4 space-y-4">
                   {vendors.map((vendor, index) => (
                     <div key={index} className="bg-slate-900/50 border border-slate-700 rounded-xl p-4 relative animate-in zoom-in-95 duration-200">
-                      <button 
-                        onClick={() => setVendors(vendors.filter((_, i) => i !== index))}
-                        className="absolute top-2 right-2 text-red-400 hover:text-red-300"
-                      >
-                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-                      </button>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
+                      {vendors.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setVendors(vendors.filter((_, i) => i !== index))}
+                          className="absolute top-2 right-2 text-red-400 hover:text-red-300"
+                          aria-label="Hapus vendor"
+                        >
+                          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                      )}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-1">
                         <div>
-                          <label className="block text-xs font-medium text-slate-400 mb-1">Kategori Vendor</label>
-                          <select 
+                          <label className="block text-xs font-medium text-slate-400 mb-1">Kategori Vendor *</label>
+                          <select
                             value={vendor.category}
                             onChange={(e) => {
                               const newVendors = [...vendors];
@@ -477,9 +879,9 @@ export default function BookingPage() {
                           </select>
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-slate-400 mb-1">Nama Perusahaan / Vendor</label>
-                          <input 
-                            type="text" 
+                          <label className="block text-xs font-medium text-slate-400 mb-1">Nama Perusahaan / Vendor *</label>
+                          <input
+                            type="text"
                             value={vendor.name}
                             onChange={(e) => {
                               const newVendors = [...vendors];
@@ -491,9 +893,9 @@ export default function BookingPage() {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-slate-400 mb-1">Nama PIC</label>
-                          <input 
-                            type="text" 
+                          <label className="block text-xs font-medium text-slate-400 mb-1">Nama PIC *</label>
+                          <input
+                            type="text"
                             value={vendor.pic_name}
                             onChange={(e) => {
                               const newVendors = [...vendors];
@@ -505,9 +907,9 @@ export default function BookingPage() {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-slate-400 mb-1">No. HP/WA</label>
-                          <input 
-                            type="text" 
+                          <label className="block text-xs font-medium text-slate-400 mb-1">No. HP/WA PIC *</label>
+                          <input
+                            type="text"
                             value={vendor.pic_phone}
                             onChange={(e) => {
                               const newVendors = [...vendors];
@@ -521,29 +923,56 @@ export default function BookingPage() {
                       </div>
                     </div>
                   ))}
-                  <button 
+                  <button
+                    type="button"
                     onClick={() => setVendors([...vendors, { category: '', name: '', pic_name: '', pic_phone: '' }])}
                     className="w-full border border-dashed border-slate-600 hover:border-blue-500 hover:bg-blue-500/10 text-slate-400 hover:text-blue-400 py-3 rounded-xl flex items-center justify-center gap-2 transition-all text-sm font-medium"
                   >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
+                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                    </svg>
                     Tambah Vendor Eksternal
                   </button>
                 </div>
               )}
             </div>
-            
-            <button 
-              onClick={handleNext}
-              disabled={!startDate || !formData.eventName || !isVendorValid}
-              className="w-full premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Lanjutkan
-            </button>
+
+            {!isStep1Valid && (
+              <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
+                <strong className="block mb-1">Lengkapi data berikut untuk melanjutkan:</strong>
+                <ul className="list-disc list-inside space-y-0.5">
+                  {step1MissingItems.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex gap-4">
+              <button
+                type="button"
+                onClick={() => setStep(0)}
+                className="w-1/3 bg-slate-800 hover:bg-slate-700 px-4 py-3 rounded-xl font-medium text-white transition-colors"
+              >
+                Kembali ke SOP
+              </button>
+              <button
+                type="button"
+                onClick={handleNext}
+                disabled={!isStep1Valid}
+                className="w-2/3 premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Lanjutkan ke Gladi & Logistik
+              </button>
+            </div>
           </div>
         )}
 
+        {/* STEP 2: GLADI RESIK & LOGISTIK */}
         {step === 2 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <h2 className="text-xl font-semibold text-white">3. Jadwal Gladi Resik & Cek Ketersediaan</h2>
+
             <div className="bg-blue-900/20 border border-blue-500/30 rounded-xl p-4 flex gap-4">
               <div className="mt-1">
                 <svg className="w-6 h-6 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -551,28 +980,16 @@ export default function BookingPage() {
                 </svg>
               </div>
               <div>
-                <h3 className="font-semibold text-blue-100 mb-1">Pilih Jadwal Gladi Resik / Persiapan</h3>
+                <h3 className="font-semibold text-blue-100 mb-1">Jadwal Gladi Resik / Persiapan (Opsional)</h3>
                 <p className="text-sm text-blue-200/70">
-                  Opsional: Jika Anda membutuhkan hari khusus untuk gladi resik (H-1) sebelum Hari H, silakan aktifkan opsi di bawah ini.
+                  Jika membutuhkan hari persiapan/gladi sebelum Hari H ({startDate ? format(startDate, 'dd/MM/yyyy') : '-'}), aktifkan opsi di bawah ini. Tanggal harus minimal H-1 sebelum Hari H.
                 </p>
                 <div className="mt-3">
                   <label className="flex items-center gap-2 cursor-pointer">
-                    <input 
-                      type="checkbox" 
+                    <input
+                      type="checkbox"
                       checked={useGladi}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setUseGladi(checked);
-                        // Ghost Data Cleanup
-                        if (!checked) {
-                          setFormData({
-                            ...formData,
-                            rehearsalDate: '',
-                            rehearsalStartTime: '13:00',
-                            rehearsalEndTime: '15:00'
-                          });
-                        }
-                      }}
+                      onChange={(e) => handleToggleGladi(e.target.checked)}
                       className="w-4 h-4 rounded border-slate-700 text-blue-500 focus:ring-blue-500 bg-slate-800"
                     />
                     <span className="text-sm font-medium text-slate-200">Tambahkan Jadwal Gladi Resik (H-1)</span>
@@ -582,123 +999,177 @@ export default function BookingPage() {
             </div>
 
             {useGladi && (
-              <div className="space-y-6 animate-in fade-in slide-in-from-top-4 duration-500">
+              <div className="space-y-5 animate-in fade-in slide-in-from-top-4 duration-500">
                 <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-1">Tanggal Gladi Resik</label>
-                  <input 
-                    type="date" 
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-sm font-medium text-slate-300">Tanggal Gladi Resik *</label>
+                    {getSuggestedHMinusOne() && (
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, rehearsalDate: getSuggestedHMinusOne() })}
+                        className="text-xs text-blue-400 hover:text-blue-300 underline"
+                      >
+                        Otomatis pilih H-1 ({getSuggestedHMinusOne()})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="date"
                     min={getTodayLocalDate()}
                     max={getMaxRehearsalDate()}
-                    className={`w-full bg-slate-900/50 border rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all ${isRehearsalInvalid ? 'border-red-500/80 ring-1 ring-red-500/50' : 'border-slate-700'}`}
+                    className={`w-full bg-slate-900/50 border rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all ${
+                      isRehearsalDateInvalid || isRehearsalBlockedDay ? 'border-red-500/80 ring-1 ring-red-500/50' : 'border-slate-700'
+                    }`}
                     value={formData.rehearsalDate}
-                    onChange={e => setFormData({...formData, rehearsalDate: e.target.value})}
+                    onChange={(e) => setFormData({ ...formData, rehearsalDate: e.target.value })}
                   />
-                  {isRehearsalInvalid && (
-                    <p className="text-red-500 text-sm mt-2 flex items-center gap-1.5 font-medium">
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                      Tanggal Gladi Resik harus sebelum Hari H.
+                  {isRehearsalDateInvalid && (
+                    <p className="text-red-400 text-xs mt-1.5 font-medium">
+                      Tanggal Gladi Resik harus minimal H-1 sebelum Hari H ({startDateStr}) dan tidak boleh di masa lalu.
+                    </p>
+                  )}
+                  {!isRehearsalDateInvalid && isRehearsalBlockedDay && (
+                    <p className="text-red-400 text-xs mt-1.5 font-medium">
+                      Tanggal Gladi Resik yang dipilih sudah dibooking penuh pada fasilitas ini. Pilih hari lain sebelum Hari H.
                     </p>
                   )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1">Jam Mulai</label>
-                    <input 
-                      type="time" 
+                    <label className="block text-sm font-medium text-slate-300 mb-1">Jam Mulai (WITA)</label>
+                    <input
+                      type="time"
                       className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                       value={formData.rehearsalStartTime}
-                      onChange={e => setFormData({...formData, rehearsalStartTime: e.target.value})}
+                      onChange={(e) => setFormData({ ...formData, rehearsalStartTime: e.target.value })}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1">Jam Selesai</label>
-                    <input 
-                      type="time" 
+                    <label className="block text-sm font-medium text-slate-300 mb-1">Jam Selesai (WITA)</label>
+                    <input
+                      type="time"
                       className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                       value={formData.rehearsalEndTime}
-                      onChange={e => setFormData({...formData, rehearsalEndTime: e.target.value})}
+                      onChange={(e) => setFormData({ ...formData, rehearsalEndTime: e.target.value })}
                     />
                   </div>
                 </div>
+                {isRehearsalTimeInvalid && (
+                  <p className="text-red-400 text-xs font-medium">Jam selesai Gladi Resik harus lebih besar dari jam mulai.</p>
+                )}
 
-                {formData.rehearsalStartTime && formData.rehearsalEndTime && (
+                {formData.rehearsalStartTime && formData.rehearsalEndTime && !isRehearsalTimeInvalid && (
                   <div className="bg-blue-500/10 border-l-4 border-blue-500 p-4 rounded-r-lg">
-                    <div className="flex gap-3">
-                      <svg className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                      <p className="text-sm text-blue-200">
-                        Anda menyewa dari jam <strong>{formData.rehearsalStartTime} - {formData.rehearsalEndTime}</strong>. 
-                        Sistem otomatis mengalokasikan jeda sterilisasi ruangan 30 menit sebelum dan 60 menit setelah jam yang Anda pilih.
-                      </p>
-                    </div>
+                    <p className="text-sm text-blue-200">
+                      Anda memilih sesi Gladi jam <strong>{formData.rehearsalStartTime} – {formData.rehearsalEndTime} WITA</strong>.
+                      Sistem otomatis mengalokasikan jeda sterilisasi ruangan 30 menit sebelum dan 60 menit sesudah sesi (atau menyesuaikan jadwal loading vendor eksternal bila ada).
+                    </p>
                   </div>
                 )}
               </div>
             )}
-            
+
+            {/* Ringkasan Pengajuan Sebelum Lock */}
+            <div className="rounded-xl bg-slate-900/60 border border-slate-700/80 p-4 text-xs space-y-1.5 text-slate-300">
+              <div className="font-semibold text-white text-sm mb-2">Ringkasan Sebelum Penguncian Jadwal</div>
+              <div>🏛️ <span className="text-slate-400">Fasilitas:</span> {selectedVenue?.name || '-'}</div>
+              <div>📌 <span className="text-slate-400">Acara:</span> {formData.eventName}</div>
+              <div>
+                📅 <span className="text-slate-400">Hari H:</span>{' '}
+                {startDate ? format(startDate, 'dd/MM/yyyy') : '-'}
+                {endDate && startDate && endDate.getTime() !== startDate.getTime()
+                  ? ` s.d. ${format(endDate, 'dd/MM/yyyy')}`
+                  : ''}{' '}
+                ({formData.actualEventStart}–{formData.actualEventEnd} WITA)
+              </div>
+              <div>
+                🎤 <span className="text-slate-400">Gladi Resik:</span>{' '}
+                {useGladi ? `${formData.rehearsalDate || '-'} (${formData.rehearsalStartTime}–${formData.rehearsalEndTime} WITA)` : 'Tidak menggunakan Gladi Resik'}
+              </div>
+              <div>
+                🚚 <span className="text-slate-400">Vendor Eksternal:</span>{' '}
+                {!useExternalVendor
+                  ? 'Tidak ada'
+                  : vendorPending
+                    ? 'Detail menyusul (maks. H-14)'
+                    : `${vendors.length} vendor terdaftar`}
+              </div>
+            </div>
+
             <div className="flex gap-4">
-              <button 
+              <button
+                type="button"
                 onClick={() => setStep(1)}
                 className="w-1/3 bg-slate-800 hover:bg-slate-700 px-4 py-3 rounded-xl font-medium text-white transition-colors"
               >
                 Kembali
               </button>
-              <button 
+              <button
+                type="button"
                 onClick={handleLockSchedule}
                 disabled={!isStep2Valid || isSubmitting}
                 className="w-2/3 premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {isSubmitting ? (
                   <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-                ) : 'Cek Ketersediaan Ganda'}
+                ) : reschedule_id ? (
+                  'Ajukan Jadwal Pengganti'
+                ) : (
+                  'Cek Ketersediaan & Kunci Sementara'
+                )}
               </button>
             </div>
           </div>
         )}
 
+        {/* STEP 3: UNGGAH DOKUMEN & FINALISASI */}
         {step === 3 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-             <div className="bg-green-900/20 border border-green-500/30 rounded-xl p-4 flex items-center gap-4 mb-4">
-               <div className="w-10 h-10 rounded-full bg-green-500/20 flex items-center justify-center shrink-0">
-                  <svg className="w-6 h-6 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                  </svg>
-               </div>
-               <div>
-                  <h3 className="font-semibold text-green-100">Ketersediaan Dikonfirmasi!</h3>
-                  <p className="text-sm text-green-200/70">Jadwal Gladi Resik dan Hari H Anda telah dikunci sementara.</p>
-               </div>
-               <div className="ml-auto bg-slate-900/50 rounded-lg px-3 py-1 border border-green-500/30 text-center shadow-inner">
-                  <span className="text-[10px] text-green-400 font-bold uppercase tracking-wider block mb-0.5">Sisa Waktu</span>
-                  <span className={`text-xl font-mono font-bold tracking-widest ${timeLeft < 300 ? 'text-red-400 animate-pulse' : 'text-white'}`}>
-                    {formatTime(timeLeft)}
-                  </span>
-               </div>
-             </div>
+            <div className="bg-green-900/20 border border-green-500/30 rounded-xl p-4 flex flex-wrap items-center gap-4 mb-2">
+              <div className="w-10 h-10 rounded-full bg-green-500/20 flex items-center justify-center shrink-0">
+                <svg className="w-6 h-6 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                </svg>
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-semibold text-green-100">Ketersediaan Dikonfirmasi & Dikunci Sementara!</h3>
+                <p className="text-sm text-green-200/70">
+                  Selesaikan pengunggahan Surat Permohonan PDF sebelum batas waktu 15 menit habis.
+                </p>
+              </div>
+              <div className="ml-auto bg-slate-900/50 rounded-lg px-3 py-1.5 border border-green-500/30 text-center shadow-inner">
+                <span className="text-[10px] text-green-400 font-bold uppercase tracking-wider block mb-0.5">Sisa Waktu</span>
+                <span className={`text-xl font-mono font-bold tracking-widest ${timeLeft < 300 ? 'text-red-400 animate-pulse' : 'text-white'}`}>
+                  {formatTime(timeLeft)}
+                </span>
+              </div>
+            </div>
 
             {/* Vendor Timeline Summary */}
             {vendorSchedules.length > 0 && (
-              <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4 mb-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <svg className="w-5 h-5 text-yellow-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                  </svg>
-                  <h3 className="font-semibold text-yellow-100">Peringatan: Jadwal Logistik Vendor</h3>
-                </div>
-                <div className="space-y-3">
+              <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4">
+                <h3 className="font-semibold text-yellow-100 mb-3 text-sm">Jadwal Otomatis Bongkar-Muat (Loading) Vendor</h3>
+                <div className="space-y-2.5">
                   {vendorSchedules.map((vs, i) => (
-                    <div key={i} className="flex justify-between items-center text-sm bg-slate-900/50 p-3 rounded-lg border border-slate-700/50">
+                    <div key={i} className="flex flex-wrap justify-between items-center gap-2 text-sm bg-slate-900/50 p-3 rounded-lg border border-slate-700/50">
                       <div>
-                        <span className="font-bold text-blue-300 block mb-1">{vs.vendor_category.replace('_', ' ')}</span>
-                        <span className="text-slate-300">{vs.vendor_name} (PIC: {vs.pic_name})</span>
+                        <span className="font-bold text-blue-300 block mb-0.5">{vs.vendor_category.replace('_', ' ')}</span>
+                        <span className="text-slate-300 text-xs">{vs.vendor_name} (PIC: {vs.pic_name})</span>
                       </div>
                       <div className="text-right text-slate-400">
-                        <span className="block text-xs mb-1">Loading: <strong className="text-green-400">{new Date(vs.loading_start).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })}</strong></span>
-                        <span className="block text-xs">Unloading: <strong className="text-red-400">{new Date(vs.unloading_end).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })}</strong></span>
+                        <span className="block text-xs mb-0.5">
+                          Loading:{' '}
+                          <strong className="text-green-400">
+                            {new Date(vs.loading_start).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Makassar' })} WITA
+                          </strong>
+                        </span>
+                        <span className="block text-xs">
+                          Unloading:{' '}
+                          <strong className="text-red-400">
+                            {new Date(vs.unloading_end).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Makassar' })} WITA
+                          </strong>
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -706,93 +1177,99 @@ export default function BookingPage() {
               </div>
             )}
 
-             <div>
-                <label className="block text-sm font-medium text-slate-300 mb-1">Unggah Surat Permohonan (PDF)</label>
-                <div 
-                  className="border-2 border-dashed border-slate-700 rounded-xl p-8 text-center hover:bg-slate-800/50 transition-colors cursor-pointer relative"
-                  onClick={() => document.getElementById('file-upload')?.click()}
-                >
-                  <input 
-                    type="file" 
-                    id="file-upload" 
-                    accept=".pdf" 
-                    className="hidden" 
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) {
-                        setFileToUpload(file);
-                        setFormData({...formData, fileName: file.name});
-                      }
-                    }}
-                  />
-                  <svg className="w-10 h-10 text-slate-500 mx-auto mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-                  </svg>
-                  {formData.fileName ? (
-                    <p className="text-sm font-medium text-blue-400">{formData.fileName}</p>
-                  ) : (
-                    <p className="text-sm text-slate-400">Klik untuk memilih file PDF atau seret ke sini</p>
-                  )}
-                </div>
-             </div>
-
-             <div className="flex gap-4">
-              <button 
-                onClick={() => setStep(2)}
-                className="w-1/3 bg-slate-800 hover:bg-slate-700 px-4 py-3 rounded-xl font-medium text-white transition-colors"
+            <div>
+              <label className="block text-sm font-medium text-slate-300 mb-1.5">Unggah Surat Permohonan Resmi (PDF, Maks. 10 MB) *</label>
+              <div
+                className="border-2 border-dashed border-slate-700 hover:border-blue-500/70 rounded-xl p-8 text-center hover:bg-slate-800/40 transition-colors cursor-pointer relative"
+                onClick={() => document.getElementById('file-upload')?.click()}
               >
-                Kembali
+                <input
+                  type="file"
+                  id="file-upload"
+                  accept=".pdf,application/pdf"
+                  className="hidden"
+                  onChange={handleSelectPdfFile}
+                />
+                <svg className="w-10 h-10 text-slate-500 mx-auto mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                </svg>
+                {fileToUpload ? (
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-blue-400">{formData.fileName}</p>
+                    <p className="text-xs text-slate-400">
+                      {(fileToUpload.size / (1024 * 1024) >= 1
+                        ? `${(fileToUpload.size / (1024 * 1024)).toFixed(2)} MB`
+                        : `${(fileToUpload.size / 1024).toFixed(1)} KB`)}{' '}
+                      • Klik untuk mengganti file
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-400">Klik untuk memilih file Surat Permohonan (.pdf)</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                type="button"
+                onClick={handleCancelDraftAndBack}
+                disabled={cancelingDraft || isSubmitting}
+                className="sm:w-1/3 bg-slate-800 hover:bg-slate-700 border border-slate-600 px-4 py-3 rounded-xl font-medium text-slate-200 transition-colors text-sm disabled:opacity-50"
+              >
+                {cancelingDraft ? 'Melepas...' : 'Ubah Jadwal (Lepas Kunci)'}
               </button>
-              <button 
+              <button
+                type="button"
                 onClick={async () => {
                   if (!fileToUpload) {
-                    showToast('Harap unggah surat permohonan terlebih dahulu.', 'error');
+                    showToast('Harap unggah surat permohonan PDF terlebih dahulu.', 'error');
                     return;
                   }
-                  
+
                   setIsSubmitting(true);
                   try {
-                    // Upload file first
                     const uploadData = new FormData();
                     uploadData.append('file', fileToUpload);
-                    
+
                     const uploadRes = await fetch(apiUrl('/api/upload'), {
                       method: 'POST',
                       body: uploadData,
-                      credentials: 'include'
+                      credentials: 'include',
                     });
-                    
-                    if (!uploadRes.ok) throw new Error('Gagal mengunggah file');
-                    const { url } = await uploadRes.json();
+                    const uploadJson = await uploadRes.json().catch(() => ({}));
+                    if (!uploadRes.ok || !uploadJson.url) {
+                      showToast(uploadJson.error || 'Gagal mengunggah file PDF.', 'error');
+                      setIsSubmitting(false);
+                      return;
+                    }
 
-                    // Finalize Booking
                     const res = await fetch(apiUrl(`/api/bookings/${bookingId}/finalize`), {
                       method: 'PUT',
-                      headers: { 
-                        'Content-Type': 'application/json'
-                      },
+                      headers: { 'Content-Type': 'application/json' },
                       credentials: 'include',
-                      body: JSON.stringify({ document_url: url })
+                      body: JSON.stringify({ document_url: uploadJson.url }),
                     });
-                    
+
                     const data = await res.json();
                     if (res.ok) {
                       setBookingCode(data.data.booking_code);
                       setShowSuccessModal(true);
                     } else {
-                      showToast('Gagal: ' + data.error, 'error');
+                      showToast(data.error || 'Gagal menyelesaikan pengajuan.', 'error');
                     }
-                  } catch (e) {
+                  } catch {
                     showToast('Terjadi kesalahan koneksi.', 'error');
                   }
                   setIsSubmitting(false);
                 }}
-                disabled={isSubmitting || !fileToUpload}
-                className="w-2/3 premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 flex items-center justify-center"
+                disabled={isSubmitting || cancelingDraft || !fileToUpload}
+                className="sm:w-2/3 premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 flex items-center justify-center"
               >
                 {isSubmitting ? (
                   <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-                ) : 'Submit Pengajuan'}
+                ) : (
+                  'Kirim Pengajuan Sekarang'
+                )}
               </button>
             </div>
           </div>
@@ -803,57 +1280,73 @@ export default function BookingPage() {
       {showSuccessModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300">
           <div className="glass-card max-w-md w-full rounded-2xl p-8 text-center relative overflow-hidden animate-in zoom-in-95 duration-500">
-            {/* Background Glow */}
             <div className="absolute top-0 left-1/2 -translate-x-1/2 w-32 h-32 bg-green-500/20 blur-[50px] -z-10 rounded-full" />
-            
+
             <div className="w-20 h-20 bg-green-500/20 text-green-400 rounded-full flex items-center justify-center mx-auto mb-6 shadow-[0_0_30px_rgba(34,197,94,0.3)]">
               <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            
+
             <h3 className="text-2xl font-bold text-white mb-2">Reservasi Berhasil!</h3>
-            <p className="text-slate-400 mb-6">
-              Jadwal Anda telah diamankan. Silakan tunggu verifikasi dan persetujuan dari Kasubdit.
+            <p className="text-slate-400 mb-6 text-sm">
+              Jadwal dan surat permohonan Anda telah diterima. Silakan tunggu verifikasi dari Kasubdit.
             </p>
-            
-            <div className="bg-slate-900/50 border border-slate-700/50 rounded-xl p-4 mb-8">
+
+            <div className="bg-slate-900/50 border border-slate-700/50 rounded-xl p-4 mb-6">
               <p className="text-xs text-slate-500 mb-1 uppercase tracking-wider font-semibold">Unified Booking ID</p>
               <p className="text-xl font-mono font-bold text-blue-400 tracking-wide">{bookingCode}</p>
             </div>
-            
-            <button
-              onClick={() => window.location.href = '/user/dashboard'}
-              className="w-full premium-gradient px-6 py-3.5 rounded-xl font-medium text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 hover:-translate-y-0.5 transition-all"
-            >
-              Kembali ke Ruang Kerja Saya
-            </button>
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => router.push('/user/dashboard')}
+                className="w-full premium-gradient px-6 py-3.5 rounded-xl font-medium text-white shadow-lg shadow-blue-500/25 hover:opacity-95 transition-all"
+              >
+                Lihat di Ruang Kerja Saya
+              </button>
+              {bookingCode && (
+                <Link
+                  href={`/track/${bookingCode}`}
+                  className="block w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 px-6 py-3 rounded-xl font-medium text-slate-200 text-sm transition-colors"
+                >
+                  Lacak Status Pengajuan →
+                </Link>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Premium Toast Notification (Untuk Timeout / Error) */}
-      <div 
+      {/* Toast Notification */}
+      <div
         className={`fixed bottom-8 right-8 z-[100] transition-all duration-500 ease-out transform ${
           toast.show ? 'translate-y-0 opacity-100 scale-100' : 'translate-y-10 opacity-0 scale-95 pointer-events-none'
         }`}
       >
         <div className="glass-card px-5 py-3 rounded-2xl shadow-xl flex items-center gap-4 bg-slate-900/95 backdrop-blur-xl border border-slate-700/50">
-          <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-            toast.type === 'error' ? 'bg-red-500/20 text-red-400' : 'bg-blue-500/20 text-blue-400'
-          }`}>
+          <div
+            className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+              toast.type === 'error' ? 'bg-red-500/20 text-red-400' : 'bg-blue-500/20 text-blue-400'
+            }`}
+          >
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d={toast.type === 'error' ? 'M6 18L18 6M6 6l12 12' : 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'} />
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2.5}
+                d={toast.type === 'error' ? 'M6 18L18 6M6 6l12 12' : 'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'}
+              />
             </svg>
           </div>
           <div>
-            <h4 className="text-white font-bold text-sm tracking-wide">
-              {toast.type === 'error' ? 'Peringatan' : 'Informasi'}
-            </h4>
+            <h4 className="text-white font-bold text-sm tracking-wide">{toast.type === 'error' ? 'Peringatan' : 'Informasi'}</h4>
             <p className="text-slate-400 text-sm max-w-xs">{toast.message}</p>
           </div>
-          <button 
-            onClick={() => setToast(prev => ({ ...prev, show: false }))}
+          <button
+            type="button"
+            onClick={() => setToast((prev) => ({ ...prev, show: false }))}
             className="ml-2 p-1.5 hover:bg-slate-800 rounded-full text-slate-500 hover:text-white transition-colors"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">

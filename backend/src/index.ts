@@ -7,7 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import cookieParser from 'cookie-parser';
 import { CORS_ORIGINS, PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from './config/env';
-import { createBundledBooking, approveBooking, getBookings, finalizeBooking, rejectBooking, revokeBooking, getMyBookings, getPdfBooking, trackBooking, rescheduleBooking } from './controllers/booking.controller';
+import { createBundledBooking, approveBooking, getBookings, finalizeBooking, cancelDraftBooking, rejectBooking, revokeBooking, getMyBookings, getPdfBooking, trackBooking, rescheduleBooking } from './controllers/booking.controller';
 import { getActiveVenues, getSchedules, lockSchedule, checkQuickBlockConflicts, quickBlock, getQuickBlocks, updateQuickBlock, unblockQuickBlock } from './controllers/schedule.controller';
 import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
 import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
@@ -92,10 +92,36 @@ const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadDir),
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, uniqueSuffix + '-' + file.originalname);
+    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, uniqueSuffix + '-' + safeName);
   }
 });
-const upload = multer({ storage });
+const proposalUpload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (ext !== '.pdf' || file.mimetype !== 'application/pdf') {
+      cb(new Error('Dokumen surat permohonan wajib berformat PDF.'));
+      return;
+    }
+    cb(null, true);
+  }
+});
+
+const handleProposalUpload: express.RequestHandler = (req, res, next) => {
+  proposalUpload.single('file')(req, res, (err: any) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(400).json({ error: 'Ukuran dokumen PDF maksimal 10 MB.' });
+        return;
+      }
+      res.status(400).json({ error: err.message || 'Gagal mengunggah dokumen permohonan.' });
+      return;
+    }
+    next();
+  });
+};
 
 const brandingUpload = multer({
   storage: multer.memoryStorage(),
@@ -158,9 +184,9 @@ const handleKycUpload: express.RequestHandler = (req, res, next) => {
 };
 
 // Upload Endpoint (Authenticated for booking proposals/documents)
-app.post('/api/upload', requireAuth, upload.single('file'), (req, res) => {
+app.post('/api/upload', requireAuth, handleProposalUpload, (req, res) => {
   if (!req.file) {
-    res.status(400).json({ error: 'No file uploaded' });
+    res.status(400).json({ error: 'File dokumen PDF wajib dilampirkan.' });
     return;
   }
   res.json({ url: `/uploads/${req.file.filename}` });
@@ -206,6 +232,7 @@ app.get('/api/bookings/:id/pdf', requireAuth, getPdfBooking);
 app.get('/api/bookings', requireAuth, requireRole(['kasubdit']), getBookings);
 app.post('/api/bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, createBundledBooking);
 app.put('/api/bookings/:id/finalize', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, finalizeBooking);
+app.delete('/api/bookings/:id/draft', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), cancelDraftBooking);
 app.put('/api/bookings/:id/approve', requireAuth, requireRole(['kasubdit']), approveBooking);
 app.put('/api/bookings/:id/reject', requireAuth, requireRole(['kasubdit']), rejectBooking);
 app.put('/api/bookings/:id/revoke', requireAuth, requireRole(['kasubdit']), revokeBooking);

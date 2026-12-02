@@ -2,6 +2,17 @@ import { Prisma, PrismaClient, UsageType } from '@prisma/client';
 import { Request, Response } from 'express';
 import { recordAuditLog } from '../services/audit.service';
 import { createNotification } from '../services/notification.service';
+import {
+  computeLeadMonthsWita,
+  computeVendorSchedulesAndBuffers,
+  enumerateDateStrings,
+  extractWitaDateStr,
+  extractWitaTimeStr,
+  getTodayWitaDateStr,
+  isValidDateStr,
+  isValidTimeStr,
+  toWitaDate,
+} from '../utils/scheduleTime';
 
 const prisma = new PrismaClient();
 
@@ -34,45 +45,6 @@ function parseQuickBlockDescription(description?: string | null): { category: Qu
 function formatQuickBlockDescription(category: QuickBlockCategory, notes?: string): string {
   const cleanNotes = (notes || '').trim();
   return cleanNotes ? `[KATEGORI:${category}] ${cleanNotes}` : `[KATEGORI:${category}]`;
-}
-
-function isValidDateStr(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [y, m, d] = value.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
-function isValidTimeStr(value: string): boolean {
-  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
-}
-
-function enumerateDateStrings(startStr: string, endStr: string): string[] {
-  const [sy, sm, sd] = startStr.split('-').map(Number);
-  const [ey, em, ed] = endStr.split('-').map(Number);
-  const cur = new Date(Date.UTC(sy, sm - 1, sd));
-  const end = new Date(Date.UTC(ey, em - 1, ed));
-  const result: string[] = [];
-  while (cur <= end) {
-    const y = cur.getUTCFullYear();
-    const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
-    const d = String(cur.getUTCDate()).padStart(2, '0');
-    result.push(`${y}-${m}-${d}`);
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return result;
-}
-
-function getTodayWitaDateStr(): string {
-  const nowWita = new Date(Date.now() + 8 * 60 * 60 * 1000);
-  const y = nowWita.getUTCFullYear();
-  const m = String(nowWita.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(nowWita.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function toWitaDate(dateStr: string, timeStr: string): Date {
-  return new Date(`${dateStr}T${timeStr}:00+08:00`);
 }
 
 interface QuickBlockConflictItem {
@@ -253,14 +225,17 @@ export const getSchedules = async (req: Request, res: Response): Promise<void> =
 export const lockSchedule = async (req: Request, res: Response): Promise<void> => {
   try {
     const {
-      user_id,
-      event_name,
       main_event_venue_id,
       main_event_start,
       main_event_end,
+      main_event_start_date,
+      main_event_end_date,
       rehearsal_venue_id,
       rehearsal_start,
       rehearsal_end,
+      rehearsal_date,
+      rehearsal_start_time,
+      rehearsal_end_time,
       actual_event_start,
       actual_event_end,
       vendors,
@@ -269,8 +244,17 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
       is_sop_agreed
     } = req.body;
 
-    if (!user_id || !event_name || !main_event_start) {
-      res.status(400).json({ error: 'Data jadwal utama wajib diisi.' });
+    const event_name = typeof req.body?.event_name === 'string' ? req.body.event_name.trim() : '';
+    const authUser = (req as any).user;
+    const user_id = authUser?.id;
+
+    if (!user_id || !event_name || (!main_event_start && !main_event_start_date)) {
+      res.status(400).json({ error: 'Nama acara dan tanggal Hari H wajib diisi.' });
+      return;
+    }
+
+    if (!main_event_venue_id) {
+      res.status(400).json({ error: 'Fasilitas acara wajib dipilih.' });
       return;
     }
 
@@ -278,114 +262,124 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
       res.status(400).json({ error: 'Sistem mendeteksi Anda belum menyetujui SOP dan Tata Tertib.' });
       return;
     }
-    const user = (req as any).user;
-    
-    // Tahap 2: Role-Based Lead Time Validation
-    const mainDateObj = new Date(main_event_start);
-    const today = new Date();
-    const monthsAhead = (mainDateObj.getFullYear() - today.getFullYear()) * 12 + mainDateObj.getMonth() - today.getMonth();
 
-    if (user.role === 'kasubdit') {
+    const cleanWhatsapp = typeof whatsapp_number === 'string' ? whatsapp_number.replace(/\D/g, '') : '';
+    if (cleanWhatsapp.length < 9) {
+      res.status(400).json({ error: 'Nomor WhatsApp aktif panitia wajib diisi (minimal 9 digit).' });
+      return;
+    }
+
+    const mainStartDateStr = extractWitaDateStr(main_event_start_date || main_event_start);
+    const mainEndDateStr = extractWitaDateStr(main_event_end_date || main_event_end || main_event_start_date || main_event_start);
+
+    if (!mainStartDateStr || !mainEndDateStr) {
+      res.status(400).json({ error: 'Format tanggal Hari H tidak valid.' });
+      return;
+    }
+
+    if (mainEndDateStr < mainStartDateStr) {
+      res.status(400).json({ error: 'Tanggal selesai Hari H tidak boleh lebih awal dari tanggal mulai.' });
+      return;
+    }
+
+    if (mainStartDateStr < getTodayWitaDateStr()) {
+      res.status(400).json({ error: 'Tanggal Hari H tidak boleh di masa lalu.' });
+      return;
+    }
+
+    const mainDateStrings = enumerateDateStrings(mainStartDateStr, mainEndDateStr);
+    if (mainDateStrings.length === 0 || mainDateStrings.length > 30) {
+      res.status(400).json({ error: 'Durasi pengajuan maksimal 30 hari per transaksi.' });
+      return;
+    }
+
+    const actualStartStr = isValidTimeStr(String(actual_event_start || '').trim())
+      ? String(actual_event_start).trim()
+      : '08:00';
+    const actualEndStr = isValidTimeStr(String(actual_event_end || '').trim())
+      ? String(actual_event_end).trim()
+      : '17:00';
+    if (actualEndStr <= actualStartStr) {
+      res.status(400).json({ error: 'Waktu selesai acara harus lebih besar dari waktu mulai acara.' });
+      return;
+    }
+
+    // Tahap 2: Role-Based Lead Time Validation (based on WITA calendar month)
+    const monthsAhead = computeLeadMonthsWita(mainStartDateStr);
+    if (authUser.role === 'kasubdit') {
       if (monthsAhead > 12) {
         res.status(403).json({ error: 'Batas maksimal pemesanan institusi adalah 12 bulan ke depan.' });
         return;
       }
-    } else if (['fakultas', 'internal_institusi', 'umum_komersial'].includes(user.role)) {
+    } else if (['fakultas', 'internal_institusi', 'umum_komersial'].includes(authUser.role)) {
       if (monthsAhead > 6) {
         res.status(403).json({ error: 'Batas maksimal pemesanan untuk kategori Anda adalah 6 bulan ke depan.' });
         return;
       }
-    } else {
-      if (monthsAhead > 3) {
-        res.status(403).json({ error: 'Batas maksimal pemesanan mahasiswa adalah 3 bulan ke depan.' });
+    } else if (monthsAhead > 3) {
+      res.status(403).json({ error: 'Batas maksimal pemesanan mahasiswa adalah 3 bulan ke depan.' });
+      return;
+    }
+
+    if (Array.isArray(vendors) && vendors.length > 0) {
+      const invalidVendor = vendors.find(
+        (v: any) => !v?.category || !String(v?.name || '').trim() || !String(v?.pic_name || '').trim() || !String(v?.pic_phone || '').trim()
+      );
+      if (invalidVendor) {
+        res.status(400).json({ error: 'Lengkapi seluruh data vendor eksternal (kategori, nama perusahaan, PIC, dan no. HP).' });
         return;
       }
     }
 
-    // Tahap 2: Automated Buffer Time Logic
-    // Pemrosesan Hari H (Full-Day)
-    // Abaikan jam dari klien, paksa dari 00:01 hingga 23:59
-    const mainEndDateObj = new Date(main_event_end || main_event_start);
-    const mainEventAbsoluteStart = new Date(mainDateObj.getFullYear(), mainDateObj.getMonth(), mainDateObj.getDate(), 0, 1, 0);
-    const mainEventAbsoluteEnd = new Date(mainEndDateObj.getFullYear(), mainEndDateObj.getMonth(), mainEndDateObj.getDate(), 23, 59, 0);
-    
-    // Pemrosesan Gladi Resik (Time-Slot) - Opt-In
+    // Tahap 2: Automated Buffer Time Logic using explicit WITA (+08:00)
+    const mainEventAbsoluteStart = toWitaDate(mainStartDateStr, '00:01');
+    const mainEventAbsoluteEnd = toWitaDate(mainEndDateStr, '23:59');
+    const actualEventEndObj = toWitaDate(mainEndDateStr, actualEndStr);
+
     let gladiStartObj: Date | null = null;
     let gladiEndObj: Date | null = null;
-    let gladiAbsoluteStart: Date | null = null;
-    let finalGladiSetupBuffer = 0;
-    const gladiSetupBuffer = 30; // base buffer
-    const gladiTeardownBuffer = 60; // base buffer
-    let finalMainTeardownBuffer = gladiTeardownBuffer;
-    
-    // Vendor Logic
-    let maxSetupBuffer = 0;
-    let maxTeardownBuffer = 0;
-    let vendorSchedules: any[] = [];
+    let rehearsalVenueId: string | null = rehearsal_venue_id || main_event_venue_id;
 
-    // Hitung akhir acara nyata
-    let actualEventEndObj = new Date(mainEventAbsoluteEnd.getTime());
-    if (actual_event_end) {
-      const [h, m] = actual_event_end.split(':').map(Number);
-      actualEventEndObj = new Date(mainEndDateObj.getFullYear(), mainEndDateObj.getMonth(), mainEndDateObj.getDate(), h, m, 0);
-    }
+    const hasRehearsal = Boolean((rehearsal_date && rehearsal_start_time && rehearsal_end_time) || (rehearsal_start && rehearsal_end));
+    if (hasRehearsal) {
+      const rDateStr = extractWitaDateStr(rehearsal_date || rehearsal_start);
+      const rStartTime = extractWitaTimeStr(rehearsal_start_time || rehearsal_start, '13:00');
+      const rEndTime = extractWitaTimeStr(rehearsal_end_time || rehearsal_end, '15:00');
 
-    if (rehearsal_start && rehearsal_end) {
-      gladiStartObj = new Date(rehearsal_start);
-      gladiEndObj = new Date(rehearsal_end);
-      
-      if (gladiStartObj >= mainEventAbsoluteStart) {
-        res.status(400).json({ error: 'Tanggal Gladi Resik harus sebelum Hari H (inkonsistensi kronologi).' });
+      if (!rDateStr || !isValidTimeStr(rStartTime) || !isValidTimeStr(rEndTime)) {
+        res.status(400).json({ error: 'Format tanggal atau jam Gladi Resik tidak valid.' });
+        return;
+      }
+      if (rDateStr < getTodayWitaDateStr()) {
+        res.status(400).json({ error: 'Tanggal Gladi Resik tidak boleh di masa lalu.' });
+        return;
+      }
+      if (rEndTime <= rStartTime) {
+        res.status(400).json({ error: 'Jam selesai Gladi Resik harus lebih besar dari jam mulai.' });
         return;
       }
 
-      if (vendors && Array.isArray(vendors) && vendors.length > 0) {
-        vendors.forEach(v => {
-          let l_start: Date;
-          let u_start: Date;
-          let l_end = gladiStartObj!; 
-          let u_end: Date;
-          
-          if (['RIGGING', 'LED_VIDEOTRON', 'SOUND_SYSTEM', 'LIGHTING', 'SUPPORT_EQUIPMENT'].includes(v.category)) {
-            // Vendor Berat
-            l_start = new Date(gladiStartObj!.getTime() - 6 * 60 * 60000);
-            l_end = gladiStartObj!;
-            u_start = new Date(actualEventEndObj.getTime());
-            u_end = new Date(actualEventEndObj.getTime() + 6 * 60 * 60000);
-          } else {
-            // Vendor Ringan
-            l_start = new Date(gladiStartObj!.getTime() - 3 * 60 * 60000); 
-            l_end = gladiStartObj!;
-            u_start = new Date(actualEventEndObj.getTime());
-            u_end = new Date(actualEventEndObj.getTime() + 3 * 60 * 60000);
-          }
+      gladiStartObj = toWitaDate(rDateStr, rStartTime);
+      gladiEndObj = toWitaDate(rDateStr, rEndTime);
 
-          vendorSchedules.push({
-            vendor_category: v.category,
-            vendor_name: v.name,
-            pic_name: v.pic_name,
-            pic_phone: v.pic_phone,
-            loading_start: l_start,
-            loading_end: l_end,
-            unloading_start: u_start,
-            unloading_end: u_end,
-          });
-
-          // Expand buffers based on lowest loading start and highest unloading end
-          // Compared to Gladi Start
-          const setupDiff = (gladiStartObj!.getTime() - l_start.getTime()) / 60000;
-          if (setupDiff > maxSetupBuffer) maxSetupBuffer = setupDiff;
-
-          // Compared to Main Event End
-          const teardownDiff = (u_end.getTime() - mainEventAbsoluteEnd.getTime()) / 60000;
-          if (teardownDiff > maxTeardownBuffer) maxTeardownBuffer = teardownDiff;
-        });
+      if (rDateStr >= mainStartDateStr || gladiEndObj > mainEventAbsoluteStart) {
+        res.status(400).json({ error: 'Tanggal Gladi Resik harus sebelum Hari H (minimal H-1 sebelum 00:01 Hari H).' });
+        return;
       }
-
-      finalGladiSetupBuffer = maxSetupBuffer > gladiSetupBuffer ? maxSetupBuffer : gladiSetupBuffer;
-      finalMainTeardownBuffer = maxTeardownBuffer > gladiTeardownBuffer ? maxTeardownBuffer : gladiTeardownBuffer;
-      gladiAbsoluteStart = new Date(gladiStartObj.getTime() - finalGladiSetupBuffer * 60000);
+    } else {
+      rehearsalVenueId = null;
     }
+
+    const { vendorSchedules, finalGladiSetupBuffer, finalMainTeardownBuffer } = computeVendorSchedulesAndBuffers({
+      vendors: Array.isArray(vendors) ? vendors : [],
+      gladiStartObj,
+      actualEventEndObj,
+      teardownReferenceEndObj: mainEventAbsoluteEnd,
+    });
+
+    const gladiAbsoluteStart = gladiStartObj
+      ? new Date(gladiStartObj.getTime() - finalGladiSetupBuffer * 60000)
+      : null;
     const mainEventAbsoluteEndWithBuffer = new Date(mainEventAbsoluteEnd.getTime() + finalMainTeardownBuffer * 60000);
 
     // Generate Unified Booking ID
@@ -394,44 +388,37 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
     const booking_code = `BRG-${dateStr}-${randomSuffix}`;
 
     const result = await prisma.$transaction(async (tx) => {
-      // Bebaskan jadwal lama jika pengguna mencoba ulang
+      // Bebaskan jadwal draft lama jika pengguna mencoba ulang
       if (previous_booking_id) {
         await tx.bookings.deleteMany({
           where: {
-            id: previous_booking_id,
-            user_id: user_id,
-            status: 'draft'
-          }
+            id: String(previous_booking_id),
+            user_id,
+            status: 'draft',
+          },
         });
       }
 
-      // Cek ketersediaan Hari H menggunakan rentang absolut
+      // Cek ketersediaan Hari H
       const mainEventConflict = await tx.$queryRaw`
-        SELECT COUNT(*) as count 
-        FROM Schedules 
-        WHERE venue_id = ${main_event_venue_id} 
+        SELECT COUNT(*) as count
+        FROM Schedules
+        WHERE venue_id = ${main_event_venue_id}
           AND status IN ('locked', 'confirmed', 'locked_temporary')
           AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${mainEventAbsoluteEndWithBuffer})
           AND (DATE_ADD(end_time, INTERVAL teardown_buffer_minutes MINUTE) > ${mainEventAbsoluteStart})
       `;
 
-      console.log('--- CONFLICT CHECK ---');
-      console.log('main_event_venue_id:', main_event_venue_id);
-      console.log('mainEventAbsoluteStart:', mainEventAbsoluteStart);
-      console.log('mainEventAbsoluteEndWithBuffer:', mainEventAbsoluteEndWithBuffer);
-      console.log('mainEventConflict Result:', mainEventConflict);
-      console.log('----------------------');
-
       if (Number((mainEventConflict as any)[0].count) > 0) {
-        throw new Error('Jadwal Hari H tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
+        throw new Error('Jadwal Hari H tidak tersedia atau berbenturan dengan acara/logistik lain.');
       }
 
-      // Cek ketersediaan Gladi Resik menggunakan rentang absolut
-      if (rehearsal_start && rehearsal_end && gladiAbsoluteStart && gladiEndObj) {
+      // Cek ketersediaan Gladi Resik
+      if (gladiStartObj && gladiEndObj && gladiAbsoluteStart && rehearsalVenueId) {
         const rehearsalConflict = await tx.$queryRaw`
-          SELECT COUNT(*) as count 
-          FROM Schedules 
-          WHERE venue_id = ${rehearsal_venue_id} 
+          SELECT COUNT(*) as count
+          FROM Schedules
+          WHERE venue_id = ${rehearsalVenueId}
             AND status IN ('locked', 'confirmed', 'locked_temporary')
             AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${gladiEndObj})
             AND (DATE_ADD(end_time, INTERVAL teardown_buffer_minutes MINUTE) > ${gladiAbsoluteStart})
@@ -448,68 +435,59 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
           booking_code,
           user_id,
           event_name,
-          whatsapp_number,
-          actual_event_start,
-          actual_event_end,
-          event_start_date: mainDateObj,
-          event_end_date: mainEndDateObj,
+          whatsapp_number: cleanWhatsapp,
+          actual_event_start: actualStartStr,
+          actual_event_end: actualEndStr,
+          event_start_date: mainEventAbsoluteStart,
+          event_end_date: mainEventAbsoluteEnd,
           status: 'draft',
-          external_logistics_status: req.body.pending_vendor_submission ? 'pending' : (vendors && vendors.length > 0 ? 'submitted' : 'not_required'),
+          external_logistics_status: req.body.pending_vendor_submission
+            ? 'pending'
+            : Array.isArray(vendors) && vendors.length > 0
+              ? 'submitted'
+              : 'not_required',
           is_sop_agreed: true,
-          sop_agreed_at: new Date()
-        }
+          sop_agreed_at: new Date(),
+        },
       });
 
       // TTL (Time-to-Live) 15 menit
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-      const schedulesData: any[] = [];
-      let currentLoopDate = new Date(mainEventAbsoluteStart.getTime());
-      
-      while (currentLoopDate <= mainEventAbsoluteEnd) {
-        const loopStart = new Date(currentLoopDate.getFullYear(), currentLoopDate.getMonth(), currentLoopDate.getDate(), 0, 1, 0);
-        const loopEnd = new Date(currentLoopDate.getFullYear(), currentLoopDate.getMonth(), currentLoopDate.getDate(), 23, 59, 0);
-        
-        schedulesData.push({
-          booking_id: booking.id,
-          venue_id: main_event_venue_id,
-          usage_type: UsageType.main_event_fullday,
-          start_time: loopStart,
-          end_time: loopEnd,
-          setup_buffer_minutes: 0,
-          teardown_buffer_minutes: 0,
-          status: 'locked_temporary',
-          expires_at: expiresAt
-        });
-        
-        currentLoopDate.setDate(currentLoopDate.getDate() + 1);
-      }
+      const schedulesData: any[] = mainDateStrings.map((dStr) => ({
+        booking_id: booking.id,
+        venue_id: main_event_venue_id,
+        usage_type: UsageType.main_event_fullday,
+        start_time: toWitaDate(dStr, '00:01'),
+        end_time: toWitaDate(dStr, '23:59'),
+        setup_buffer_minutes: 0,
+        teardown_buffer_minutes: 0,
+        status: 'locked_temporary',
+        expires_at: expiresAt,
+      }));
 
-      if (rehearsal_start && rehearsal_end && gladiStartObj && gladiEndObj) {
+      if (gladiStartObj && gladiEndObj && rehearsalVenueId) {
         schedulesData.push({
           booking_id: booking.id,
-          venue_id: rehearsal_venue_id,
+          venue_id: rehearsalVenueId,
           usage_type: UsageType.gladi_timeslot,
           start_time: gladiStartObj,
           end_time: gladiEndObj,
           setup_buffer_minutes: finalGladiSetupBuffer,
           teardown_buffer_minutes: 0,
           status: 'locked_temporary',
-          expires_at: expiresAt
+          expires_at: expiresAt,
         });
       }
 
-      // Lock Temporary
-      await tx.schedules.createMany({
-        data: schedulesData
-      });
+      await tx.schedules.createMany({ data: schedulesData });
 
       if (vendorSchedules.length > 0) {
         await tx.bookingVendors.createMany({
-          data: vendorSchedules.map(v => ({
+          data: vendorSchedules.map((v) => ({
             booking_id: booking.id,
-            ...v
-          }))
+            ...v,
+          })),
         });
       }
 
@@ -518,11 +496,11 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
 
     res.status(200).json({
       message: 'Jadwal tersedia dan berhasil dikunci sementara.',
-      data: result
+      data: result,
     });
   } catch (error: any) {
     res.status(409).json({
-      error: error.message || 'Terjadi kesalahan saat mengunci jadwal.'
+      error: error.message || 'Terjadi kesalahan saat mengunci jadwal.',
     });
   }
 };

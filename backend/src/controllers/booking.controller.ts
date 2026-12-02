@@ -8,6 +8,15 @@ import { id as localeId } from 'date-fns/locale';
 const prisma = new PrismaClient();
 import { createNotification } from '../services/notification.service';
 import { recordAuditLog } from '../services/audit.service';
+import {
+  computeVendorSchedulesAndBuffers,
+  enumerateDateStrings,
+  extractWitaDateStr,
+  extractWitaTimeStr,
+  getTodayWitaDateStr,
+  isValidTimeStr,
+  toWitaDate,
+} from '../utils/scheduleTime';
 
 // Create a new booking with bundled schedules (Hari H and Gladi Resik)
 export const createBundledBooking = async (req: Request, res: Response): Promise<void> => {
@@ -174,37 +183,64 @@ export const createBundledBooking = async (req: Request, res: Response): Promise
 export const finalizeBooking = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
     const { document_url } = req.body;
 
-    if (!document_url) {
-      res.status(400).json({ error: 'Dokumen permohonan wajib diunggah.' });
+    if (!document_url || typeof document_url !== 'string' || !document_url.startsWith('/uploads/') || document_url.includes('..')) {
+      res.status(400).json({ error: 'Dokumen permohonan PDF yang valid wajib diunggah.' });
       return;
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      const booking = await tx.bookings.findUnique({ where: { id: id as string } });
-      if (!booking) throw new Error('Booking tidak ditemukan atau sesi telah kedaluwarsa.');
+      const booking = await tx.bookings.findUnique({
+        where: { id },
+        include: { schedules: { select: { id: true, status: true, expires_at: true } } },
+      });
+      if (!booking) {
+        const err: any = new Error('Booking tidak ditemukan atau sesi telah kedaluwarsa.');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (booking.user_id !== actorId) {
+        const err: any = new Error('Anda tidak memiliki izin untuk menyelesaikan pengajuan ini.');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (booking.status !== 'draft') {
+        const err: any = new Error('Pengajuan ini sudah dikirim atau tidak lagi berstatus draft.');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const now = new Date();
+      const hasExpired = booking.schedules.some((s) => s.expires_at && new Date(s.expires_at) < now);
+      if (booking.schedules.length === 0 || hasExpired) {
+        await tx.bookings.delete({ where: { id } });
+        const err: any = new Error('Waktu kunci sementara (15 menit) telah habis. Silakan pilih ulang jadwal Anda.');
+        err.statusCode = 409;
+        throw err;
+      }
 
       // Update Booking
       const updatedBooking = await tx.bookings.update({
-        where: { id: id as string },
-        data: { document_url, status: 'pending' }
+        where: { id },
+        data: { document_url, status: 'pending' },
       });
 
       // Update Schedules (Remove Temporary Lock)
       await tx.schedules.updateMany({
-        where: { booking_id: id as string },
-        data: { status: 'locked', expires_at: null }
+        where: { booking_id: id },
+        data: { status: 'locked', expires_at: null },
       });
 
       // Log Activity
       await tx.activityLogs.create({
         data: {
-          booking_id: id as string,
+          booking_id: id,
           actor_id: booking.user_id,
           action_type: 'CREATED',
-          details: 'Pengguna menyelesaikan pengajuan booking dan mengunggah dokumen.'
-        }
+          details: 'Pengguna menyelesaikan pengajuan booking dan mengunggah dokumen.',
+        },
       });
 
       return updatedBooking;
@@ -213,7 +249,7 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
     // Notifikasi ke Kasubdit & Pengelola
     const admins = await prisma.users.findMany({
       where: { role: { in: ['pengelola', 'kasubdit'] } },
-      select: { id: true, role: true }
+      select: { id: true, role: true },
     });
 
     for (const admin of admins) {
@@ -223,18 +259,43 @@ export const finalizeBooking = async (req: Request, res: Response): Promise<void
         title: 'Pengajuan Baru',
         message: `Terdapat pengajuan baru (${result.booking_code}) yang membutuhkan tinjauan.`,
         action_url: admin.role === 'kasubdit' ? '/admin' : '/pengelola/dashboard',
-        urgency: 'HIGH'
+        urgency: 'HIGH',
       });
     }
 
     res.status(200).json({
-      message: 'Booking berhasil diajukan secara final.',
-      data: result
+      message: 'Pengajuan berhasil disubmit dan menunggu persetujuan.',
+      data: result,
     });
   } catch (error: any) {
-    res.status(500).json({
-      error: error.message || 'Terjadi kesalahan saat memfinalisasi booking.'
-    });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memfinalisasi booking.' });
+  }
+};
+
+// Batalkan draft kunci sementara oleh pemilik akun
+export const cancelDraftBooking = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
+
+    const existing = await prisma.bookings.findUnique({ where: { id } });
+    if (!existing) {
+      res.status(200).json({ message: 'Kunci sementara sudah dilepas.' });
+      return;
+    }
+    if (existing.user_id !== actorId) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin membatalkan pengajuan ini.' });
+      return;
+    }
+    if (existing.status !== 'draft') {
+      res.status(400).json({ error: 'Pengajuan yang sudah dikirim tidak dapat dibatalkan melalui endpoint draft.' });
+      return;
+    }
+
+    await prisma.bookings.delete({ where: { id } });
+    res.status(200).json({ message: 'Kunci sementara berhasil dibatalkan dan slot telah dilepas.' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal membatalkan draft pengajuan.' });
   }
 };
 
@@ -926,93 +987,102 @@ export const trackBooking = async (req: Request, res: Response): Promise<void> =
 // POST /api/bookings/:id/reschedule
 export const rescheduleBooking = async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = req.params.id;
+    const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
     const {
       main_event_venue_id,
       main_event_start,
       main_event_end,
+      main_event_start_date,
+      main_event_end_date,
       rehearsal_venue_id,
       rehearsal_start,
       rehearsal_end,
+      rehearsal_date,
+      rehearsal_start_time,
+      rehearsal_end_time,
       actual_event_start,
       actual_event_end,
       vendors
     } = req.body;
 
-    const mainDateObj = new Date(main_event_start);
-    const mainEndDateObj = new Date(main_event_end || main_event_start);
-    const mainEventAbsoluteStart = new Date(mainDateObj.getFullYear(), mainDateObj.getMonth(), mainDateObj.getDate(), 0, 1, 0);
-    const mainEventAbsoluteEnd = new Date(mainEndDateObj.getFullYear(), mainEndDateObj.getMonth(), mainEndDateObj.getDate(), 23, 59, 0);
-    
-    const gladiStartObj = new Date(rehearsal_start);
-    const gladiEndObj = new Date(rehearsal_end);
-    
-    if (gladiStartObj >= mainEventAbsoluteStart) {
-      res.status(400).json({ error: 'Tanggal Gladi Resik harus sebelum Hari H.' });
+    const existingBooking = await prisma.bookings.findUnique({ where: { id } });
+    if (!existingBooking) {
+      res.status(404).json({ error: 'Pengajuan tidak ditemukan.' });
+      return;
+    }
+    if (existingBooking.user_id !== actorId) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin mengubah jadwal pengajuan ini.' });
       return;
     }
 
-    const gladiSetupBuffer = 30; 
-    const gladiTeardownBuffer = 60; 
-    
-    let maxSetupBuffer = 0;
-    let maxTeardownBuffer = 0;
-    let vendorSchedules: any[] = [];
-
-    let actualEventEndObj = new Date(mainEventAbsoluteEnd.getTime());
-    if (actual_event_end) {
-      const [h, m] = actual_event_end.split(':').map(Number);
-      actualEventEndObj = new Date(mainEndDateObj.getFullYear(), mainEndDateObj.getMonth(), mainEndDateObj.getDate(), h, m, 0);
+    const mainStartDateStr = extractWitaDateStr(main_event_start_date || main_event_start);
+    const mainEndDateStr = extractWitaDateStr(main_event_end_date || main_event_end || main_event_start_date || main_event_start);
+    if (!mainStartDateStr || !mainEndDateStr || mainEndDateStr < mainStartDateStr) {
+      res.status(400).json({ error: 'Rentang tanggal Hari H pengganti tidak valid.' });
+      return;
+    }
+    if (mainStartDateStr < getTodayWitaDateStr()) {
+      res.status(400).json({ error: 'Tanggal Hari H pengganti tidak boleh di masa lalu.' });
+      return;
     }
 
-    if (vendors && Array.isArray(vendors) && vendors.length > 0) {
-      vendors.forEach(v => {
-        let l_start: Date;
-        let u_start: Date;
-        let l_end = gladiStartObj; 
-        let u_end: Date;
-        
-        if (['RIGGING', 'LED_VIDEOTRON', 'SOUND_SYSTEM', 'LIGHTING', 'SUPPORT_EQUIPMENT'].includes(v.category)) {
-          l_start = new Date(gladiStartObj.getTime() - 6 * 60 * 60000);
-          l_end = gladiStartObj;
-          u_start = new Date(actualEventEndObj.getTime());
-          u_end = new Date(actualEventEndObj.getTime() + 6 * 60 * 60000);
-        } else {
-          l_start = new Date(gladiStartObj.getTime() - 3 * 60 * 60000); 
-          l_end = gladiStartObj;
-          u_start = new Date(actualEventEndObj.getTime());
-          u_end = new Date(actualEventEndObj.getTime() + 3 * 60 * 60000);
-        }
-
-        vendorSchedules.push({
-          vendor_category: v.category,
-          vendor_name: v.name,
-          pic_name: v.pic_name,
-          pic_phone: v.pic_phone,
-          loading_start: l_start,
-          loading_end: l_end,
-          unloading_start: u_start,
-          unloading_end: u_end,
-        });
-
-        const setupDiff = (gladiStartObj.getTime() - l_start.getTime()) / 60000;
-        if (setupDiff > maxSetupBuffer) maxSetupBuffer = setupDiff;
-
-        const teardownDiff = (u_end.getTime() - actualEventEndObj.getTime()) / 60000;
-        if (teardownDiff > maxTeardownBuffer) maxTeardownBuffer = teardownDiff;
-      });
+    const mainDateStrings = enumerateDateStrings(mainStartDateStr, mainEndDateStr);
+    const actualStartStr = isValidTimeStr(String(actual_event_start || '').trim())
+      ? String(actual_event_start).trim()
+      : '08:00';
+    const actualEndStr = isValidTimeStr(String(actual_event_end || '').trim())
+      ? String(actual_event_end).trim()
+      : '17:00';
+    if (actualEndStr <= actualStartStr) {
+      res.status(400).json({ error: 'Waktu selesai acara harus lebih besar dari waktu mulai acara.' });
+      return;
     }
 
-    const finalGladiSetupBuffer = Math.max(gladiSetupBuffer, maxSetupBuffer);
-    const mainEventAbsoluteEndWithBuffer = new Date(mainEventAbsoluteEnd.getTime() + maxTeardownBuffer * 60000);
-    const gladiAbsoluteStart = new Date(gladiStartObj.getTime() - finalGladiSetupBuffer * 60000);
+    const mainEventAbsoluteStart = toWitaDate(mainStartDateStr, '00:01');
+    const mainEventAbsoluteEnd = toWitaDate(mainEndDateStr, '23:59');
+    const actualEventEndObj = toWitaDate(mainEndDateStr, actualEndStr);
+
+    let gladiStartObj: Date | null = null;
+    let gladiEndObj: Date | null = null;
+    let rehearsalVenueId: string | null = rehearsal_venue_id || main_event_venue_id;
+
+    const hasRehearsal = Boolean((rehearsal_date && rehearsal_start_time && rehearsal_end_time) || (rehearsal_start && rehearsal_end));
+    if (hasRehearsal) {
+      const rDateStr = extractWitaDateStr(rehearsal_date || rehearsal_start);
+      const rStartTime = extractWitaTimeStr(rehearsal_start_time || rehearsal_start, '13:00');
+      const rEndTime = extractWitaTimeStr(rehearsal_end_time || rehearsal_end, '15:00');
+      if (!rDateStr || !isValidTimeStr(rStartTime) || !isValidTimeStr(rEndTime) || rEndTime <= rStartTime) {
+        res.status(400).json({ error: 'Format atau rentang jam Gladi Resik pengganti tidak valid.' });
+        return;
+      }
+      gladiStartObj = toWitaDate(rDateStr, rStartTime);
+      gladiEndObj = toWitaDate(rDateStr, rEndTime);
+      if (rDateStr >= mainStartDateStr || gladiEndObj > mainEventAbsoluteStart) {
+        res.status(400).json({ error: 'Tanggal Gladi Resik harus sebelum Hari H.' });
+        return;
+      }
+    } else {
+      rehearsalVenueId = null;
+    }
+
+    const { vendorSchedules, finalGladiSetupBuffer, finalMainTeardownBuffer } = computeVendorSchedulesAndBuffers({
+      vendors: Array.isArray(vendors) ? vendors : [],
+      gladiStartObj,
+      actualEventEndObj,
+      teardownReferenceEndObj: actualEventEndObj,
+    });
+
+    const mainEventAbsoluteEndWithBuffer = new Date(mainEventAbsoluteEnd.getTime() + finalMainTeardownBuffer * 60000);
+    const gladiAbsoluteStart = gladiStartObj
+      ? new Date(gladiStartObj.getTime() - finalGladiSetupBuffer * 60000)
+      : null;
 
     const result = await prisma.$transaction(async (tx) => {
-      // Check conflict
       const mainEventConflict = await tx.$queryRaw`
-        SELECT COUNT(*) as count 
-        FROM Schedules 
-        WHERE venue_id = ${main_event_venue_id} 
+        SELECT COUNT(*) as count
+        FROM Schedules
+        WHERE venue_id = ${main_event_venue_id}
           AND status IN ('locked', 'confirmed', 'locked_temporary')
           AND booking_id != ${id}
           AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${mainEventAbsoluteEndWithBuffer})
@@ -1023,79 +1093,70 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
         throw new Error('Jadwal Hari H tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
       }
 
-      const rehearsalConflict = await tx.$queryRaw`
-        SELECT COUNT(*) as count 
-        FROM Schedules 
-        WHERE venue_id = ${rehearsal_venue_id} 
-          AND status IN ('locked', 'confirmed', 'locked_temporary')
-          AND booking_id != ${id}
-          AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${gladiEndObj})
-          AND (DATE_ADD(end_time, INTERVAL teardown_buffer_minutes MINUTE) > ${gladiAbsoluteStart})
-      `;
+      if (gladiStartObj && gladiEndObj && gladiAbsoluteStart && rehearsalVenueId) {
+        const rehearsalConflict = await tx.$queryRaw`
+          SELECT COUNT(*) as count
+          FROM Schedules
+          WHERE venue_id = ${rehearsalVenueId}
+            AND status IN ('locked', 'confirmed', 'locked_temporary')
+            AND booking_id != ${id}
+            AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${gladiEndObj})
+            AND (DATE_ADD(end_time, INTERVAL teardown_buffer_minutes MINUTE) > ${gladiAbsoluteStart})
+        `;
 
-      if (Number((rehearsalConflict as any)[0].count) > 0) {
-        throw new Error('Jadwal Gladi Resik tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
+        if (Number((rehearsalConflict as any)[0].count) > 0) {
+          throw new Error('Jadwal Gladi Resik tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
+        }
       }
 
       const booking = await tx.bookings.update({
-        where: { id: id as string },
+        where: { id },
         data: {
-          actual_event_start,
-          actual_event_end,
+          event_start_date: mainEventAbsoluteStart,
+          event_end_date: mainEventAbsoluteEnd,
+          actual_event_start: actualStartStr,
+          actual_event_end: actualEndStr,
           status: 'pending_reschedule',
-        }
+        },
       });
 
-      // Hapus vendor dan schedule lama
-      await tx.bookingVendors.deleteMany({ where: { booking_id: id as string } });
-      await tx.schedules.deleteMany({ where: { booking_id: id as string } });
+      await tx.bookingVendors.deleteMany({ where: { booking_id: id } });
+      await tx.schedules.deleteMany({ where: { booking_id: id } });
 
-      const schedulesData: any[] = [];
-      let currentDate = new Date(mainEventAbsoluteStart.getTime());
-      
-      while (currentDate <= mainEventAbsoluteEnd) {
-        const loopStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate(), 0, 1, 0);
-        const loopEnd = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate(), 23, 59, 0);
+      const schedulesData: any[] = mainDateStrings.map((dStr) => ({
+        booking_id: booking.id,
+        venue_id: main_event_venue_id,
+        usage_type: UsageType.main_event_fullday,
+        start_time: toWitaDate(dStr, '00:01'),
+        end_time: toWitaDate(dStr, '23:59'),
+        setup_buffer_minutes: 0,
+        teardown_buffer_minutes: 0,
+        status: 'locked_temporary',
+        expires_at: null,
+      }));
 
+      if (gladiStartObj && gladiEndObj && rehearsalVenueId) {
         schedulesData.push({
           booking_id: booking.id,
-          venue_id: main_event_venue_id,
-          usage_type: UsageType.main_event_fullday,
-          start_time: loopStart,
-          end_time: loopEnd,
-          setup_buffer_minutes: 0,
-          teardown_buffer_minutes: 0,
-          status: 'locked_temporary',
-          expires_at: null
-        });
-        
-        currentDate.setDate(currentDate.getDate() + 1);
-      }
-
-      if (rehearsal_start && rehearsal_end && gladiStartObj && gladiEndObj) {
-        schedulesData.push({
-          booking_id: booking.id,
-          venue_id: rehearsal_venue_id,
+          venue_id: rehearsalVenueId,
           usage_type: UsageType.gladi_timeslot,
           start_time: gladiStartObj,
           end_time: gladiEndObj,
           setup_buffer_minutes: finalGladiSetupBuffer,
           teardown_buffer_minutes: 0,
           status: 'locked_temporary',
-          expires_at: null
+          expires_at: null,
         });
       }
 
-      await tx.schedules.createMany({
-        data: schedulesData
-      });
+      await tx.schedules.createMany({ data: schedulesData });
 
       if (vendorSchedules.length > 0) {
         await tx.bookingVendors.createMany({
-          data: vendorSchedules.map(v => ({
+          data: vendorSchedules.map((v) => ({
             booking_id: booking.id,
-            ...v
-          }))
+            ...v,
+          })),
         });
       }
 
