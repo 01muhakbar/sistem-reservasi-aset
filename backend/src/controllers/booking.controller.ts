@@ -649,6 +649,7 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
           select: {
             id: true,
             venue_id: true,
+            venue: { select: { id: true, name: true } },
             bap_status: true,
             usage_type: true,
             start_time: true,
@@ -664,6 +665,131 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
     res.status(200).json({ message: 'Berhasil.', data: bookings.map(mapBookingDocumentUrls) });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+};
+
+// PUT /api/bookings/:id/vendors - Complete deferred external vendor manifest from user dashboard
+export const updateMyBookingVendors = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
+    const rawVendors = req.body?.vendors;
+
+    if (!Array.isArray(rawVendors) || rawVendors.length === 0) {
+      res.status(400).json({ error: 'Minimal satu data vendor eksternal wajib diisi.' });
+      return;
+    }
+
+    const sanitizedVendors = rawVendors.map((v: any) => ({
+      category: typeof v?.category === 'string' ? v.category.trim() : '',
+      name: typeof v?.name === 'string' ? v.name.trim() : '',
+      pic_name: typeof v?.pic_name === 'string' ? v.pic_name.trim() : '',
+      pic_phone: typeof v?.pic_phone === 'string' ? v.pic_phone.trim() : '',
+    }));
+
+    const invalidVendor = sanitizedVendors.find(
+      (v) => !v.category || !v.name || !v.pic_name || !v.pic_phone
+    );
+    if (invalidVendor) {
+      res.status(400).json({
+        error: 'Lengkapi seluruh data vendor (kategori, nama perusahaan, nama PIC, dan no. HP/WA).',
+      });
+      return;
+    }
+
+    const existingBooking = await prisma.bookings.findUnique({
+      where: { id },
+      include: {
+        schedules: { orderBy: { start_time: 'asc' } },
+      },
+    });
+
+    if (!existingBooking) {
+      res.status(404).json({ error: 'Pengajuan tidak ditemukan.' });
+      return;
+    }
+    if (existingBooking.user_id !== actorId) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin mengubah logistik pengajuan ini.' });
+      return;
+    }
+    if (!['pending', 'pending_reschedule', 'approved'].includes(existingBooking.status)) {
+      res.status(400).json({ error: 'Data vendor hanya dapat dilengkapi pada pengajuan aktif (Pending/Approved).' });
+      return;
+    }
+    if (existingBooking.external_logistics_status === 'rejected') {
+      res.status(400).json({ error: 'Batas waktu pengisian logistik (H-3) telah lewat dan izin vendor ditangguhkan.' });
+      return;
+    }
+
+    const mainSchedules = existingBooking.schedules.filter((s) => s.usage_type === UsageType.main_event_fullday);
+    const gladiSchedule = existingBooking.schedules.find((s) => s.usage_type === UsageType.gladi_timeslot);
+
+    const mainStartDateStr = extractWitaDateStr(existingBooking.event_start_date || mainSchedules[0]?.start_time);
+    const mainEndDateStr = extractWitaDateStr(
+      existingBooking.event_end_date || mainSchedules[mainSchedules.length - 1]?.end_time || mainStartDateStr
+    );
+    const actualStartTime = isValidTimeStr(existingBooking.actual_event_start || '')
+      ? existingBooking.actual_event_start!
+      : '08:00';
+    const actualEndTime = isValidTimeStr(existingBooking.actual_event_end || '')
+      ? existingBooking.actual_event_end!
+      : '17:00';
+
+    const loadingReferenceStart = gladiSchedule
+      ? new Date(gladiSchedule.start_time)
+      : mainStartDateStr
+        ? toWitaDate(mainStartDateStr, actualStartTime)
+        : new Date();
+    const actualEventEndObj = mainEndDateStr ? toWitaDate(mainEndDateStr, actualEndTime) : new Date();
+
+    const { vendorSchedules } = computeVendorSchedulesAndBuffers({
+      vendors: sanitizedVendors,
+      gladiStartObj: loadingReferenceStart,
+      actualEventEndObj,
+      teardownReferenceEndObj: actualEventEndObj,
+    });
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.bookingVendors.deleteMany({ where: { booking_id: id } });
+      await tx.bookingVendors.createMany({
+        data: vendorSchedules.map((v) => ({
+          booking_id: id,
+          ...v,
+        })),
+      });
+
+      const booking = await tx.bookings.update({
+        where: { id },
+        data: { external_logistics_status: 'submitted' },
+        include: { vendors: true },
+      });
+
+      await tx.activityLogs.create({
+        data: {
+          booking_id: id,
+          actor_id: actorId,
+          action_type: 'CREATED',
+          details: `Pemohon melengkapi manifes ${vendorSchedules.length} vendor logistik eksternal melalui Ruang Kerja Saya.`,
+        },
+      });
+
+      return booking;
+    });
+
+    await createNotification({
+      role_target: 'PENGELOLA',
+      title: 'Manifes Vendor Dilengkapi',
+      message: `Pemohon ${existingBooking.event_name} (${existingBooking.booking_code}) telah melengkapi ${vendorSchedules.length} data vendor.`,
+      action_url: '/pengelola/dashboard',
+      urgency: 'MEDIUM',
+    });
+
+    res.status(200).json({
+      message: 'Data vendor eksternal berhasil disimpan.',
+      data: updated,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal menyimpan data vendor.' });
   }
 };
 

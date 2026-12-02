@@ -1,39 +1,112 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
-import { buildLoginRedirectUrl } from '@/utils/urlState';
+import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
+
+type StatusFilter = 'all' | 'pending_group' | 'approved' | 'issues' | 'draft';
+
+const VALID_FILTERS: StatusFilter[] = ['all', 'pending_group', 'approved', 'issues', 'draft'];
+
+const VENDOR_CATEGORIES = [
+  { value: 'RIGGING', label: 'Rigging' },
+  { value: 'LED_VIDEOTRON', label: 'LED Videotron' },
+  { value: 'SOUND_SYSTEM', label: 'Sound System' },
+  { value: 'LIGHTING', label: 'Lighting' },
+  { value: 'SUPPORT_EQUIPMENT', label: 'Tenda / AC' },
+  { value: 'DECORATION', label: 'Dekorasi' },
+  { value: 'CATERING', label: 'Katering' },
+  { value: 'DOCUMENTATION', label: 'Dokumentasi' },
+  { value: 'ENTERTAINMENT', label: 'Hiburan' },
+];
+
+interface VendorInputRow {
+  category: string;
+  name: string;
+  pic_name: string;
+  pic_phone: string;
+}
+
+function formatWitaDate(isoOrDate?: string | null): string {
+  if (!isoOrDate) return '-';
+  const dt = new Date(isoOrDate);
+  if (Number.isNaN(dt.getTime())) return '-';
+  return dt.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Makassar',
+  });
+}
+
+function formatWitaTime(isoOrDate?: string | null): string {
+  if (!isoOrDate) return '-';
+  const dt = new Date(isoOrDate);
+  if (Number.isNaN(dt.getTime())) return '-';
+  return dt.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Makassar',
+  });
+}
 
 export default function UserDashboard() {
   const { user, isAuthenticated } = useAuth();
   const router = useRouter();
   const [bookings, setBookings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [errorNotes, setErrorNotes] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
 
-  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
+    const q = getQueryParam('status') as StatusFilter | null;
+    return q && VALID_FILTERS.includes(q) ? q : 'all';
+  });
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Modals state
+  const [notesModal, setNotesModal] = useState<{ title: string; notes: string; tone: 'red' | 'orange' } | null>(null);
+  const [cancelDraftTarget, setCancelDraftTarget] = useState<any | null>(null);
+  const [cancelingDraft, setCancelingDraft] = useState(false);
+  const [vendorModalBooking, setVendorModalBooking] = useState<any | null>(null);
+  const [vendorRows, setVendorRows] = useState<VendorInputRow[]>([
+    { category: '', name: '', pic_name: '', pic_phone: '' },
+  ]);
+  const [savingVendors, setSavingVendors] = useState(false);
+
+  const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
+    show: false,
+    message: '',
+    type: 'success',
+  });
+
+  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     setToast({ show: true, message, type });
     setTimeout(() => {
-      setToast(prev => ({ ...prev, show: false }));
-    }, 3000);
+      setToast((prev) => ({ ...prev, show: false }));
+    }, 3500);
+  }, []);
+
+  const handleStatusFilterChange = (next: StatusFilter) => {
+    setStatusFilter(next);
+    setQueryParams({ status: next === 'all' ? null : next });
   };
 
-  const fetchBookings = () => {
+  const fetchBookings = useCallback(() => {
     fetch(apiUrl('/api/bookings/my-bookings'), {
-      credentials: 'include'
+      credentials: 'include',
+      cache: 'no-store',
     })
-      .then(res => res.json())
-      .then(data => {
+      .then((res) => res.json())
+      .then((data) => {
         setBookings(data.data || []);
         setLoading(false);
       })
-      .catch(err => {
+      .catch((err) => {
         console.error(err);
         setLoading(false);
       });
-  };
+  }, []);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -49,76 +122,181 @@ export default function UserDashboard() {
       return;
     }
     fetchBookings();
-  }, [isAuthenticated, user, router]);
+  }, [isAuthenticated, user, router, fetchBookings]);
 
   useEffect(() => {
     const handleSystemDataUpdated = () => {
       fetchBookings();
     };
-
     if (typeof window !== 'undefined') {
       window.addEventListener('systemDataUpdated', handleSystemDataUpdated);
       return () => {
         window.removeEventListener('systemDataUpdated', handleSystemDataUpdated);
       };
     }
-  }, []);
+  }, [fetchBookings]);
 
-  const handleDownloadPDF = async (id: string) => {
+  const canCreateBooking =
+    ['mahasiswa', 'fakultas', 'internal_institusi'].includes(user?.role || '') ||
+    (user?.role === 'umum_komersial' && user?.kyc_status === 'VERIFIED');
+
+  const counts = useMemo(() => {
+    return {
+      all: bookings.length,
+      pending_group: bookings.filter((b) => ['pending', 'pending_reschedule', 'draft'].includes(b.status)).length,
+      approved: bookings.filter((b) => b.status === 'approved').length,
+      issues: bookings.filter((b) => ['rejected', 'revoked'].includes(b.status)).length,
+      draft: bookings.filter((b) => b.status === 'draft').length,
+    };
+  }, [bookings]);
+
+  const filteredBookings = useMemo(() => {
+    return bookings.filter((b) => {
+      if (statusFilter === 'pending_group' && !['pending', 'pending_reschedule', 'draft'].includes(b.status)) {
+        return false;
+      }
+      if (statusFilter === 'approved' && b.status !== 'approved') return false;
+      if (statusFilter === 'issues' && !['rejected', 'revoked'].includes(b.status)) return false;
+      if (statusFilter === 'draft' && b.status !== 'draft') return false;
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        const venueNames = (b.schedules || [])
+          .map((s: any) => s.venue?.name || '')
+          .join(' ')
+          .toLowerCase();
+        return (
+          b.event_name?.toLowerCase().includes(q) ||
+          b.booking_code?.toLowerCase().includes(q) ||
+          b.nomor_surat?.toLowerCase().includes(q) ||
+          venueNames.includes(q)
+        );
+      }
+      return true;
+    });
+  }, [bookings, statusFilter, searchQuery]);
+
+  const downloadAuthenticatedBlob = async (urlPath: string, filename: string, failMsg: string) => {
     try {
-      const res = await fetch(apiUrl(`/api/bookings/${id}/pdf`), {
-        credentials: 'include'
-      });
-      if (!res.ok) throw new Error('Gagal mengunduh PDF');
-      
+      const res = await fetch(apiUrl(urlPath), { credentials: 'include' });
+      if (!res.ok) throw new Error(failMsg);
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Surat_Izin_${id}.pdf`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       setTimeout(() => {
         document.body.removeChild(a);
         window.URL.revokeObjectURL(url);
       }, 1000);
-    } catch (e) {
-      alert('Terjadi kesalahan saat mengunduh PDF.');
+    } catch {
+      showToast(failMsg, 'error');
     }
   };
 
-  const handleDownloadBAP = async (scheduleId: string, bookingCode: string) => {
+  const handleConfirmCancelDraft = async () => {
+    if (!cancelDraftTarget) return;
+    setCancelingDraft(true);
     try {
-      const res = await fetch(apiUrl(`/api/bap/${scheduleId}/download`), {
-        credentials: 'include'
+      const res = await fetch(apiUrl(`/api/bookings/${cancelDraftTarget.id}/draft`), {
+        method: 'DELETE',
+        credentials: 'include',
       });
-      if (!res.ok) throw new Error('Gagal mengunduh BAP');
-      
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `BAP_${bookingCode}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-      }, 1000);
-    } catch (e) {
-      alert('Terjadi kesalahan saat mengunduh BAP.');
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(data.message || 'Draft pengajuan dibatalkan dan jadwal dilepas.', 'success');
+        setCancelDraftTarget(null);
+        fetchBookings();
+      } else {
+        showToast(data.error || 'Gagal membatalkan draft.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat membatalkan draft.', 'error');
+    }
+    setCancelingDraft(false);
+  };
+
+  const openVendorModal = (booking: any) => {
+    setVendorModalBooking(booking);
+    if (booking.vendors && booking.vendors.length > 0) {
+      setVendorRows(
+        booking.vendors.map((v: any) => ({
+          category: v.vendor_category,
+          name: v.vendor_name,
+          pic_name: v.pic_name,
+          pic_phone: v.pic_phone,
+        }))
+      );
+    } else {
+      setVendorRows([{ category: '', name: '', pic_name: '', pic_phone: '' }]);
     }
   };
 
-  if (loading) return <div className="min-h-[60vh] flex items-center justify-center"><div className="w-8 h-8 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin"></div></div>;
+  const handleSaveVendors = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vendorModalBooking) return;
+    const isValid =
+      vendorRows.length > 0 &&
+      vendorRows.every((v) => v.category && v.name.trim() && v.pic_name.trim() && v.pic_phone.trim());
+    if (!isValid) {
+      showToast('Lengkapi seluruh kolom vendor sebelum menyimpan.', 'error');
+      return;
+    }
+
+    setSavingVendors(true);
+    try {
+      const res = await fetch(apiUrl(`/api/bookings/${vendorModalBooking.id}/vendors`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ vendors: vendorRows }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(data.message || 'Data vendor berhasil dilengkapi.', 'success');
+        setVendorModalBooking(null);
+        fetchBookings();
+      } else {
+        showToast(data.error || 'Gagal menyimpan data vendor.', 'error');
+      }
+    } catch {
+      showToast('Kesalahan jaringan saat menyimpan vendor.', 'error');
+    }
+    setSavingVendors(false);
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center">
+        <div className="w-8 h-8 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin"></div>
+      </div>
+    );
+  }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold mb-2">Ruang Kerja Saya</h1>
-        <p className="text-slate-400">Kelola riwayat pengajuan dan unduh dokumen legalitas Anda.</p>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+      {/* Header & Global CTA */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+        <div>
+          <h1 className="text-3xl font-bold mb-1.5">Ruang Kerja Saya</h1>
+          <p className="text-slate-400 text-sm">
+            Pantau status pengajuan, lengkapi data vendor, dan unduh dokumen izin maupun BAP Anda.
+          </p>
+        </div>
+        {canCreateBooking && (
+          <button
+            type="button"
+            onClick={() => router.push('/booking')}
+            className="self-start sm:self-center shrink-0 premium-gradient hover:opacity-95 text-white font-semibold px-5 py-3 rounded-xl shadow-lg shadow-blue-500/20 transition-all text-sm"
+          >
+            + Ajukan Pemesanan Baru
+          </button>
+        )}
       </div>
 
+      {/* KYC Status Banner (for Public/External Users) */}
       {user?.role === 'umum_komersial' && (
         <div
           className={`mb-6 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
@@ -130,14 +308,12 @@ export default function UserDashboard() {
           }`}
         >
           <div>
-            <div className="font-semibold text-sm flex items-center gap-2">
-              <span>
-                {user.kyc_status === 'VERIFIED'
-                  ? 'Identitas Terverifikasi (KYC VERIFIED)'
-                  : user.kyc_status === 'REJECTED'
-                    ? 'Verifikasi Identitas Ditolak (KYC REJECTED)'
-                    : `Menunggu Verifikasi Identitas (KYC ${user.kyc_status})`}
-              </span>
+            <div className="font-semibold text-sm">
+              {user.kyc_status === 'VERIFIED'
+                ? 'Identitas Terverifikasi (KYC VERIFIED)'
+                : user.kyc_status === 'REJECTED'
+                  ? 'Verifikasi Identitas Ditolak (KYC REJECTED)'
+                  : `Menunggu Verifikasi Identitas (KYC ${user.kyc_status})`}
             </div>
             <p className="text-xs opacity-85 mt-1">
               {user.kyc_status === 'VERIFIED'
@@ -147,28 +323,430 @@ export default function UserDashboard() {
                   : 'Dokumen KTP/NIB Anda sedang ditinjau Kasubdit. Fitur pengajuan booking akan terbuka otomatis setelah diverifikasi.'}
             </p>
           </div>
-          {user.kyc_status === 'VERIFIED' && (
-            <button
-              type="button"
-              onClick={() => router.push('/booking')}
-              className="shrink-0 bg-green-600 hover:bg-green-700 text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors"
-            >
-              + Ajukan Pemesanan
-            </button>
-          )}
         </div>
       )}
 
-      {errorNotes && (
+      {/* 4 Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        {[
+          {
+            key: 'all' as StatusFilter,
+            label: 'Total Pengajuan',
+            value: counts.all,
+            accent: 'text-white',
+          },
+          {
+            key: 'pending_group' as StatusFilter,
+            label: 'Menunggu / Draft',
+            value: counts.pending_group,
+            accent: 'text-amber-400',
+          },
+          {
+            key: 'approved' as StatusFilter,
+            label: 'Disetujui',
+            value: counts.approved,
+            accent: 'text-emerald-400',
+          },
+          {
+            key: 'issues' as StatusFilter,
+            label: 'Ditolak / Dicabut',
+            value: counts.issues,
+            accent: 'text-red-400',
+          },
+        ].map((card) => (
+          <button
+            key={card.key}
+            type="button"
+            onClick={() => handleStatusFilterChange(card.key)}
+            className={`glass-card rounded-2xl p-4 text-left border transition-all ${
+              statusFilter === card.key
+                ? 'border-blue-500/70 bg-blue-500/10'
+                : 'border-slate-700/70 hover:border-slate-500'
+            }`}
+          >
+            <div className="text-xs text-slate-400 mb-1">{card.label}</div>
+            <div className={`text-2xl font-bold ${card.accent}`}>{card.value}</div>
+          </button>
+        ))}
+      </div>
+
+      {/* Filter Tabs & Search */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-5">
+        <div className="flex flex-wrap gap-1.5 bg-slate-900/60 p-1 rounded-xl border border-slate-700/60">
+          {[
+            { id: 'all' as StatusFilter, label: 'Semua' },
+            { id: 'pending_group' as StatusFilter, label: 'Menunggu' },
+            { id: 'draft' as StatusFilter, label: `Draft (${counts.draft})` },
+            { id: 'approved' as StatusFilter, label: 'Disetujui' },
+            { id: 'issues' as StatusFilter, label: 'Ditolak / Dicabut' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => handleStatusFilterChange(tab.id)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                statusFilter === tab.id
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Cari nama kegiatan, kode BRG, atau fasilitas..."
+          className="bg-slate-900/80 border border-slate-700 rounded-xl px-4 py-2 text-sm text-white w-full md:w-72 focus:ring-2 focus:ring-blue-500 outline-none"
+        />
+      </div>
+
+      {/* Bookings Table */}
+      <div className="glass-card rounded-2xl overflow-hidden border border-slate-700/80">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse min-w-[820px]">
+            <thead>
+              <tr className="bg-slate-800/60 border-b border-slate-700">
+                <th className="p-4 text-xs uppercase tracking-wider font-semibold text-slate-300">Nomor Surat & Tiket</th>
+                <th className="p-4 text-xs uppercase tracking-wider font-semibold text-slate-300">Kegiatan & Jadwal</th>
+                <th className="p-4 text-xs uppercase tracking-wider font-semibold text-slate-300">Dokumen</th>
+                <th className="p-4 text-xs uppercase tracking-wider font-semibold text-slate-300">Status</th>
+                <th className="p-4 text-xs uppercase tracking-wider font-semibold text-slate-300 text-center">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {filteredBookings.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-10 text-center text-slate-500 text-sm">
+                    {bookings.length === 0
+                      ? 'Belum ada riwayat pengajuan. Klik "+ Ajukan Pemesanan Baru" untuk memulai.'
+                      : 'Tidak ada pengajuan yang cocok dengan filter saat ini.'}
+                  </td>
+                </tr>
+              ) : (
+                filteredBookings.map((b: any) => {
+                  const mainSchedules = (b.schedules || []).filter(
+                    (s: any) => s.usage_type === 'main_event_fullday'
+                  );
+                  const gladiSchedule = (b.schedules || []).find((s: any) => s.usage_type === 'gladi_timeslot');
+                  const venueName = mainSchedules[0]?.venue?.name || 'Gedung Baruga A.P. Pettarani';
+                  const startRef = b.event_start_date || mainSchedules[0]?.start_time;
+                  const endRef =
+                    b.event_end_date || mainSchedules[mainSchedules.length - 1]?.end_time || startRef;
+                  const startFmt = formatWitaDate(startRef);
+                  const endFmt = formatWitaDate(endRef);
+                  const dateRangeLabel =
+                    startFmt === endFmt || endFmt === '-' ? startFmt : `${startFmt} – ${endFmt}`;
+                  const completedBapSchedule = b.schedules?.find((s: any) => s.bap_status === 'COMPLETED');
+                  const needsVendorCompletion =
+                    b.external_logistics_status === 'pending' &&
+                    ['pending', 'pending_reschedule', 'approved'].includes(b.status);
+
+                  return (
+                    <tr key={b.id} className="hover:bg-slate-800/30 transition-colors align-top">
+                      {/* Nomor Surat & Tiket */}
+                      <td className="p-4">
+                        <div className="flex flex-col gap-1.5">
+                          {b.nomor_surat ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(b.nomor_surat);
+                                showToast('Nomor surat resmi disalin!', 'success');
+                              }}
+                              className="font-mono text-xs text-blue-300 bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 px-2.5 py-1 rounded w-fit text-left cursor-copy transition-colors"
+                              title="Klik untuk menyalin Nomor Surat Resmi"
+                            >
+                              {b.nomor_surat}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-300 bg-slate-800 px-2.5 py-1 rounded w-fit">
+                              {b.status === 'pending' || b.status === 'pending_reschedule'
+                                ? 'Menunggu Nomor Surat'
+                                : b.status === 'draft'
+                                  ? 'Draft (Belum Dikirim)'
+                                  : 'Surat Tidak Terbit'}
+                            </span>
+                          )}
+
+                          <div className="flex items-center gap-2 mt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(b.booking_code);
+                                showToast(`ID Tiket ${b.booking_code} disalin!`, 'success');
+                              }}
+                              className="text-[11px] text-slate-400 hover:text-white font-mono cursor-copy transition-colors"
+                              title="Salin ID Tiket"
+                            >
+                              {b.booking_code} 📋
+                            </button>
+                            <Link
+                              href={`/track/${b.booking_code}`}
+                              className="text-[11px] text-blue-400 hover:text-blue-300 underline underline-offset-2"
+                            >
+                              Lacak →
+                            </Link>
+                          </div>
+                          <span className="text-[11px] text-slate-500">
+                            Diajukan: {formatWitaDate(b.created_at)}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Kegiatan & Jadwal */}
+                      <td className="p-4">
+                        <div className="font-semibold text-white text-sm mb-1">{b.event_name}</div>
+                        <div className="space-y-1 text-xs text-slate-300">
+                          <div className="text-slate-400">🏛️ {venueName}</div>
+                          <div>
+                            📅 <span className="text-blue-300 font-medium">{dateRangeLabel}</span>
+                            {b.actual_event_start && b.actual_event_end && (
+                              <span className="text-slate-400">
+                                {' '}
+                                ({b.actual_event_start}–{b.actual_event_end} WITA)
+                              </span>
+                            )}
+                          </div>
+                          {gladiSchedule && (
+                            <div className="text-orange-300">
+                              🎤 Gladi: {formatWitaDate(gladiSchedule.start_time)} (
+                              {formatWitaTime(gladiSchedule.start_time)}–{formatWitaTime(gladiSchedule.end_time)} WITA)
+                            </div>
+                          )}
+
+                          {/* Logistics badge */}
+                          {b.external_logistics_status === 'pending' ? (
+                            <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              🚚 Vendor: Menunggu Detail (Maks. H-3)
+                            </span>
+                          ) : b.external_logistics_status === 'submitted' && b.vendors?.length > 0 ? (
+                            <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                              🚚 {b.vendors.length} Vendor Logistik Terdaftar
+                            </span>
+                          ) : b.external_logistics_status === 'rejected' ? (
+                            <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-300 border border-red-500/30">
+                              🚚 Izin Logistik Vendor Ditolak (H-3)
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+
+                      {/* Dokumen */}
+                      <td className="p-4">
+                        <div className="flex flex-col gap-1.5 text-xs">
+                          {b.document_url ? (
+                            <a
+                              href={apiUrl(b.document_url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-400 hover:text-blue-300 underline underline-offset-2 w-fit"
+                            >
+                              📄 Surat Permohonan
+                            </a>
+                          ) : (
+                            <span className="text-slate-500">Belum ada dokumen</span>
+                          )}
+                          {b.recommendation_letter_url && (
+                            <a
+                              href={apiUrl(b.recommendation_letter_url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-400 hover:text-blue-300 underline underline-offset-2 w-fit"
+                            >
+                              📄 Surat Rekomendasi
+                            </a>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Status */}
+                      <td className="p-4">
+                        {b.status === 'draft' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/15 text-slate-300 border border-slate-600">
+                            Draft (Belum Submit)
+                          </span>
+                        ) : b.status === 'pending' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-yellow-500/15 text-yellow-400 border border-yellow-500/30">
+                            Pending
+                          </span>
+                        ) : b.status === 'pending_reschedule' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                            🔄 Reschedule
+                          </span>
+                        ) : b.status === 'approved' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-green-500/15 text-green-400 border border-green-500/30">
+                            Approved
+                          </span>
+                        ) : b.status === 'rejected' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-red-500/15 text-red-400 border border-red-500/30">
+                            Rejected
+                          </span>
+                        ) : b.status === 'revoked' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-orange-500/15 text-orange-400 border border-orange-500/30">
+                            Revoked (Force Majeure)
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/10 text-slate-400">
+                            {b.status}
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Aksi */}
+                      <td className="p-4">
+                        <div className="flex flex-col gap-2 min-w-[165px]">
+                          {b.status === 'approved' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadAuthenticatedBlob(
+                                    `/api/bookings/${b.id}/pdf`,
+                                    `Surat_Izin_${b.booking_code}.pdf`,
+                                    'Terjadi kesalahan saat mengunduh Surat Izin PDF.'
+                                  )
+                                }
+                                className="bg-green-500/15 hover:bg-green-600 text-green-400 hover:text-white border border-green-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full"
+                              >
+                                📥 Unduh Surat Izin
+                              </button>
+                              {completedBapSchedule && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    downloadAuthenticatedBlob(
+                                      `/api/bap/${completedBapSchedule.id}/download`,
+                                      `BAP_${b.booking_code}.pdf`,
+                                      'Terjadi kesalahan saat mengunduh BAP.'
+                                    )
+                                  }
+                                  className="bg-blue-500/15 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full"
+                                >
+                                  ✅ Unduh BAP Serah Terima
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {needsVendorCompletion && (
+                            <button
+                              type="button"
+                              onClick={() => openVendorModal(b)}
+                              className="bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-slate-950 border border-amber-500/40 px-3 py-2 rounded-lg text-xs font-bold transition-all w-full"
+                            >
+                              🚚 Lengkapi Data Vendor
+                            </button>
+                          )}
+
+                          {b.external_logistics_status === 'submitted' &&
+                            b.vendors?.length > 0 &&
+                            ['pending', 'pending_reschedule', 'approved'].includes(b.status) && (
+                              <button
+                                type="button"
+                                onClick={() => openVendorModal(b)}
+                                className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                              >
+                                Kelola Vendor ({b.vendors.length})
+                              </button>
+                            )}
+
+                          {b.status === 'draft' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => router.push(`/booking?draft_id=${b.id}`)}
+                                className="bg-blue-600 hover:bg-blue-500 text-white px-3 py-2 rounded-lg text-xs font-bold transition-all w-full"
+                              >
+                                Lanjutkan Pengajuan →
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCancelDraftTarget(b)}
+                                className="bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                              >
+                                Batalkan Draft
+                              </button>
+                            </>
+                          )}
+
+                          {(b.status === 'pending' || b.status === 'pending_reschedule') && (
+                            <Link
+                              href={`/track/${b.booking_code}`}
+                              className="text-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-lg text-xs font-medium transition-all w-full"
+                            >
+                              Pantau Progres
+                            </Link>
+                          )}
+
+                          {b.status === 'rejected' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNotesModal({
+                                  title: 'Catatan Penolakan Kasubdit',
+                                  notes: b.admin_notes || 'Ditolak oleh sistem.',
+                                  tone: 'red',
+                                })
+                              }
+                              className="bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 px-3 py-2 rounded-lg text-xs font-medium transition-all w-full"
+                            >
+                              Baca Catatan Penolakan
+                            </button>
+                          )}
+
+                          {b.status === 'revoked' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setNotesModal({
+                                    title: 'Alasan Pencabutan Izin (Force Majeure)',
+                                    notes: b.admin_notes || 'Jadwal dicabut karena prioritas agenda institusi.',
+                                    tone: 'orange',
+                                  })
+                                }
+                                className="bg-slate-800 hover:bg-slate-700 text-orange-300 border border-orange-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                              >
+                                Baca Alasan Pencabutan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => router.push(`/booking?reschedule_id=${b.id}`)}
+                                className="bg-orange-500 hover:bg-orange-600 text-white px-3 py-2 rounded-lg text-xs font-bold transition-all w-full"
+                              >
+                                Pilih Jadwal Pengganti
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Modal Catatan Penolakan / Pencabutan */}
+      {notesModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
-          <div className="glass-card max-w-md w-full rounded-2xl p-6 relative">
-            <h3 className="text-xl font-bold text-red-400 mb-4">Catatan Penolakan Kasubdit</h3>
-            <div className="bg-slate-900/50 border border-slate-700 p-4 rounded-xl text-slate-300 text-sm mb-6">
-              {errorNotes}
+          <div className="glass-card max-w-md w-full rounded-2xl p-6 relative border border-slate-700">
+            <h3 className={`text-xl font-bold mb-4 ${notesModal.tone === 'orange' ? 'text-orange-400' : 'text-red-400'}`}>
+              {notesModal.title}
+            </h3>
+            <div className="bg-slate-900/70 border border-slate-700 p-4 rounded-xl text-slate-200 text-sm mb-6 leading-relaxed">
+              {notesModal.notes}
             </div>
-            <button 
-              onClick={() => setErrorNotes(null)}
-              className="w-full bg-slate-800 hover:bg-slate-700 text-white font-medium py-2 rounded-xl transition-colors"
+            <button
+              type="button"
+              onClick={() => setNotesModal(null)}
+              className="w-full bg-slate-800 hover:bg-slate-700 text-white font-medium py-2.5 rounded-xl transition-colors"
             >
               Tutup
             </button>
@@ -176,155 +754,204 @@ export default function UserDashboard() {
         </div>
       )}
 
-      <div className="glass-card rounded-2xl">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="bg-slate-800/50 border-b border-slate-700">
-              <th className="p-4 font-semibold text-slate-300 rounded-tl-2xl">Nomor Registrasi / Surat</th>
-              <th className="p-4 font-semibold text-slate-300">Kegiatan</th>
-              <th className="p-4 font-semibold text-slate-300">Tanggal Pengajuan</th>
-              <th className="p-4 font-semibold text-slate-300">Status</th>
-              <th className="p-4 font-semibold text-slate-300 rounded-tr-2xl text-center">Aksi</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/50">
-            {bookings.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="p-8 text-center text-slate-500">Belum ada riwayat pengajuan.</td>
-              </tr>
-            ) : bookings.map((b: any) => (
-              <tr key={b.id} className="hover:bg-slate-800/30 transition-colors">
-                <td className="p-4">
-                  <div className="flex flex-col gap-1">
-                    <button 
-                      onClick={() => {
-                        const text = b.nomor_surat || (b.status === 'pending' || b.status === 'pending_reschedule' ? 'Menunggu Persetujuan' : b.status === 'draft' ? 'Draft' : 'Belum Diterbitkan');
-                        navigator.clipboard.writeText(text);
-                        showToast('Nomor disalin!', 'success');
-                      }}
-                      className="font-mono text-xs text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 px-2 py-1 rounded w-fit text-left cursor-copy transition-colors focus:outline-none"
-                      title="Salin Nomor Registrasi / Surat"
+      {/* Modal Konfirmasi Batalkan Draft */}
+      {cancelDraftTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-white mb-2">Batalkan Draft Pengajuan?</h3>
+            <p className="text-sm text-slate-300 mb-6">
+              Draft <strong>{cancelDraftTarget.event_name}</strong> ({cancelDraftTarget.booking_code}) akan dihapus dan kunci jadwal sementaranya langsung dilepas.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelDraftTarget(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-300"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCancelDraft}
+                disabled={cancelingDraft}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {cancelingDraft ? 'Membatalkan...' : 'Ya, Batalkan Draft'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Lengkapi / Kelola Data Vendor Eksternal */}
+      {vendorModalBooking && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="p-6 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-white">Manifes Vendor Logistik Eksternal</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {vendorModalBooking.event_name} ({vendorModalBooking.booking_code}) — Batas pengisian maksimal H-3 acara.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVendorModalBooking(null)}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveVendors} className="p-6 overflow-y-auto space-y-4">
+              {vendorRows.map((vendor, index) => (
+                <div key={index} className="bg-slate-950/60 border border-slate-700 rounded-xl p-4 relative">
+                  {vendorRows.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setVendorRows(vendorRows.filter((_, i) => i !== index))}
+                      className="absolute top-2.5 right-3 text-xs text-red-400 hover:text-red-300"
                     >
-                      {b.nomor_surat ? b.nomor_surat : (b.status === 'pending' || b.status === 'pending_reschedule' ? 'Menunggu Persetujuan' : b.status === 'draft' ? 'Draft' : 'Belum Diterbitkan')}
+                      Hapus
                     </button>
-                    <button 
-                      onClick={() => {
-                        navigator.clipboard.writeText(b.booking_code);
-                        showToast('ID Tiket disalin!', 'success');
-                      }}
-                      className="text-[10px] text-slate-500 hover:text-slate-400 font-mono text-left cursor-copy transition-colors focus:outline-none mt-1"
-                      title="Salin ID Tiket"
-                    >
-                      ID Tiket: {b.booking_code}
-                    </button>
-                  </div>
-                </td>
-                <td className="p-4 font-medium">{b.event_name}</td>
-                <td className="p-4 text-sm text-slate-400">{new Date(b.created_at).toLocaleDateString('id-ID')}</td>
-                <td className="p-4">
-                  {b.status === 'draft' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/10 text-slate-400 border border-slate-500/20">Draft (Belum Submit)</span>
-                  ) : b.status === 'pending' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-yellow-500/10 text-yellow-500">Pending</span>
-                  ) : b.status === 'approved' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-green-500/10 text-green-500">Approved</span>
-                  ) : b.status === 'rejected' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-red-500/10 text-red-500">Rejected</span>
-                  ) : b.status === 'revoked' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-orange-500/10 text-orange-500">Revoked (Force Majeure)</span>
-                  ) : b.status === 'pending_reschedule' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-purple-500/10 text-purple-400 border border-purple-500/20">🔄 Menunggu Persetujuan</span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/10 text-slate-500">{b.status}</span>
                   )}
-                </td>
-                <td className="p-4 text-center">
-                  {b.status === 'approved' ? (
-                    <div className="flex flex-col gap-2">
-                      <button 
-                        onClick={() => handleDownloadPDF(b.id)}
-                        className="bg-green-500/10 hover:bg-green-500 hover:text-white text-green-500 border border-green-500/20 px-4 py-2 rounded-lg text-xs font-medium transition-all w-full flex items-center justify-center gap-2"
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Kategori Vendor *</label>
+                      <select
+                        required
+                        value={vendor.category}
+                        onChange={(e) => {
+                          const next = [...vendorRows];
+                          next[index].category = e.target.value;
+                          setVendorRows(next);
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm"
                       >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                        </svg>
-                        Unduh Surat Izin
-                      </button>
-
-                      {b.schedules?.some((s: any) => s.bap_status === 'COMPLETED') && (
-                        <button 
-                          onClick={() => {
-                            const completedSchedule = b.schedules.find((s: any) => s.bap_status === 'COMPLETED');
-                            if (completedSchedule) handleDownloadBAP(completedSchedule.id, b.booking_code);
-                          }}
-                          className="bg-blue-500/10 hover:bg-blue-500 hover:text-white text-blue-500 border border-blue-500/20 px-4 py-2 rounded-lg text-xs font-medium transition-all w-full flex items-center justify-center gap-2"
-                        >
-                          ✅ Unduh BAP Tanda Terima
-                        </button>
-                      )}
+                        <option value="">Pilih Kategori</option>
+                        {VENDOR_CATEGORIES.map((c) => (
+                          <option key={c.value} value={c.value}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  ) : b.status === 'rejected' ? (
-                    <button 
-                      onClick={() => setErrorNotes(b.admin_notes || 'Ditolak oleh sistem.')}
-                      className="bg-red-500/10 hover:bg-red-500 hover:text-white text-red-500 border border-red-500/20 px-4 py-2 rounded-lg text-xs font-medium transition-all w-full"
-                    >
-                      Baca Catatan Penolakan
-                    </button>
-                  ) : b.status === 'revoked' ? (
-                    <button 
-                      onClick={() => router.push(`/booking?reschedule_id=${b.id}`)}
-                      className="bg-orange-500 hover:bg-orange-600 text-white border border-orange-500/20 px-4 py-2 rounded-lg text-xs font-bold transition-all w-full flex items-center justify-center gap-2 shadow-lg shadow-orange-500/20"
-                    >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                      </svg>
-                      Pilih Jadwal Pengganti
-                    </button>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Nama Perusahaan / Vendor *</label>
+                      <input
+                        type="text"
+                        required
+                        value={vendor.name}
+                        onChange={(e) => {
+                          const next = [...vendorRows];
+                          next[index].name = e.target.value;
+                          setVendorRows(next);
+                        }}
+                        placeholder="PT. Suka Maju"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Nama PIC *</label>
+                      <input
+                        type="text"
+                        required
+                        value={vendor.pic_name}
+                        onChange={(e) => {
+                          const next = [...vendorRows];
+                          next[index].pic_name = e.target.value;
+                          setVendorRows(next);
+                        }}
+                        placeholder="Budi"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">No. HP / WA PIC *</label>
+                      <input
+                        type="text"
+                        required
+                        value={vendor.pic_phone}
+                        onChange={(e) => {
+                          const next = [...vendorRows];
+                          next[index].pic_phone = e.target.value;
+                          setVendorRows(next);
+                        }}
+                        placeholder="0812..."
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
 
-                  ) : b.status === 'draft' ? (
-                    <button 
-                      onClick={() => router.push(`/booking?draft_id=${b.id}`)}
-                      className="bg-blue-500 hover:bg-blue-600 text-white border border-blue-500/20 px-4 py-2 rounded-lg text-xs font-bold transition-all w-full flex items-center justify-center gap-2 shadow-lg shadow-blue-500/20"
-                    >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-                      </svg>
-                      Lanjutkan Pengajuan
-                    </button>
-                  ) : b.status === 'pending_reschedule' ? (
-                    <span className="text-xs text-purple-400">Diprioritaskan</span>
-                  ) : (
-                    <span className="text-xs text-slate-500">Menunggu Verifikasi</span>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setVendorRows([...vendorRows, { category: '', name: '', pic_name: '', pic_phone: '' }])
+                }
+                className="w-full border border-dashed border-slate-600 hover:border-blue-500 text-slate-300 hover:text-blue-300 py-2.5 rounded-xl text-xs font-semibold transition-colors"
+              >
+                + Tambah Baris Vendor
+              </button>
 
-      {/* Premium Toast Notification */}
-      <div className={`fixed bottom-6 right-6 z-50 transform transition-all duration-300 ease-out ${
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setVendorModalBooking(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-300"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingVendors}
+                  className="px-5 py-2 rounded-xl premium-gradient text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  {savingVendors ? 'Menyimpan...' : 'Simpan Data Vendor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      <div
+        className={`fixed bottom-6 right-6 z-50 transform transition-all duration-300 ease-out ${
           toast.show ? 'translate-y-0 opacity-100 scale-100' : 'translate-y-10 opacity-0 scale-95 pointer-events-none'
-        }`}>
-        <div className={`flex items-start gap-3 px-4 py-3 rounded-xl shadow-lg border backdrop-blur-md ${
-            toast.type === 'success' ? 'bg-green-500/20 text-green-400 border-green-500/30' : 'bg-red-500/20 text-red-400 border-red-500/30'
-          }`}>
+        }`}
+      >
+        <div
+          className={`flex items-start gap-3 px-4 py-3 rounded-xl shadow-lg border backdrop-blur-md ${
+            toast.type === 'success'
+              ? 'bg-green-500/20 text-green-300 border-green-500/30'
+              : 'bg-red-500/20 text-red-300 border-red-500/30'
+          }`}
+        >
           <div className="mt-0.5">
             {toast.type === 'success' ? (
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
             ) : (
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
             )}
           </div>
           <div>
-            <h4 className="text-sm font-bold">
-              {toast.type === 'success' ? 'Berhasil' : 'Gagal'}
-            </h4>
-            <p className="text-slate-400 text-sm">{toast.message}</p>
+            <h4 className="text-sm font-bold">{toast.type === 'success' ? 'Berhasil' : 'Gagal'}</h4>
+            <p className="text-slate-300 text-sm">{toast.message}</p>
           </div>
-          <button onClick={() => setToast(prev => ({ ...prev, show: false }))} className="ml-2 text-slate-400 hover:text-white transition-colors">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+          <button
+            type="button"
+            onClick={() => setToast((prev) => ({ ...prev, show: false }))}
+            className="ml-2 text-slate-400 hover:text-white transition-colors"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
           </button>
         </div>
       </div>
