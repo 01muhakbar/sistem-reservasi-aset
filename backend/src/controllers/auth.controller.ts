@@ -47,7 +47,8 @@ const sendTokenResponse = (user: any, statusCode: number, res: Response, message
 // 1. Login Publik (Lokal/Bcrypt - Khusus Eksternal & Non-Staf)
 export const loginPublic = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { email, password } = req.body;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!email || !password) {
       res.status(400).json({ error: 'Email dan password harus diisi.' });
       return;
@@ -55,7 +56,7 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
 
     const user = await prisma.users.findUnique({ where: { email } });
     if (!user || !user.password_hash) {
-      res.status(401).json({ error: 'Kredensial tidak valid.' });
+      res.status(401).json({ error: 'Email atau kata sandi tidak cocok.' });
       return;
     }
 
@@ -65,13 +66,16 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
     }
 
     if (STAFF_ROLES.includes(user.role)) {
-      res.status(403).json({ error: 'Akun staf dan pengelola wajib masuk melalui Portal Staf Baruga.' });
+      res.status(403).json({
+        error: 'Akun staf dan pengelola wajib masuk melalui Portal Staf Baruga.',
+        redirectPortal: '/staff/login',
+      });
       return;
     }
 
     const isMatch = await bcrypt.compare(password, user.password_hash);
     if (!isMatch) {
-      res.status(401).json({ error: 'Kredensial tidak valid.' });
+      res.status(401).json({ error: 'Email atau kata sandi tidak cocok.' });
       return;
     }
 
@@ -86,7 +90,8 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
 // 1b. Login Portal Staf (Khusus Kasubdit & Pengelola)
 export const loginStaff = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { email, password } = req.body;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!email || !password) {
       res.status(400).json({ error: 'Email dan password harus diisi.' });
       return;
@@ -94,7 +99,7 @@ export const loginStaff = async (req: Request, res: Response): Promise<void> => 
 
     const user = await prisma.users.findUnique({ where: { email } });
     if (!user || !user.password_hash) {
-      res.status(401).json({ error: 'Kredensial staf tidak valid.' });
+      res.status(401).json({ error: 'Email staf atau kata sandi tidak valid.' });
       return;
     }
 
@@ -104,13 +109,16 @@ export const loginStaff = async (req: Request, res: Response): Promise<void> => 
     }
 
     if (!STAFF_ROLES.includes(user.role)) {
-      res.status(403).json({ error: 'Akses ditolak. Portal ini khusus untuk Staf dan Pengelola Baruga.' });
+      res.status(403).json({
+        error: 'Akses ditolak. Portal ini khusus untuk Staf dan Pengelola Baruga.',
+        redirectPortal: '/login',
+      });
       return;
     }
 
     const isMatch = await bcrypt.compare(password, user.password_hash);
     if (!isMatch) {
-      res.status(401).json({ error: 'Kredensial staf tidak valid.' });
+      res.status(401).json({ error: 'Email staf atau kata sandi tidak valid.' });
       return;
     }
 
@@ -165,7 +173,9 @@ export const loginSSO = async (req: Request, res: Response): Promise<void> => {
 // 3. Register Publik (KYC)
 export const registerPublic = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, email, password } = req.body;
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const storedIdentityFile = req.file
       ? path.basename(req.file.filename)
       : req.body.identity_doc_url;
@@ -207,7 +217,7 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
 // 4. Lupa Kata Sandi (SMTP + SHA-256 PasswordResetToken)
 export const forgotPassword = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { email } = req.body;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
     if (!email) {
       res.status(400).json({ error: 'Email wajib diisi.' });
       return;

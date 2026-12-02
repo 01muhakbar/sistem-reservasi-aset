@@ -1,10 +1,13 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
 import { getQueryParam, getSafeRedirectPath, setQueryParams } from '@/utils/urlState';
+import { buildPortalHref, formatCountdown, useLoginFeedback } from '@/utils/authUi';
+import PasswordField from '@/components/PasswordField';
+import AuthErrorAlert from '@/components/AuthErrorAlert';
 
 const isMockSsoEnabled = process.env.NEXT_PUBLIC_ENABLE_MOCK_SSO === 'true';
 
@@ -13,7 +16,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [loadingPub, setLoadingPub] = useState(false);
   const [loadingSSO, setLoadingSSO] = useState(false);
-  const [error, setError] = useState('');
+  const [highlightEmailForm, setHighlightEmailForm] = useState(false);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const { authError, lockoutSeconds, isLockedOut, clearFeedback, applyResponseError, setSimpleError } =
+    useLoginFeedback();
+
   const [mobileTab, setMobileTab] = useState<'campus' | 'public'>(() => {
     const mode = getQueryParam('mode');
     return mode === 'campus' || mode === 'public' ? mode : 'public';
@@ -22,6 +29,17 @@ export default function LoginPage() {
   const handleMobileTabChange = (nextMode: 'campus' | 'public') => {
     setMobileTab(nextMode);
     setQueryParams({ mode: nextMode });
+  };
+
+  const focusRegisteredEmailForm = () => {
+    setShowSSOModal(false);
+    handleMobileTabChange('public');
+    setHighlightEmailForm(true);
+    setTimeout(() => {
+      emailInputRef.current?.focus();
+      emailInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    setTimeout(() => setHighlightEmailForm(false), 1800);
   };
 
   // SSO Modal states
@@ -52,14 +70,17 @@ export default function LoginPage() {
 
   const handleLoginPublic = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLockedOut) return;
     setLoadingPub(true);
-    setError('');
+    clearFeedback();
 
     try {
+      const normalizedEmail = email.trim();
+      setEmail(normalizedEmail);
       const res = await fetch(apiUrl('/api/auth/login-public'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: normalizedEmail, password }),
         credentials: 'include'
       });
 
@@ -68,10 +89,10 @@ export default function LoginPage() {
         login(data.data);
         redirectByRole(data.data.role);
       } else {
-        setError(data.error || 'Login gagal.');
+        applyResponseError(res.status, data, 'Login gagal.');
       }
     } catch {
-      setError('Terjadi kesalahan jaringan.');
+      setSimpleError('Terjadi kesalahan jaringan.');
     }
     setLoadingPub(false);
   };
@@ -79,7 +100,7 @@ export default function LoginPage() {
   const handleLoginSSOClick = () => {
     setShowSSOModal(true);
     setSsoEmail('');
-    setError('');
+    clearFeedback();
   };
 
   const submitMockSSO = async (e: React.FormEvent) => {
@@ -87,13 +108,13 @@ export default function LoginPage() {
     if (!ssoEmail || !isMockSsoEnabled) return;
 
     setLoadingSSO(true);
-    setError('');
+    clearFeedback();
 
     try {
       const res = await fetch(apiUrl('/api/auth/login-sso'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: ssoEmail }),
+        body: JSON.stringify({ email: ssoEmail.trim() }),
         credentials: 'include'
       });
 
@@ -103,10 +124,10 @@ export default function LoginPage() {
         login(data.data);
         redirectByRole(data.data.role);
       } else {
-        setError(data.error || 'SSO Login gagal.');
+        applyResponseError(res.status, data, 'SSO Login gagal.');
       }
     } catch {
-      setError('Terjadi kesalahan jaringan.');
+      setSimpleError('Terjadi kesalahan jaringan.');
     }
     setLoadingSSO(false);
   };
@@ -136,7 +157,7 @@ export default function LoginPage() {
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            Eksternal & Umum
+            Masuk dengan Akun
           </button>
         </div>
       </div>
@@ -151,64 +172,79 @@ export default function LoginPage() {
         <div className="absolute bottom-10 right-10 w-64 h-64 bg-blue-500/10 blur-3xl rounded-full pointer-events-none"></div>
 
         <div className="text-center z-10 max-w-md w-full">
-          <div className="w-20 h-20 bg-slate-800 rounded-2xl flex items-center justify-center font-bold shadow-lg shadow-red-500/20 mx-auto mb-6 text-3xl">
+          <div className="w-20 h-20 bg-slate-800 rounded-2xl flex items-center justify-center font-bold shadow-lg shadow-red-500/20 mx-auto mb-5 text-3xl">
             🏛️
           </div>
+          {!isMockSsoEnabled && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 mb-4">
+              Integrasi SSO DSTI Unhas • Segera Hadir
+            </span>
+          )}
           <h2 className="text-3xl font-bold text-white mb-4">Warga Kampus Unhas</h2>
-          <p className="text-slate-400 mb-8 leading-relaxed">
-            Mahasiswa, Dosen, dan Tenaga Kependidikan Universitas Hasanuddin masuk menggunakan kredensial resmi Sikola/Neosia.
+          <p className="text-slate-400 mb-7 leading-relaxed text-sm md:text-base">
+            Mahasiswa, Dosen, dan Tenaga Kependidikan Universitas Hasanuddin nantinya masuk langsung menggunakan kredensial resmi Sikola/Neosia.
           </p>
 
-          <button
-            type="button"
-            onClick={handleLoginSSOClick}
-            disabled={loadingSSO}
-            className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-4 rounded-xl shadow-lg shadow-red-600/30 transition-all flex items-center justify-center space-x-2"
-          >
-            {loadingSSO ? (
-              <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-            ) : (
-              <>
-                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 008 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4" /></svg>
-                <span>Masuk dengan SSO Unhas</span>
-              </>
-            )}
-          </button>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleLoginSSOClick}
+              disabled={loadingSSO}
+              className="w-full bg-red-600/90 hover:bg-red-600 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-red-600/25 transition-all flex items-center justify-center space-x-2"
+            >
+              {loadingSSO ? (
+                <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+              ) : (
+                <>
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 008 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4" /></svg>
+                  <span>{isMockSsoEnabled ? 'Masuk dengan SSO Unhas' : 'Masuk dengan SSO Unhas (Segera Hadir)'}</span>
+                </>
+              )}
+            </button>
 
-          {!isMockSsoEnabled && (
-            <p className="text-xs text-slate-500 mt-4">
-              Integrasi SSO Sikola/Neosia sedang dalam proses penghubungan resmi dengan DSTI Unhas.
-            </p>
-          )}
+            {!isMockSsoEnabled && (
+              <button
+                type="button"
+                onClick={focusRegisteredEmailForm}
+                className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium py-3 rounded-xl text-sm transition-all"
+              >
+                Sudah punya akun kampus / organisasi? Masuk via Formulir →
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* KANAN: PUBLIK EXTERNAL */}
+      {/* KANAN: FORMULIR AKUN TERDAFTAR */}
       <div
         className={`w-full md:w-1/2 ${
           mobileTab === 'public' ? 'flex' : 'hidden md:flex'
         } items-center justify-center p-4 py-8 flex-grow`}
       >
-        <div className="glass-card max-w-md w-full rounded-3xl p-8 relative overflow-hidden">
-          <div className="text-center mb-8 relative z-10">
-            <h2 className="text-2xl font-bold text-white mb-2">Akses Eksternal & Umum</h2>
-            <p className="text-slate-400 text-sm">Masuk bagi EO, Perusahaan, atau Masyarakat Umum.</p>
+        <div
+          className={`glass-card max-w-md w-full rounded-3xl p-8 relative overflow-hidden transition-all duration-300 ${
+            highlightEmailForm ? 'ring-2 ring-blue-500 shadow-2xl shadow-blue-500/20' : ''
+          }`}
+        >
+          <div className="text-center mb-7 relative z-10">
+            <h2 className="text-2xl font-bold text-white mb-2">Masuk ke Akun Baruga</h2>
+            <p className="text-slate-400 text-sm">
+              Untuk Peminjam Eksternal/EO serta Akun Kampus/Organisasi yang telah terdaftar.
+            </p>
           </div>
 
-          {error && (
-            <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-sm p-3 rounded-xl mb-6 relative z-10 text-center">
-              {error}
-            </div>
-          )}
+          <AuthErrorAlert authError={authError} lockoutSeconds={lockoutSeconds} />
 
           <form onSubmit={handleLoginPublic} className="space-y-5 relative z-10">
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1.5">Email Instansi / Pribadi</label>
+              <label className="block text-sm font-medium text-slate-300 mb-1.5">Email Terdaftar</label>
               <input
+                ref={emailInputRef}
                 type="email"
                 required
+                autoComplete="email"
                 className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500"
-                placeholder="email@perusahaan.com"
+                placeholder="nama@unhas.ac.id atau email@perusahaan.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
@@ -216,13 +252,10 @@ export default function LoginPage() {
 
             <div>
               <label className="block text-sm font-medium text-slate-300 mb-1.5">Kata Sandi</label>
-              <input
-                type="password"
-                required
-                className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500"
-                placeholder="••••••••"
+              <PasswordField
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={setPassword}
+                disabled={isLockedOut}
               />
               <div className="text-right mt-2">
                 <Link href="/forgot-password" className="text-sm text-blue-400 hover:text-blue-300 transition-colors">
@@ -233,24 +266,29 @@ export default function LoginPage() {
 
             <button
               type="submit"
-              disabled={loadingPub || !email || !password}
+              disabled={loadingPub || isLockedOut || !email.trim() || !password}
               className="w-full premium-gradient px-4 py-3.5 rounded-xl font-bold text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center"
             >
               {loadingPub ? (
                 <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-              ) : 'Masuk (Publik)'}
+              ) : isLockedOut ? (
+                `Terkunci Sementara (${formatCountdown(lockoutSeconds)})`
+              ) : (
+                'Masuk'
+              )}
             </button>
 
-            <div className="text-center mt-6 text-sm text-slate-400 border-t border-slate-800 pt-6 space-y-3">
+            <div className="text-center mt-6 text-sm text-slate-400 border-t border-slate-800 pt-5 space-y-2.5">
               <div>
-                Belum memiliki akun eksternal?{' '}
+                Belum memiliki akun eksternal / EO?{' '}
                 <Link href="/register-public" className="text-blue-400 hover:text-blue-300 font-medium">
-                  Daftar Sekarang
+                  Daftar & Unggah KTP/NIB
                 </Link>
               </div>
-              <div>
-                <Link href="/staff/login" className="text-xs text-slate-500 hover:text-slate-300 transition-colors">
-                  Portal Pengelola & Staf Baruga →
+              <div className="text-xs text-slate-500">
+                Kasubdit, Pengelola, IT Admin, atau Auditor?{' '}
+                <Link href={buildPortalHref('/staff/login')} className="text-slate-300 hover:text-white underline underline-offset-2 transition-colors">
+                  Masuk lewat Portal Staf →
                 </Link>
               </div>
             </div>
@@ -313,16 +351,23 @@ export default function LoginPage() {
                   Autentikasi resmi Sikola/Neosia sedang dalam tahap integrasi dengan DSTI Universitas Hasanuddin. Pengelola dan Staf Baruga dapat masuk melalui portal khusus staf.
                 </p>
                 <div className="flex flex-col gap-3">
-                  <Link
-                    href="/staff/login"
-                    className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-xl transition-all"
+                  <button
+                    type="button"
+                    onClick={focusRegisteredEmailForm}
+                    className="w-full premium-gradient text-white font-semibold py-3 rounded-xl transition-all"
                   >
-                    Masuk ke Portal Pengelola & Staf
+                    Masuk dengan Email Terdaftar →
+                  </button>
+                  <Link
+                    href={buildPortalHref('/staff/login')}
+                    className="w-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium py-3 rounded-xl transition-all"
+                  >
+                    Portal Khusus Pengelola & Staf
                   </Link>
                   <button
                     type="button"
                     onClick={() => setShowSSOModal(false)}
-                    className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium py-3 rounded-xl transition-all"
+                    className="w-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-400 font-medium py-2.5 rounded-xl transition-all text-sm"
                   >
                     Tutup
                   </button>

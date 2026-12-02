@@ -5,12 +5,16 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
 import { getSafeRedirectPath } from '@/utils/urlState';
+import { buildPortalHref, formatCountdown, useLoginFeedback } from '@/utils/authUi';
+import PasswordField from '@/components/PasswordField';
+import AuthErrorAlert from '@/components/AuthErrorAlert';
 
 export default function StaffLoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const { authError, lockoutSeconds, isLockedOut, clearFeedback, applyResponseError, setSimpleError } =
+    useLoginFeedback();
 
   const { user, isAuthenticated, login } = useAuth();
   const router = useRouter();
@@ -36,14 +40,17 @@ export default function StaffLoginPage() {
 
   const handleStaffLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLockedOut) return;
     setLoading(true);
-    setError('');
+    clearFeedback();
 
     try {
+      const normalizedEmail = email.trim();
+      setEmail(normalizedEmail);
       const res = await fetch(apiUrl('/api/auth/staff/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: normalizedEmail, password }),
         credentials: 'include'
       });
 
@@ -52,10 +59,10 @@ export default function StaffLoginPage() {
         login(data.data);
         redirectByRole(data.data.role);
       } else {
-        setError(data.error || 'Login staf gagal.');
+        applyResponseError(res.status, data, 'Login staf gagal.');
       }
     } catch {
-      setError('Terjadi kesalahan jaringan.');
+      setSimpleError('Terjadi kesalahan jaringan.');
     }
     setLoading(false);
   };
@@ -73,11 +80,7 @@ export default function StaffLoginPage() {
           <p className="text-slate-400 text-sm">Akses khusus Kasubdit, Pengelola, IT Admin, dan Auditor.</p>
         </div>
 
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-sm p-3 rounded-xl mb-6 relative z-10 text-center">
-            {error}
-          </div>
-        )}
+        <AuthErrorAlert authError={authError} lockoutSeconds={lockoutSeconds} />
 
         <form onSubmit={handleStaffLogin} className="space-y-5 relative z-10">
           <div>
@@ -85,6 +88,7 @@ export default function StaffLoginPage() {
             <input
               type="email"
               required
+              autoComplete="email"
               className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500"
               placeholder="staf@unhas.ac.id"
               value={email}
@@ -94,13 +98,10 @@ export default function StaffLoginPage() {
 
           <div>
             <label className="block text-sm font-medium text-slate-300 mb-1.5">Kata Sandi</label>
-            <input
-              type="password"
-              required
-              className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500"
-              placeholder="••••••••"
+            <PasswordField
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={setPassword}
+              disabled={isLockedOut}
             />
             <div className="text-right mt-2">
               <Link href="/forgot-password" className="text-sm text-blue-400 hover:text-blue-300 transition-colors">
@@ -111,16 +112,20 @@ export default function StaffLoginPage() {
 
           <button
             type="submit"
-            disabled={loading || !email || !password}
+            disabled={loading || isLockedOut || !email.trim() || !password}
             className="w-full bg-red-600 hover:bg-red-700 px-4 py-3.5 rounded-xl font-bold text-white shadow-lg shadow-red-600/25 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center"
           >
             {loading ? (
               <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-            ) : 'Masuk Portal Staf'}
+            ) : isLockedOut ? (
+              `Terkunci Sementara (${formatCountdown(lockoutSeconds)})`
+            ) : (
+              'Masuk Portal Staf'
+            )}
           </button>
 
           <div className="text-center mt-6 text-sm text-slate-400 border-t border-slate-800 pt-6">
-            <Link href="/login" className="text-blue-400 hover:text-blue-300 font-medium">
+            <Link href={buildPortalHref('/login')} className="text-blue-400 hover:text-blue-300 font-medium">
               ← Kembali ke Halaman Masuk Utama
             </Link>
           </div>
