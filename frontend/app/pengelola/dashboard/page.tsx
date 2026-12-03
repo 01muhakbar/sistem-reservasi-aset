@@ -12,10 +12,27 @@ import { INVENTORY_CATEGORIES, getInventoryCategoryMeta } from '../../../utils/i
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 
-type RosterScope = 'today' | 'upcoming' | 'all_upcoming' | 'pending_bap' | 'completed_bap' | 'warehouse';
-type AgendaFilter = 'all' | 'main_event' | 'gladi' | 'pending_vendor';
+type RosterScope = 'annual' | 'today' | 'upcoming' | 'all_upcoming' | 'pending_bap' | 'completed_bap' | 'warehouse';
+type AgendaFilter = 'all' | 'main_event' | 'gladi' | 'quick_block' | 'pending_vendor';
+
+const MONTH_OPTIONS = [
+  { value: 'all', label: 'Semua Bulan (Jan–Des)' },
+  { value: '1', label: 'Januari' },
+  { value: '2', label: 'Februari' },
+  { value: '3', label: 'Maret' },
+  { value: '4', label: 'April' },
+  { value: '5', label: 'Mei' },
+  { value: '6', label: 'Juni' },
+  { value: '7', label: 'Juli' },
+  { value: '8', label: 'Agustus' },
+  { value: '9', label: 'September' },
+  { value: '10', label: 'Oktober' },
+  { value: '11', label: 'November' },
+  { value: '12', label: 'Desember' },
+];
 
 interface RosterSummary {
+  annual: number;
   today: number;
   upcoming: number;
   all_upcoming: number;
@@ -66,12 +83,27 @@ export default function PengelolaDashboard() {
 
   const [scope, setScope] = useState<RosterScope>(() => {
     const q = getQueryParam('scope');
-    return q === 'today' || q === 'all_upcoming' || q === 'pending_bap' || q === 'completed_bap' || q === 'warehouse'
+    return q === 'annual' ||
+      q === 'today' ||
+      q === 'upcoming' ||
+      q === 'all_upcoming' ||
+      q === 'pending_bap' ||
+      q === 'completed_bap' ||
+      q === 'warehouse'
       ? q
-      : 'upcoming';
+      : 'annual';
   });
+  const [selectedYear, setSelectedYear] = useState<string>(() => {
+    const y = getQueryParam('year');
+    return y === 'all' || (y && /^\d{4}$/.test(y)) ? y : String(new Date().getFullYear());
+  });
+  const [selectedMonth, setSelectedMonth] = useState<string>('all');
+  const [selectedVenueFilter, setSelectedVenueFilter] = useState<string>('all');
+  const [availableYears, setAvailableYears] = useState<number[]>([new Date().getFullYear()]);
+  const [venuesList, setVenuesList] = useState<Array<{ id: string; name: string }>>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
   const [summary, setSummary] = useState<RosterSummary>({
+    annual: 0,
     today: 0,
     upcoming: 0,
     all_upcoming: 0,
@@ -121,7 +153,10 @@ export default function PengelolaDashboard() {
 
   const handleScopeChange = (nextScope: RosterScope) => {
     setScope(nextScope);
-    setQueryParams({ scope: nextScope });
+    setQueryParams({
+      scope: nextScope,
+      year: nextScope === 'warehouse' ? null : selectedYear,
+    });
   };
 
   useEffect(() => {
@@ -130,12 +165,33 @@ export default function PengelolaDashboard() {
       const queryPart = detailUrl.includes('?') ? detailUrl.split('?')[1] : detailUrl;
       const params = new URLSearchParams(queryPart);
       const s = params.get('scope');
-      if (s === 'today' || s === 'upcoming' || s === 'all_upcoming' || s === 'pending_bap' || s === 'completed_bap' || s === 'warehouse') {
+      const y = params.get('year');
+      if (
+        s === 'annual' ||
+        s === 'today' ||
+        s === 'upcoming' ||
+        s === 'all_upcoming' ||
+        s === 'pending_bap' ||
+        s === 'completed_bap' ||
+        s === 'warehouse'
+      ) {
         setScope(s);
+      }
+      if (y === 'all' || (y && /^\d{4}$/.test(y))) {
+        setSelectedYear(y);
       }
     };
     window.addEventListener('notifNavigate', syncFromNav);
     return () => window.removeEventListener('notifNavigate', syncFromNav);
+  }, []);
+
+  useEffect(() => {
+    fetch(apiUrl('/api/venues'))
+      .then((res) => (res.ok ? res.json() : { data: [] }))
+      .then((json) => {
+        if (Array.isArray(json.data)) setVenuesList(json.data);
+      })
+      .catch(() => {});
   }, []);
 
   const fetchWarehouseInventories = useCallback(async () => {
@@ -158,22 +214,30 @@ export default function PengelolaDashboard() {
   }, []);
 
   const fetchRoster = useCallback(async () => {
+    const yearParam = `year=${encodeURIComponent(selectedYear)}`;
+    const monthParam = selectedMonth !== 'all' ? `&month=${encodeURIComponent(selectedMonth)}` : '';
+    const venueParam = selectedVenueFilter !== 'all' ? `&venue_id=${encodeURIComponent(selectedVenueFilter)}` : '';
+
     if (scope === 'warehouse') {
       await fetchWarehouseInventories();
       try {
-        const res = await fetch(apiUrl('/api/operations/daily-roster?scope=upcoming'), {
+        const res = await fetch(apiUrl(`/api/operations/daily-roster?scope=annual&${yearParam}`), {
           credentials: 'include',
           cache: 'no-store',
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.summary) {
           setSummary({
+            annual: data.summary.annual ?? 0,
             today: data.summary.today ?? 0,
             upcoming: data.summary.upcoming ?? 0,
             all_upcoming: data.summary.all_upcoming ?? 0,
             pending_bap: data.summary.pending_bap ?? 0,
             completed_bap: data.summary.completed_bap ?? 0,
           });
+        }
+        if (Array.isArray(data.available_years) && data.available_years.length > 0) {
+          setAvailableYears(data.available_years);
         }
       } catch {
         // Non-blocking summary refresh
@@ -184,15 +248,22 @@ export default function PengelolaDashboard() {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(apiUrl(`/api/operations/daily-roster?scope=${scope}`), {
-        credentials: 'include',
-        cache: 'no-store',
-      });
+      const res = await fetch(
+        apiUrl(`/api/operations/daily-roster?scope=${scope}&${yearParam}${monthParam}${venueParam}`),
+        {
+          credentials: 'include',
+          cache: 'no-store',
+        }
+      );
       const data = await res.json();
       if (res.ok) {
         setSchedules(data.data || []);
+        if (Array.isArray(data.available_years) && data.available_years.length > 0) {
+          setAvailableYears(data.available_years);
+        }
         if (data.summary) {
           setSummary({
+            annual: data.summary.annual ?? 0,
             today: data.summary.today ?? 0,
             upcoming: data.summary.upcoming ?? 0,
             all_upcoming: data.summary.all_upcoming ?? 0,
@@ -204,10 +275,10 @@ export default function PengelolaDashboard() {
         setError(data.error || 'Gagal memuat jadwal.');
       }
     } catch {
-      setError('Kesalahan jaringan saat memuat roster lapangan.');
+      setError('Kesalahan jaringan saat memuat roster tahunan.');
     }
     setLoading(false);
-  }, [scope, fetchWarehouseInventories]);
+  }, [scope, selectedYear, selectedMonth, selectedVenueFilter, fetchWarehouseInventories]);
 
   const handleSaveCondition = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -267,6 +338,7 @@ export default function PengelolaDashboard() {
       const isGladi = Boolean(s.usage_type?.includes('gladi'));
       if (agendaFilter === 'main_event' && (isGladi || s.is_quick_block)) return false;
       if (agendaFilter === 'gladi' && !isGladi) return false;
+      if (agendaFilter === 'quick_block' && !s.is_quick_block) return false;
       if (agendaFilter === 'pending_vendor' && s.booking?.external_logistics_status !== 'pending') return false;
 
       if (!q) return true;
@@ -362,6 +434,62 @@ export default function PengelolaDashboard() {
     window.open(`https://wa.me/${phone}?text=${msg}`, '_blank', 'noopener,noreferrer');
   };
 
+  const handleExportAnnualCsv = () => {
+    if (filteredSchedules.length === 0) {
+      showToast('Tidak ada jadwal pada filter saat ini untuk diekspor.', 'error');
+      return;
+    }
+    const escapeCsv = (val: unknown) => {
+      const str = String(val ?? '').replace(/\r?\n/g, ' ');
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'Tanggal',
+      'Waktu (WITA)',
+      'Nomor Surat / Tiket',
+      'Jenis Sesi',
+      'Nama Kegiatan',
+      'Fasilitas',
+      'Pemohon',
+      'Unit / Organisasi',
+      'Status BAP',
+      'Vendor Eksternal',
+    ];
+    const rows = filteredSchedules.map((s) => {
+      const isGladi = Boolean(s.usage_type?.includes('gladi'));
+      const sessionType = s.is_quick_block ? 'Blokir Institusi' : isGladi ? 'Gladi Resik' : 'Hari H Acara';
+      return [
+        formatWitaDate(s.start_time),
+        `${formatWitaTime(s.start_time)} - ${formatWitaTime(s.end_time)}`,
+        s.booking?.nomor_surat || s.booking?.booking_code || '-',
+        sessionType,
+        s.booking?.event_name || '-',
+        s.venue?.name || '-',
+        s.booking?.user?.name || '-',
+        s.booking?.user?.department_or_faculty || getRoleDisplayLabel(s.booking?.user?.role),
+        s.is_quick_block ? '-' : s.bap_status || '-',
+        s.booking?.vendors?.length > 0
+          ? `${s.booking.vendors.length} vendor`
+          : s.booking?.external_logistics_status === 'pending'
+            ? 'Menyusul'
+            : 'Tidak ada',
+      ]
+        .map(escapeCsv)
+        .join(',');
+    });
+    const csv = '\uFEFF' + [headers.map(escapeCsv).join(','), ...rows].join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Monitor-Eksekusi-Tahunan-${selectedYear}-${scope}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+    showToast(`Berhasil mengekspor ${filteredSchedules.length} jadwal disetujui.`);
+  };
+
   if (loading && schedules.length === 0) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -375,48 +503,77 @@ export default function PengelolaDashboard() {
       {/* Header & KPI */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8">
         <div>
-          <h1 className="text-3xl font-bold mb-2">Monitor Eksekusi Harian</h1>
+          <h1 className="text-3xl font-bold mb-2">Monitor Eksekusi Tahunan</h1>
           <p className="text-slate-400">
-            Kendali jadwal lapangan, gatepass vendor, inventaris, dan penyelesaian BAP.
+            Kendali seluruh jadwal yang telah disetujui Kasubdit dalam setahun, gatepass vendor, inventaris, dan penyelesaian BAP.
           </p>
         </div>
 
         <div className="flex flex-wrap gap-3">
-          <div
-            className={`glass-card px-4 py-2 rounded-xl border text-center min-w-[95px] ${
-              summary.today > 0 ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-slate-700'
+          <button
+            type="button"
+            onClick={() => handleScopeChange('annual')}
+            className={`glass-card px-4 py-2 rounded-xl border text-center min-w-[105px] transition-colors cursor-pointer ${
+              scope === 'annual' ? 'border-blue-500/60 bg-blue-500/15' : 'border-slate-700 hover:border-blue-500/40'
+            }`}
+          >
+            <span className="block text-2xl font-bold text-blue-400">{summary.annual}</span>
+            <span className="text-xs text-slate-300">
+              {selectedYear === 'all' ? 'Semua Tahun' : `Disetujui ${selectedYear}`}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleScopeChange('today')}
+            className={`glass-card px-4 py-2 rounded-xl border text-center min-w-[90px] transition-colors cursor-pointer ${
+              summary.today > 0 ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-slate-700 hover:border-slate-600'
             }`}
           >
             <span className={`block text-2xl font-bold ${summary.today > 0 ? 'text-emerald-400' : 'text-slate-300'}`}>
               {summary.today}
             </span>
             <span className="text-xs text-slate-400">Hari Ini</span>
-          </div>
-          <div className="glass-card px-4 py-2 rounded-xl border border-slate-700 text-center min-w-[100px]">
-            <span className="block text-2xl font-bold text-blue-400">{summary.upcoming}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleScopeChange('upcoming')}
+            className="glass-card px-4 py-2 rounded-xl border border-slate-700 hover:border-slate-600 text-center min-w-[95px] transition-colors cursor-pointer"
+          >
+            <span className="block text-2xl font-bold text-cyan-400">{summary.upcoming}</span>
             <span className="text-xs text-slate-400">7 Hari Depan</span>
-          </div>
-          <div
-            className={`glass-card px-4 py-2 rounded-xl border text-center min-w-[100px] ${
-              summary.pending_bap > 0 ? 'border-amber-500/40 bg-amber-500/10' : 'border-slate-700'
+          </button>
+          <button
+            type="button"
+            onClick={() => handleScopeChange('pending_bap')}
+            className={`glass-card px-4 py-2 rounded-xl border text-center min-w-[95px] transition-colors cursor-pointer ${
+              summary.pending_bap > 0 ? 'border-amber-500/40 bg-amber-500/10' : 'border-slate-700 hover:border-slate-600'
             }`}
           >
             <span className={`block text-2xl font-bold ${summary.pending_bap > 0 ? 'text-amber-400' : 'text-slate-300'}`}>
               {summary.pending_bap}
             </span>
             <span className="text-xs text-slate-400">Perlu BAP</span>
-          </div>
-          <div className="glass-card px-4 py-2 rounded-xl border border-slate-700 text-center min-w-[100px]">
+          </button>
+          <button
+            type="button"
+            onClick={() => handleScopeChange('completed_bap')}
+            className="glass-card px-4 py-2 rounded-xl border border-slate-700 hover:border-slate-600 text-center min-w-[95px] transition-colors cursor-pointer"
+          >
             <span className="block text-2xl font-bold text-green-400">{summary.completed_bap}</span>
             <span className="text-xs text-slate-400">BAP Selesai</span>
-          </div>
+          </button>
         </div>
       </div>
 
       {/* Scope Tabs & Search */}
-      <div className="flex flex-col md:flex-row justify-between gap-4 mb-6">
+      <div className="flex flex-col lg:flex-row justify-between gap-4 mb-5">
         <div className="flex flex-wrap gap-2 bg-slate-900/50 p-1 rounded-xl border border-slate-700/50">
           {[
+            {
+              key: 'annual' as RosterScope,
+              label: selectedYear === 'all' ? '📅 Agenda Tahunan (Semua)' : `📅 Agenda Tahunan (${selectedYear})`,
+              count: summary.annual,
+            },
             { key: 'today' as RosterScope, label: 'Hari Ini', count: summary.today },
             { key: 'upcoming' as RosterScope, label: 'Agenda 7 Hari', count: summary.upcoming },
             { key: 'all_upcoming' as RosterScope, label: 'Semua Mendatang', count: summary.all_upcoming },
@@ -656,31 +813,104 @@ export default function PengelolaDashboard() {
       ) : (
         <>
 
-      {/* Quick Filter Chips */}
-      <div className="flex flex-wrap items-center gap-2 mb-6">
-        <span className="text-xs text-slate-400 mr-1">Filter Cepat:</span>
-        {[
-          { key: 'all' as AgendaFilter, label: 'Semua Jadwal' },
-          { key: 'main_event' as AgendaFilter, label: 'Hari H Acara' },
-          { key: 'gladi' as AgendaFilter, label: 'Gladi Resik' },
-          { key: 'pending_vendor' as AgendaFilter, label: '⏳ Vendor Menyusul' },
-        ].map((chip) => (
+      {/* Annual Filter Toolbar + Quick Filter Chips */}
+      <div className="glass-card rounded-2xl p-4 mb-6 border border-slate-800 space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                Tahun Jadwal Disetujui
+              </label>
+              <select
+                value={selectedYear}
+                onChange={(e) => {
+                  const nextYear = e.target.value;
+                  setSelectedYear(nextYear);
+                  setQueryParams({ scope, year: nextYear });
+                }}
+                className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={String(yr)}>
+                    Tahun {yr}
+                  </option>
+                ))}
+                <option value="all">Semua Tahun</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                Bulan
+              </label>
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                disabled={selectedYear === 'all'}
+                className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white disabled:opacity-50"
+              >
+                {MONTH_OPTIONS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                Fasilitas / Gedung
+              </label>
+              <select
+                value={selectedVenueFilter}
+                onChange={(e) => setSelectedVenueFilter(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white max-w-[220px]"
+              >
+                <option value="all">Semua Fasilitas</option>
+                {venuesList.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <button
-            key={chip.key}
             type="button"
-            onClick={() => setAgendaFilter(chip.key)}
-            className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
-              agendaFilter === chip.key
-                ? 'bg-blue-500/20 text-blue-200 border-blue-500/50'
-                : 'bg-slate-900/50 text-slate-400 border-slate-700/60 hover:text-slate-200'
-            }`}
+            onClick={handleExportAnnualCsv}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition-colors"
           >
-            {chip.label}
+            📥 Export CSV Tahunan
           </button>
-        ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+          <span className="text-xs text-slate-400 mr-1">Filter Cepat:</span>
+          {[
+            { key: 'all' as AgendaFilter, label: 'Semua Jadwal' },
+            { key: 'main_event' as AgendaFilter, label: 'Hari H Acara' },
+            { key: 'gladi' as AgendaFilter, label: 'Gladi Resik' },
+            { key: 'quick_block' as AgendaFilter, label: '🏛️ Blokir Institusi' },
+            { key: 'pending_vendor' as AgendaFilter, label: '⏳ Vendor Menyusul' },
+          ].map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={() => setAgendaFilter(chip.key)}
+              className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                agendaFilter === chip.key
+                  ? 'bg-blue-500/20 text-blue-200 border-blue-500/50'
+                  : 'bg-slate-900/50 text-slate-400 border-slate-700/60 hover:text-slate-200'
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {summary.pending_bap > 0 && (scope === 'today' || scope === 'upcoming' || scope === 'all_upcoming') && (
+      {summary.pending_bap > 0 && (scope === 'annual' || scope === 'today' || scope === 'upcoming' || scope === 'all_upcoming') && (
         <div className="mb-6 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-200">
           <span>
             ⚠️ Terdapat <strong>{summary.pending_bap} jadwal</strong> yang sudah selesai tetapi{' '}
@@ -703,17 +933,19 @@ export default function PengelolaDashboard() {
       <div className="space-y-6">
         {filteredSchedules.length === 0 ? (
           <div className="glass-card p-12 text-center text-slate-500 rounded-2xl">
-            {searchQuery || agendaFilter !== 'all'
-              ? 'Tidak ada agenda yang sesuai dengan pencarian atau filter aktif.'
-              : scope === 'today'
-                ? 'Tidak ada jadwal eksekusi untuk hari ini.'
-                : scope === 'all_upcoming'
-                  ? 'Belum ada jadwal disetujui yang akan datang.'
-                  : scope === 'pending_bap'
-                    ? 'Semua BAP untuk kegiatan yang telah selesai sudah tuntas.'
-                    : scope === 'completed_bap'
-                      ? 'Belum ada riwayat BAP yang selesai ditandatangani.'
-                      : 'Tidak ada agenda eksekusi dalam 7 hari ke depan.'}
+            {searchQuery || agendaFilter !== 'all' || selectedMonth !== 'all' || selectedVenueFilter !== 'all'
+              ? 'Tidak ada jadwal disetujui yang sesuai dengan filter atau pencarian aktif.'
+              : scope === 'annual'
+                ? `Belum ada jadwal yang disetujui Kasubdit untuk ${selectedYear === 'all' ? 'periode ini' : `tahun ${selectedYear}`}.`
+                : scope === 'today'
+                  ? 'Tidak ada jadwal eksekusi untuk hari ini.'
+                  : scope === 'all_upcoming'
+                    ? 'Belum ada jadwal disetujui yang akan datang.'
+                    : scope === 'pending_bap'
+                      ? 'Semua BAP untuk kegiatan yang telah selesai sudah tuntas.'
+                      : scope === 'completed_bap'
+                        ? 'Belum ada riwayat BAP yang selesai ditandatangani.'
+                        : 'Tidak ada agenda eksekusi dalam 7 hari ke depan.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

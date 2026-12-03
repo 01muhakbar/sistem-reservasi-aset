@@ -563,14 +563,14 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
       role_target: 'PENGELOLA',
       title: 'Agenda Baru Disetujui',
       message: `Kasubdit telah menyetujui ${result.event_name} (${result.booking_code}). Persiapkan operasional lapangan.`,
-      action_url: '/pengelola/dashboard?scope=all_upcoming',
+      action_url: '/pengelola/dashboard?scope=annual',
       urgency: 'MEDIUM',
       email: {
         subject: `Agenda Disetujui - ${result.event_name} (${result.booking_code})`,
         headline: 'Agenda Baru Siap Dipersiapkan Pengelola',
         badgeText: 'APPROVED · AGENDA LAPANGAN',
         badgeTone: 'emerald',
-        ctaLabel: 'Buka Monitor Eksekusi Harian',
+        ctaLabel: 'Buka Monitor Eksekusi Tahunan',
         details: [
           { label: 'Nomor Surat', value: result.nomor_surat || '-' },
           { label: 'ID Tiket', value: result.booking_code },
@@ -2196,7 +2196,7 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       role_target: 'PENGELOLA',
       title: 'Perubahan Jadwal (Reschedule)',
       message: `Terdapat pengajuan perubahan jadwal untuk ${result.booking.event_name} (${result.booking.booking_code}).`,
-      action_url: '/pengelola/dashboard?scope=all_upcoming',
+      action_url: '/pengelola/dashboard?scope=annual',
       urgency: 'LOW',
     });
 

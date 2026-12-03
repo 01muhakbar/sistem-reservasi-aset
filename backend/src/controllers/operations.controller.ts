@@ -55,38 +55,73 @@ async function computeMaxBorrowedByOthersMap(
 }
 
 // GET /api/operations/daily-roster
-// Fetch APPROVED bookings across scopes: today, upcoming (7 days), all_upcoming, pending_bap, completed_bap
+// Fetch APPROVED bookings across scopes: annual (default), today, upcoming (7 days), all_upcoming, pending_bap, completed_bap
 export const getDailyRoster = async (req: Request, res: Response): Promise<void> => {
   try {
-    const scope = String(req.query.scope || 'upcoming');
+    const scope = String(req.query.scope || 'annual');
+    const rawYear = typeof req.query.year === 'string' ? req.query.year.trim() : '';
+    const rawMonth = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const venueFilter = typeof req.query.venue_id === 'string' ? req.query.venue_id.trim() : '';
+
     const now = new Date();
     const next7Days = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-    // Exact WITA (UTC+8) day boundaries for "Hari Ini"
+    // Exact WITA (UTC+8) day boundaries for "Hari Ini" and selected Year/Month
     const witaNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+    const currentWitaYear = witaNow.getUTCFullYear();
+    const parsedYear =
+      rawYear === 'all'
+        ? null
+        : /^\d{4}$/.test(rawYear)
+          ? Number.parseInt(rawYear, 10)
+          : currentWitaYear;
+    const parsedMonth =
+      rawMonth && rawMonth !== 'all' && /^(1[0-2]|[1-9])$/.test(rawMonth)
+        ? Number.parseInt(rawMonth, 10)
+        : null;
+
     const todayStart = new Date(
       Date.UTC(witaNow.getUTCFullYear(), witaNow.getUTCMonth(), witaNow.getUTCDate(), 0, 0, 0) - 8 * 60 * 60 * 1000
     );
     const todayEnd = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000 - 1);
 
-    const todayWhere = {
+    const buildYearRangeWhere = (yr: number | null, mo: number | null) => {
+      if (yr === null) {
+        return {};
+      }
+      const startMonthIdx = mo ? mo - 1 : 0;
+      const endMonthIdx = mo ? mo : 12;
+      const rangeStart = new Date(Date.UTC(yr, startMonthIdx, 1, 0, 0, 0) - 8 * 60 * 60 * 1000);
+      const rangeEnd = new Date(Date.UTC(yr, endMonthIdx, 1, 0, 0, 0) - 8 * 60 * 60 * 1000 - 1);
+      return {
+        start_time: { lte: rangeEnd },
+        end_time: { gte: rangeStart },
+      };
+    };
+
+    const annualWhere: any = {
+      booking: { status: BookingStatus.approved },
+      ...buildYearRangeWhere(parsedYear, parsedMonth),
+    };
+
+    const todayWhere: any = {
       booking: { status: BookingStatus.approved },
       start_time: { lte: todayEnd },
       end_time: { gte: todayStart },
     };
 
-    const upcomingWhere = {
+    const upcomingWhere: any = {
       booking: { status: BookingStatus.approved },
       end_time: { gte: now },
       start_time: { lte: next7Days },
     };
 
-    const allUpcomingWhere = {
+    const allUpcomingWhere: any = {
       booking: { status: BookingStatus.approved },
       end_time: { gte: now },
     };
 
-    const pendingBapWhere = {
+    const pendingBapWhere: any = {
       booking: {
         status: BookingStatus.approved,
         booking_code: { not: { startsWith: 'VIP-' } },
@@ -97,7 +132,7 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
       end_time: { lte: now },
     };
 
-    const completedBapWhere = {
+    const completedBapWhere: any = {
       booking: {
         status: BookingStatus.approved,
         booking_code: { not: { startsWith: 'VIP-' } },
@@ -105,47 +140,81 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
       bap_status: 'COMPLETED' as const,
     };
 
-    const activeWhere =
-      scope === 'today'
-        ? todayWhere
-        : scope === 'all_upcoming'
-          ? allUpcomingWhere
-          : scope === 'pending_bap'
-            ? pendingBapWhere
-            : scope === 'completed_bap'
-              ? completedBapWhere
-              : upcomingWhere;
+    const baseActiveWhere =
+      scope === 'annual'
+        ? annualWhere
+        : scope === 'today'
+          ? todayWhere
+          : scope === 'all_upcoming'
+            ? allUpcomingWhere
+            : scope === 'pending_bap'
+              ? pendingBapWhere
+              : scope === 'completed_bap'
+                ? completedBapWhere
+                : upcomingWhere;
 
-    const [schedules, todayCount, upcomingCount, allUpcomingCount, pendingBapCount, completedBapCount] =
-      await Promise.all([
-        prisma.schedules.findMany({
-          where: activeWhere,
-          include: {
-            venue: true,
-            booking: {
-              include: {
-                user: {
-                  select: { name: true, role: true, department_or_faculty: true, reputation_flag: true },
-                },
-                inventories: {
-                  include: { inventory: true },
-                },
-                vendors: true,
-                inspectionReport: true,
+    const activeWhere: any = {
+      ...baseActiveWhere,
+      ...(venueFilter && venueFilter !== 'all' ? { venue_id: venueFilter } : {}),
+      ...(scope !== 'annual' && (parsedYear !== null && rawYear !== '' ? buildYearRangeWhere(parsedYear, parsedMonth) : {})),
+    };
+
+    const annualCountWhere = {
+      booking: { status: BookingStatus.approved },
+      ...buildYearRangeWhere(parsedYear, null),
+    };
+
+    const [
+      schedules,
+      annualCount,
+      todayCount,
+      upcomingCount,
+      allUpcomingCount,
+      pendingBapCount,
+      completedBapCount,
+      allApprovedTimes,
+    ] = await Promise.all([
+      prisma.schedules.findMany({
+        where: activeWhere,
+        include: {
+          venue: true,
+          booking: {
+            include: {
+              user: {
+                select: { name: true, role: true, department_or_faculty: true, reputation_flag: true },
               },
+              inventories: {
+                include: { inventory: true },
+              },
+              vendors: true,
+              inspectionReport: true,
             },
           },
-          orderBy: {
-            start_time: scope === 'completed_bap' ? 'desc' : 'asc',
-          },
-          take: scope === 'completed_bap' ? 50 : undefined,
-        }),
-        prisma.schedules.count({ where: todayWhere }),
-        prisma.schedules.count({ where: upcomingWhere }),
-        prisma.schedules.count({ where: allUpcomingWhere }),
-        prisma.schedules.count({ where: pendingBapWhere }),
-        prisma.schedules.count({ where: completedBapWhere }),
-      ]);
+        },
+        orderBy: {
+          start_time: scope === 'completed_bap' ? 'desc' : 'asc',
+        },
+      }),
+      prisma.schedules.count({ where: annualCountWhere }),
+      prisma.schedules.count({ where: todayWhere }),
+      prisma.schedules.count({ where: upcomingWhere }),
+      prisma.schedules.count({ where: allUpcomingWhere }),
+      prisma.schedules.count({ where: pendingBapWhere }),
+      prisma.schedules.count({ where: completedBapWhere }),
+      prisma.schedules.findMany({
+        where: { booking: { status: BookingStatus.approved } },
+        select: { start_time: true, end_time: true },
+      }),
+    ]);
+
+    const yearSet = new Set<number>([currentWitaYear]);
+    for (const row of allApprovedTimes) {
+      const sWita = new Date(row.start_time.getTime() + 8 * 60 * 60 * 1000);
+      const eWita = new Date(row.end_time.getTime() + 8 * 60 * 60 * 1000);
+      yearSet.add(sWita.getUTCFullYear());
+      yearSet.add(eWita.getUTCFullYear());
+    }
+    const availableYears = Array.from(yearSet).sort((a, b) => b - a);
 
     const enriched = schedules.map((s) => ({
       ...s,
@@ -154,7 +223,10 @@ export const getDailyRoster = async (req: Request, res: Response): Promise<void>
 
     res.status(200).json({
       data: enriched,
+      available_years: availableYears,
+      selected_year: parsedYear === null ? 'all' : parsedYear,
       summary: {
+        annual: annualCount,
         today: todayCount,
         upcoming: upcomingCount,
         all_upcoming: allUpcomingCount,
