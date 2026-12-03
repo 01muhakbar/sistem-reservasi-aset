@@ -24,6 +24,11 @@ interface BookingSummaryCounts {
   approved: number;
   rejected: number;
   revoked: number;
+  canceled: number;
+  draft: number;
+  upcoming_approved: number;
+  completed_bap: number;
+  quick_blocks: number;
 }
 
 const EMPTY_SUMMARY: BookingSummaryCounts = {
@@ -33,7 +38,20 @@ const EMPTY_SUMMARY: BookingSummaryCounts = {
   approved: 0,
   rejected: 0,
   revoked: 0,
+  canceled: 0,
+  draft: 0,
+  upcoming_approved: 0,
+  completed_bap: 0,
+  quick_blocks: 0,
 };
+
+function getQuickBlockCategoryLabel(desc?: string | null): string {
+  if (!desc) return 'Agenda Institusi';
+  if (/\[KATEGORI:MAINTENANCE\]/i.test(desc)) return 'Pemeliharaan / Renovasi';
+  if (/\[KATEGORI:SECURITY\]/i.test(desc)) return 'Sterilisasi / Keamanan';
+  if (/\[KATEGORI:HOLIDAY\]/i.test(desc)) return 'Libur / Tutup Operasional';
+  return 'Agenda Resmi / VVIP';
+}
 
 function getRoleDisplayLabel(role?: string): string {
   switch (role) {
@@ -132,9 +150,36 @@ export default function AdminDashboard() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [venueFilter, setVenueFilter] = useState('all');
+  const [conditionFilter, setConditionFilter] = useState('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'event_asc' | 'event_desc' | 'reschedule_first'>('newest');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageLimit, setPageLimit] = useState<'25' | '50' | 'all'>('25');
+  const [paginationMeta, setPaginationMeta] = useState({ page: 1, limit: 25, total: 0, totalPages: 1 });
+  const [venuesList, setVenuesList] = useState<Array<{ id: string; name: string }>>([]);
+  const [detailBooking, setDetailBooking] = useState<any | null>(null);
+  const [editBookingModal, setEditBookingModal] = useState<{
+    id: string;
+    booking_code: string;
+    event_name: string;
+    event_description: string;
+    actual_event_start: string;
+    actual_event_end: string;
+    nomor_surat: string;
+    admin_notes: string;
+  } | null>(null);
+  const [savingBookingEdit, setSavingBookingEdit] = useState(false);
+  const [deleteBookingModal, setDeleteBookingModal] = useState<{ booking: any; reason: string } | null>(null);
+  const [deletingBooking, setDeletingBooking] = useState(false);
+
   const [activeTab, setActiveTab] = useState(() => {
     const q = getQueryParam('status');
-    return q && ['all', 'pending', 'approved', 'rejected', 'revoked'].includes(q) ? q : 'all';
+    return q && ['all', 'pending', 'approved', 'rejected', 'revoked', 'canceled', 'draft'].includes(q)
+      ? q
+      : 'all';
   });
   const [revokeDropdownOpen, setRevokeDropdownOpen] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'bookings' | 'kyc' | 'quickblock'>(() => {
@@ -152,6 +197,7 @@ export default function AdminDashboard() {
 
   const handleStatusTabChange = (nextStatus: string) => {
     setActiveTab(nextStatus);
+    setCurrentPage(1);
     setQueryParams({ view: viewMode, status: nextStatus });
   };
 
@@ -165,7 +211,7 @@ export default function AdminDashboard() {
       if (v === 'kyc' || v === 'quickblock' || v === 'bookings') {
         setViewMode(v);
       }
-      if (s && ['all', 'pending', 'approved', 'rejected', 'revoked'].includes(s)) {
+      if (s && ['all', 'pending', 'approved', 'rejected', 'revoked', 'canceled', 'draft'].includes(s)) {
         setActiveTab(s);
       }
     };
@@ -317,15 +363,35 @@ export default function AdminDashboard() {
 
   // Debounce Effect
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 300);
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+      setCurrentPage(1);
+    }, 300);
     return () => clearTimeout(timer);
   }, [searchQuery]);
+
+  useEffect(() => {
+    fetch(apiUrl('/api/venues'))
+      .then((res) => (res.ok ? res.json() : { data: [] }))
+      .then((json) => {
+        if (Array.isArray(json.data)) setVenuesList(json.data);
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchBookings = useCallback(() => {
     setLoading(true);
     const query = new URLSearchParams();
     if (debouncedSearch) query.append('search', debouncedSearch);
     if (activeTab !== 'all') query.append('status', activeTab);
+    if (categoryFilter !== 'all') query.append('category', categoryFilter);
+    if (venueFilter !== 'all') query.append('venue_id', venueFilter);
+    if (conditionFilter !== 'all') query.append('condition', conditionFilter);
+    if (sortBy !== 'newest') query.append('sort', sortBy);
+    if (dateFrom) query.append('date_from', dateFrom);
+    if (dateTo) query.append('date_to', dateTo);
+    query.append('page', String(currentPage));
+    query.append('limit', pageLimit);
 
     fetch(apiUrl(`/api/bookings?${query.toString()}`), {
       credentials: 'include',
@@ -335,7 +401,10 @@ export default function AdminDashboard() {
       .then((data) => {
         setBookings(data.data || []);
         if (data.summary) {
-          setSummary(data.summary);
+          setSummary({ ...EMPTY_SUMMARY, ...data.summary });
+        }
+        if (data.pagination) {
+          setPaginationMeta(data.pagination);
         }
         setLoading(false);
       })
@@ -343,7 +412,155 @@ export default function AdminDashboard() {
         console.error(err);
         setLoading(false);
       });
-  }, [debouncedSearch, activeTab]);
+  }, [
+    debouncedSearch,
+    activeTab,
+    categoryFilter,
+    venueFilter,
+    conditionFilter,
+    sortBy,
+    dateFrom,
+    dateTo,
+    currentPage,
+    pageLimit,
+  ]);
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setDebouncedSearch('');
+    setCategoryFilter('all');
+    setVenueFilter('all');
+    setConditionFilter('all');
+    setSortBy('newest');
+    setDateFrom('');
+    setDateTo('');
+    setCurrentPage(1);
+    handleStatusTabChange('all');
+  };
+
+  const handleExportBookingsCsv = () => {
+    if (bookings.length === 0) {
+      showToast('Tidak ada data pada filter saat ini untuk diekspor.', 'error');
+      return;
+    }
+    const escapeCsv = (val: unknown) => {
+      const str = String(val ?? '').replace(/\r?\n/g, ' ');
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'ID Tiket',
+      'Nomor Surat',
+      'Nama Kegiatan',
+      'Kategori',
+      'Pemohon',
+      'Unit / Organisasi',
+      'Email',
+      'WhatsApp',
+      'Fasilitas',
+      'Tanggal Mulai',
+      'Tanggal Selesai',
+      'Status',
+      'Status BAP',
+      'Catatan Admin',
+    ];
+    const rows = bookings.map((b) => {
+      const venueList = getBookingVenueNames(b).join('; ') || '-';
+      const catLabel = b.is_quick_block
+        ? `Blokir Institusi (${getQuickBlockCategoryLabel(b.event_description)})`
+        : getRoleDisplayLabel(b.user?.role);
+      return [
+        b.booking_code,
+        b.nomor_surat || '-',
+        b.event_name,
+        catLabel,
+        b.user?.name || '-',
+        b.user?.department_or_faculty || '-',
+        b.user?.email || '-',
+        b.whatsapp_number || '-',
+        venueList,
+        b.event_start_date ? formatWitaDate(b.event_start_date, 'short') : '-',
+        b.event_end_date ? formatWitaDate(b.event_end_date, 'short') : '-',
+        b.status,
+        b.bap_overall_status || '-',
+        b.admin_notes || '-',
+      ]
+        .map(escapeCsv)
+        .join(',');
+    });
+    const csvContent = '\uFEFF' + [headers.map(escapeCsv).join(','), ...rows].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Rekap-Jadwal-Baruga-${activeTab}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+    showToast(`Berhasil mengekspor ${bookings.length} baris ke CSV.`);
+  };
+
+  const handleSaveBookingEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBookingModal) return;
+    setSavingBookingEdit(true);
+    try {
+      const res = await fetch(apiUrl(`/api/bookings/${editBookingModal.id}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          event_name: editBookingModal.event_name,
+          event_description: editBookingModal.event_description,
+          actual_event_start: editBookingModal.actual_event_start,
+          actual_event_end: editBookingModal.actual_event_end,
+          nomor_surat: editBookingModal.nomor_surat,
+          admin_notes: editBookingModal.admin_notes,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(json.message || 'Detail pengajuan berhasil diperbarui.');
+        setEditBookingModal(null);
+        fetchBookings();
+      } else {
+        showToast(json.error || 'Gagal memperbarui detail pengajuan.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat menyimpan perubahan.', 'error');
+    } finally {
+      setSavingBookingEdit(false);
+    }
+  };
+
+  const handleDeleteBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteBookingModal) return;
+    setDeletingBooking(true);
+    try {
+      const res = await fetch(apiUrl(`/api/bookings/${deleteBookingModal.booking.id}`), {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reason: deleteBookingModal.reason.trim() }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(json.message || 'Arsip pengajuan berhasil dihapus.');
+        setDeleteBookingModal(null);
+        if (detailBooking?.id === deleteBookingModal.booking.id) {
+          setDetailBooking(null);
+        }
+        fetchBookings();
+      } else {
+        showToast(json.error || 'Gagal menghapus pengajuan.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat menghapus pengajuan.', 'error');
+    } finally {
+      setDeletingBooking(false);
+    }
+  };
 
   useEffect(() => {
     fetchBookings();
@@ -485,7 +702,14 @@ export default function AdminDashboard() {
           <p className="text-slate-400">Pusat verifikasi dan persetujuan jadwal fasilitas.</p>
         </div>
         <div className="flex flex-wrap gap-3">
-          <div className="glass-card px-4 py-2 rounded-xl border border-slate-700 text-center min-w-[100px]">
+          <button
+            type="button"
+            onClick={() => {
+              handleViewModeChange('bookings');
+              handleStatusTabChange('pending');
+            }}
+            className="glass-card px-4 py-2 rounded-xl border border-slate-700 hover:border-yellow-500/40 text-center min-w-[105px] transition-colors cursor-pointer"
+          >
             <span className="block text-2xl font-bold text-yellow-400">{summary.pending}</span>
             <span className="text-xs text-slate-400">Menunggu</span>
             {summary.reschedule > 0 && (
@@ -493,16 +717,42 @@ export default function AdminDashboard() {
                 {summary.reschedule} Jadwal Pengganti
               </span>
             )}
-          </div>
-          <div className="glass-card px-4 py-2 rounded-xl border border-slate-700 text-center min-w-[100px]">
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              handleViewModeChange('bookings');
+              handleStatusTabChange('approved');
+            }}
+            className="glass-card px-4 py-2 rounded-xl border border-slate-700 hover:border-green-500/40 text-center min-w-[105px] transition-colors cursor-pointer"
+          >
             <span className="block text-2xl font-bold text-green-400">{summary.approved}</span>
             <span className="text-xs text-slate-400">Disetujui</span>
-          </div>
+            {summary.upcoming_approved > 0 && (
+              <span className="block text-[10px] text-emerald-300 font-medium mt-0.5">
+                {summary.upcoming_approved} Mendatang
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              handleViewModeChange('bookings');
+              setActiveTab('approved');
+              setConditionFilter('bap_completed');
+              setCurrentPage(1);
+            }}
+            className="glass-card px-4 py-2 rounded-xl border border-slate-700 hover:border-cyan-500/40 text-center min-w-[105px] transition-colors cursor-pointer"
+            title="Filter acara yang BAP serah-terimanya sudah final"
+          >
+            <span className="block text-2xl font-bold text-cyan-400">{summary.completed_bap}</span>
+            <span className="text-xs text-slate-400">BAP Final</span>
+          </button>
           {kycSummary.pending > 0 && (
             <button
               type="button"
               onClick={() => handleViewModeChange('kyc')}
-              className="glass-card px-4 py-2 rounded-xl border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-center min-w-[100px] transition-colors cursor-pointer"
+              className="glass-card px-4 py-2 rounded-xl border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-center min-w-[105px] transition-colors cursor-pointer"
               title="Klik untuk meninjau antrean KYC"
             >
               <span className="block text-2xl font-bold text-red-400">{kycSummary.pending}</span>
@@ -756,41 +1006,175 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Tabs & Search */}
-      <div className="flex flex-col md:flex-row justify-between gap-4 mb-6">
-        <div className="flex gap-2 bg-slate-900/50 p-1 rounded-xl border border-slate-700/50 overflow-x-auto">
+      {/* Status Tabs + Quick Export */}
+      <div className="flex flex-col lg:flex-row justify-between gap-3 mb-4">
+        <div className="flex gap-1.5 bg-slate-900/50 p-1 rounded-xl border border-slate-700/50 overflow-x-auto">
           {[
             { key: 'all', label: 'Semua', count: summary.all },
             { key: 'pending', label: 'Pending', count: summary.pending },
             { key: 'approved', label: 'Approved', count: summary.approved },
             { key: 'rejected', label: 'Rejected', count: summary.rejected },
             { key: 'revoked', label: 'Revoked', count: summary.revoked },
+            { key: 'canceled', label: 'Dibatalkan', count: summary.canceled },
+            { key: 'draft', label: 'Draft', count: summary.draft },
           ].map((tab) => (
             <button
               key={tab.key}
               type="button"
               onClick={() => handleStatusTabChange(tab.key)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap flex items-center gap-2 ${activeTab === tab.key ? 'bg-blue-500/20 text-blue-400 shadow-sm' : 'text-slate-400 hover:text-slate-300 hover:bg-slate-800'}`}
+              className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all whitespace-nowrap flex items-center gap-2 ${activeTab === tab.key ? 'bg-blue-500/20 text-blue-400 shadow-sm' : 'text-slate-400 hover:text-slate-300 hover:bg-slate-800'}`}
             >
               <span>{tab.label}</span>
-              <span className={`text-xs px-1.5 py-0.5 rounded-full ${activeTab === tab.key ? 'bg-blue-500/30 text-blue-200' : 'bg-slate-800 text-slate-400'}`}>
+              <span className={`text-[11px] px-1.5 py-0.5 rounded-full ${activeTab === tab.key ? 'bg-blue-500/30 text-blue-200' : 'bg-slate-800 text-slate-400'}`}>
                 {tab.count}
               </span>
             </button>
           ))}
         </div>
-        <div className="relative">
-          <input
-            type="text"
-            placeholder="Cari acara, ID, no. surat, pemohon..."
-            className="w-full md:w-72 bg-slate-900/50 border border-slate-700 rounded-xl pl-10 pr-4 py-2 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-          <svg className="w-4 h-4 absolute left-3.5 top-2.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-          </svg>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 sm:flex-initial">
+            <input
+              type="text"
+              placeholder="Cari acara, ID, no. surat, pemohon..."
+              className="w-full sm:w-64 bg-slate-900/60 border border-slate-700 rounded-xl pl-9 pr-4 py-2 text-xs sm:text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <svg className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportBookingsCsv}
+            className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 whitespace-nowrap transition-colors"
+          >
+            📥 Export CSV
+          </button>
         </div>
+      </div>
+
+      {/* Advanced Multi-Filter, Sorting & Date Range Toolbar */}
+      <div className="glass-card rounded-2xl p-3.5 mb-5 border border-slate-800 flex flex-wrap items-end gap-2.5">
+        <div className="min-w-[160px] flex-1">
+          <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Kategori Pemohon
+          </label>
+          <select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+          >
+            <option value="all">Semua Kategori</option>
+            {APPLICANT_ROLES.map((r) => (
+              <option key={r.key} value={r.key}>{r.label}</option>
+            ))}
+            <option value="quick_block">🏛️ Blokir Institusi ({summary.quick_blocks})</option>
+          </select>
+        </div>
+
+        <div className="min-w-[160px] flex-1">
+          <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Fasilitas / Gedung
+          </label>
+          <select
+            value={venueFilter}
+            onChange={(e) => {
+              setVenueFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+          >
+            <option value="all">Semua Fasilitas</option>
+            {venuesList.map((v) => (
+              <option key={v.id} value={v.id}>{v.name}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="min-w-[160px] flex-1">
+          <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Kondisi Khusus
+          </label>
+          <select
+            value={conditionFilter}
+            onChange={(e) => {
+              setConditionFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+          >
+            <option value="all">Semua Kondisi</option>
+            <option value="conflict">⚠️ Terindikasi Bentrok</option>
+            <option value="upcoming_7d">📅 Acara 7 Hari Ke Depan</option>
+            <option value="vendor_pending">⏳ Vendor Eksternal Menyusul</option>
+            <option value="bap_pending">📝 Approved · Belum BAP Final</option>
+            <option value="bap_completed">✅ BAP Final Selesai</option>
+            <option value="expired_pending">⌛ Pending Lewat Tanggal</option>
+          </select>
+        </div>
+
+        <div className="min-w-[150px]">
+          <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Urutkan
+          </label>
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value as any);
+              setCurrentPage(1);
+            }}
+            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+          >
+            <option value="newest">Pengajuan Terbaru</option>
+            <option value="event_asc">Hari H Terdekat</option>
+            <option value="event_desc">Hari H Terjauh</option>
+            <option value="reschedule_first">Prioritas Reschedule</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Dari Tgl Acara
+          </label>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Sampai Tgl
+          </label>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+          />
+        </div>
+
+        {(searchQuery || categoryFilter !== 'all' || venueFilter !== 'all' || conditionFilter !== 'all' || sortBy !== 'newest' || dateFrom || dateTo || activeTab !== 'all') && (
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+          >
+            Reset Filter
+          </button>
+        )}
       </div>
 
       <div className="glass-card rounded-2xl overflow-hidden">
@@ -869,26 +1253,32 @@ export default function AdminDashboard() {
                     <tr key={booking.id} className="hover:bg-slate-800/30 transition-colors align-top">
                       <td className="p-4">
                         <div className="flex flex-col gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const text =
-                                booking.nomor_surat ||
-                                (booking.status === 'pending' || booking.status === 'pending_reschedule'
+                          {booking.is_quick_block && !booking.nomor_surat ? (
+                            <span className="text-xs font-semibold text-purple-300 bg-purple-500/15 border border-purple-500/30 px-2.5 py-1 rounded w-fit">
+                              Internal · {getQuickBlockCategoryLabel(booking.event_description)}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const text =
+                                  booking.nomor_surat ||
+                                  (booking.status === 'pending' || booking.status === 'pending_reschedule'
+                                    ? 'Menunggu Persetujuan'
+                                    : 'Belum Diterbitkan');
+                                navigator.clipboard.writeText(text);
+                                showToast('Nomor disalin!', 'success');
+                              }}
+                              className="font-mono text-sm text-blue-400 bg-blue-400/10 hover:bg-blue-400/20 px-2 py-1 rounded w-fit text-left cursor-copy transition-colors focus:outline-none focus:ring-1 focus:ring-blue-500"
+                              title="Salin Nomor Registrasi / Surat"
+                            >
+                              {booking.nomor_surat
+                                ? booking.nomor_surat
+                                : booking.status === 'pending' || booking.status === 'pending_reschedule'
                                   ? 'Menunggu Persetujuan'
-                                  : 'Belum Diterbitkan');
-                              navigator.clipboard.writeText(text);
-                              showToast('Nomor disalin!', 'success');
-                            }}
-                            className="font-mono text-sm text-blue-400 bg-blue-400/10 hover:bg-blue-400/20 px-2 py-1 rounded w-fit text-left cursor-copy transition-colors focus:outline-none focus:ring-1 focus:ring-blue-500"
-                            title="Salin Nomor Registrasi / Surat"
-                          >
-                            {booking.nomor_surat
-                              ? booking.nomor_surat
-                              : booking.status === 'pending' || booking.status === 'pending_reschedule'
-                                ? 'Menunggu Persetujuan'
-                                : 'Belum Diterbitkan'}
-                          </button>
+                                  : 'Belum Diterbitkan'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -903,6 +1293,11 @@ export default function AdminDashboard() {
                           {booking.created_at && (
                             <span className="text-[11px] text-slate-500">
                               Diajukan: {formatWitaDate(booking.created_at, 'short')}
+                            </span>
+                          )}
+                          {booking.is_expired_pending && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/30 w-fit">
+                              ⌛ Pending Lewat Tanggal
                             </span>
                           )}
                         </div>
@@ -1145,7 +1540,7 @@ export default function AdminDashboard() {
                       </td>
 
                       <td className="p-4 text-center">
-                        <div className="flex flex-col gap-2 min-w-[165px]">
+                        <div className="flex flex-col gap-2 min-w-[175px]">
                           {booking.status === 'pending' || booking.status === 'pending_reschedule' ? (
                             <div className="flex gap-2">
                               <button
@@ -1164,6 +1559,14 @@ export default function AdminDashboard() {
                                 Tolak
                               </button>
                             </div>
+                          ) : booking.status === 'approved' && booking.is_quick_block ? (
+                            <button
+                              type="button"
+                              onClick={() => handleViewModeChange('quickblock')}
+                              className="bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium w-full transition-colors"
+                            >
+                              🏛️ Kelola Blokir →
+                            </button>
                           ) : booking.status === 'approved' ? (
                             <div className="relative">
                               <button
@@ -1193,7 +1596,7 @@ export default function AdminDashboard() {
                                 </div>
                               )}
                             </div>
-                          ) : (
+                          ) : booking.admin_notes ? (
                             <button
                               type="button"
                               onClick={() =>
@@ -1204,9 +1607,58 @@ export default function AdminDashboard() {
                                   notes: booking.admin_notes || 'Tidak ada catatan admin yang tersimpan.',
                                 })
                               }
-                              className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium w-full transition-colors cursor-pointer"
+                              className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 px-3 py-1.5 rounded-lg text-xs font-medium w-full transition-colors cursor-pointer"
                             >
                               📋 Lihat Catatan
+                            </button>
+                          ) : null}
+
+                          {/* Detail, Edit Info & Delete Guardrail */}
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailBooking(booking)}
+                              className="flex-1 bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors"
+                            >
+                              Detail
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditBookingModal({
+                                  id: booking.id,
+                                  booking_code: booking.booking_code,
+                                  event_name: booking.event_name || '',
+                                  event_description: booking.event_description || '',
+                                  actual_event_start: booking.actual_event_start || '',
+                                  actual_event_end: booking.actual_event_end || '',
+                                  nomor_surat: booking.nomor_surat || '',
+                                  admin_notes: booking.admin_notes || '',
+                                })
+                              }
+                              className="flex-1 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors"
+                            >
+                              Edit
+                            </button>
+                          </div>
+
+                          {['rejected', 'revoked', 'canceled', 'draft'].includes(booking.status) && (
+                            <button
+                              type="button"
+                              disabled={!booking.can_delete}
+                              title={
+                                booking.can_delete
+                                  ? 'Hapus arsip pengajuan ini secara permanen'
+                                  : booking.delete_block_reason || 'Tidak dapat dihapus'
+                              }
+                              onClick={() => setDeleteBookingModal({ booking, reason: '' })}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-medium w-full border transition-colors ${
+                                booking.can_delete
+                                  ? 'bg-red-950/50 hover:bg-red-600 text-red-300 hover:text-white border-red-500/30 cursor-pointer'
+                                  : 'bg-slate-900/50 text-slate-500 border-slate-800 cursor-not-allowed'
+                              }`}
+                            >
+                              {booking.can_delete ? '🗑️ Hapus Arsip' : '🔒 Terkunci (Ada BAP/Inspeksi)'}
                             </button>
                           )}
 
@@ -1214,18 +1666,14 @@ export default function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => openWaModal(booking, hariHText)}
-                              className="bg-green-500/10 text-green-400 hover:bg-green-500 hover:text-white border border-green-500/20 px-3 py-2 rounded-lg text-sm font-medium w-full flex justify-center items-center gap-2 transition-all cursor-pointer"
+                              className="bg-green-500/10 text-green-400 hover:bg-green-500 hover:text-white border border-green-500/20 px-3 py-1.5 rounded-lg text-xs font-medium w-full flex justify-center items-center gap-1.5 transition-all cursor-pointer"
                             >
-                              <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
+                              <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5">
                                 <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.888-.788-1.489-1.761-1.663-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z" />
                               </svg>
                               Hubungi Panitia
                             </button>
-                          ) : (
-                            <span className="bg-slate-800/60 text-slate-500 border border-slate-700/60 px-3 py-2 rounded-lg text-xs font-medium w-full flex justify-center items-center gap-1.5">
-                              {booking.is_quick_block ? 'Blokir Internal' : 'Kontak Tidak Tersedia'}
-                            </span>
-                          )}
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -1234,6 +1682,50 @@ export default function AdminDashboard() {
               )}
             </tbody>
           </table>
+        </div>
+        {/* Pagination Bar */}
+        <div className="px-4 py-3 border-t border-slate-800 bg-slate-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-400">
+          <div>
+            Menampilkan <strong className="text-slate-200">{bookings.length}</strong> dari{' '}
+            <strong className="text-slate-200">{paginationMeta.total}</strong> pengajuan
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={pageLimit}
+              onChange={(e) => {
+                setPageLimit(e.target.value as '25' | '50' | 'all');
+                setCurrentPage(1);
+              }}
+              className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
+            >
+              <option value="25">25 / halaman</option>
+              <option value="50">50 / halaman</option>
+              <option value="all">Tampilkan Semua</option>
+            </select>
+            {pageLimit !== 'all' && paginationMeta.totalPages > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                >
+                  ‹ Prev
+                </button>
+                <span className="px-2 text-slate-300">
+                  Hal {paginationMeta.page} / {paginationMeta.totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPage >= paginationMeta.totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(paginationMeta.totalPages, p + 1))}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                >
+                  Next ›
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
       </>
@@ -1808,6 +2300,375 @@ export default function AdminDashboard() {
                 </a>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Detail Lengkap & Timeline Audit Modal */}
+      {detailBooking && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="glass-card max-w-4xl w-full max-h-[90vh] rounded-2xl overflow-hidden flex flex-col border border-slate-700 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex items-start justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                    {detailBooking.booking_code}
+                  </span>
+                  <span className="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300 uppercase font-semibold">
+                    {detailBooking.status}
+                  </span>
+                  {detailBooking.is_quick_block && (
+                    <span className="text-xs px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                      🏛️ Blokir Institusi
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-xl font-bold text-white mt-2">{detailBooking.event_name}</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Nomor Surat: <span className="font-mono text-slate-200">{detailBooking.nomor_surat || 'Belum diterbitkan'}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailBooking(null)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 text-sm">
+              {/* Pemohon & Organisasi */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Identitas Pemohon</div>
+                  <p className="text-white font-semibold">{detailBooking.user?.name || '-'}</p>
+                  <p className="text-xs text-slate-300">
+                    {getRoleDisplayLabel(detailBooking.user?.role)} · {detailBooking.user?.department_or_faculty || '-'}
+                  </p>
+                  <p className="text-xs text-slate-400">Email: {detailBooking.user?.email || '-'}</p>
+                  <p className="text-xs text-slate-400">WhatsApp: {detailBooking.whatsapp_number || '-'}</p>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                      KYC: {detailBooking.user?.kyc_status || 'NONE'}
+                    </span>
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                      Reputasi: {detailBooking.user?.reputation_flag || 'clear'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Deskripsi & Catatan</div>
+                  <p className="text-slate-200 text-xs whitespace-pre-wrap leading-relaxed">
+                    {getCleanEventDescription(detailBooking.event_description) || 'Tidak ada keterangan tambahan.'}
+                  </p>
+                  {detailBooking.admin_notes && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-amber-200">
+                      <span className="font-semibold block text-amber-300">Catatan Kasubdit:</span>
+                      {detailBooking.admin_notes}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Jadwal Fasilitas */}
+              <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                  Jadwal Ruangan & Status BAP ({detailBooking.schedules?.length || 0} slot)
+                </div>
+                {detailBooking.schedules && detailBooking.schedules.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-2 pr-3">Fasilitas</th>
+                          <th className="py-2 pr-3">Jenis</th>
+                          <th className="py-2 pr-3">Waktu (WITA)</th>
+                          <th className="py-2 pr-3">Status Slot</th>
+                          <th className="py-2">Status BAP</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {detailBooking.schedules.map((s: any) => (
+                          <tr key={s.id}>
+                            <td className="py-2 pr-3 text-white font-medium">{s.venue?.name || '-'}</td>
+                            <td className="py-2 pr-3 text-slate-300">{s.usage_type}</td>
+                            <td className="py-2 pr-3 text-slate-300">
+                              {formatWitaDate(s.start_time, 'short')} ({formatWitaTime(s.start_time)}–{formatWitaTime(s.end_time)})
+                            </td>
+                            <td className="py-2 pr-3 font-mono text-slate-300">{s.status}</td>
+                            <td className="py-2 font-mono text-cyan-300">{s.bap_status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">Tidak ada slot jadwal aktif.</p>
+                )}
+              </div>
+
+              {/* Inventaris Ekstra & Laporan Inspeksi */}
+              {(detailBooking.inventories?.length > 0 || detailBooking.inspectionReport) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {detailBooking.inventories?.length > 0 && (
+                    <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                        Alokasi Inventaris Ekstra
+                      </div>
+                      <ul className="space-y-1 text-xs text-slate-200">
+                        {detailBooking.inventories.map((inv: any) => (
+                          <li key={inv.id} className="flex justify-between">
+                            <span>{inv.inventory?.item_name || '-'}</span>
+                            <span className="font-mono text-blue-300">
+                              {inv.quantity_borrowed} {inv.inventory?.unit || 'unit'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {detailBooking.inspectionReport && (
+                    <div className="p-4 rounded-xl bg-slate-900/70 border border-red-500/20">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-red-300 mb-2">
+                        Laporan Inspeksi Lapangan
+                      </div>
+                      <p className="text-xs text-slate-200">
+                        Kebersihan: <strong className="uppercase">{detailBooking.inspectionReport.cleanliness_status}</strong>
+                      </p>
+                      {detailBooking.inspectionReport.facility_damage_details && (
+                        <p className="text-xs text-red-200 mt-1">
+                          {detailBooking.inspectionReport.facility_damage_details}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Timeline Aktivitas */}
+              <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                  Timeline Aktivitas ({detailBooking.activityLogs?.length || 0})
+                </div>
+                {detailBooking.activityLogs && detailBooking.activityLogs.length > 0 ? (
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    {detailBooking.activityLogs.map((log: any) => (
+                      <div key={log.id} className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-xs flex flex-col gap-0.5">
+                        <div className="flex justify-between gap-2">
+                          <span className="font-semibold text-blue-300">{log.action_type}</span>
+                          <span className="text-slate-500">
+                            {formatWitaDate(log.timestamp, 'short')} {formatWitaTime(log.timestamp)} WITA
+                          </span>
+                        </div>
+                        <p className="text-slate-300">{log.details || '-'}</p>
+                        <p className="text-[11px] text-slate-500">
+                          Aktor: {log.actor?.name || '-'} ({log.actor?.role || '-'})
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">Belum ada catatan aktivitas.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-700/50 bg-slate-900/70 flex flex-wrap justify-between items-center gap-2">
+              <div className="flex flex-wrap gap-2">
+                {detailBooking.can_delete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailBooking;
+                      setDetailBooking(null);
+                      setDeleteBookingModal({ booking: target, reason: '' });
+                    }}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-red-950/60 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30"
+                  >
+                    🗑️ Hapus Arsip Ini
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailBooking(null)}
+                className="px-4 py-2 rounded-xl text-sm font-medium bg-slate-800 hover:bg-slate-700 text-white"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Metadata Pengajuan Modal */}
+      {editBookingModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="glass-card max-w-lg w-full rounded-2xl overflow-hidden border border-indigo-500/30 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex justify-between items-start gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">Edit Detail Pengajuan</h3>
+                <p className="text-xs font-mono text-blue-400 mt-0.5">{editBookingModal.booking_code}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditBookingModal(null)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleSaveBookingEdit} className="p-5 space-y-3.5 text-sm">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Nama Kegiatan / Acara</label>
+                <input
+                  type="text"
+                  required
+                  value={editBookingModal.event_name}
+                  onChange={(e) => setEditBookingModal({ ...editBookingModal, event_name: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Nomor Surat Resmi (Opsional)</label>
+                <input
+                  type="text"
+                  value={editBookingModal.nomor_surat}
+                  onChange={(e) => setEditBookingModal({ ...editBookingModal, nomor_surat: e.target.value })}
+                  placeholder="Kosongkan jika belum diterbitkan"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Jam Mulai (HH:mm)</label>
+                  <input
+                    type="text"
+                    value={editBookingModal.actual_event_start}
+                    onChange={(e) => setEditBookingModal({ ...editBookingModal, actual_event_start: e.target.value })}
+                    placeholder="08:00"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Jam Selesai (HH:mm)</label>
+                  <input
+                    type="text"
+                    value={editBookingModal.actual_event_end}
+                    onChange={(e) => setEditBookingModal({ ...editBookingModal, actual_event_end: e.target.value })}
+                    placeholder="17:00"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Deskripsi Kegiatan</label>
+                <textarea
+                  rows={2}
+                  value={editBookingModal.event_description}
+                  onChange={(e) => setEditBookingModal({ ...editBookingModal, event_description: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Catatan Kasubdit</label>
+                <textarea
+                  rows={2}
+                  value={editBookingModal.admin_notes}
+                  onChange={(e) => setEditBookingModal({ ...editBookingModal, admin_notes: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditBookingModal(null)}
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingBookingEdit}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                >
+                  {savingBookingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Booking Archive Confirmation Modal */}
+      {deleteBookingModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="glass-card max-w-md w-full rounded-2xl overflow-hidden border border-red-500/40 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80">
+              <h3 className="text-lg font-bold text-red-400">Hapus Arsip Pengajuan</h3>
+              <p className="text-xs text-slate-300 mt-1">
+                {deleteBookingModal.booking.event_name} ·{' '}
+                <span className="font-mono text-blue-300">{deleteBookingModal.booking.booking_code}</span>
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Status saat ini: <strong className="uppercase text-slate-200">{deleteBookingModal.booking.status}</strong>.
+                Tindakan ini menghapus permanen pengajuan, slot jadwal, log aktivitas, dan lampiran terkait, serta mencatat snapshot ke <strong>Audit Log</strong>.
+              </p>
+            </div>
+            <form onSubmit={handleDeleteBooking} className="p-5 space-y-4">
+              <div>
+                <div className="flex flex-wrap gap-1.5 mb-2.5">
+                  {[
+                    'Pembersihan data uji coba / dummy',
+                    'Duplikat pengajuan dari pemohon yang sama',
+                    'Arsip pengajuan batal / kedaluwarsa',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() =>
+                        setDeleteBookingModal((prev) => (prev ? { ...prev, reason: preset } : null))
+                      }
+                      className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                    >
+                      + {preset}
+                    </button>
+                  ))}
+                </div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Alasan Penghapusan (Wajib min. 5 karakter)
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={5}
+                  value={deleteBookingModal.reason}
+                  onChange={(e) =>
+                    setDeleteBookingModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))
+                  }
+                  placeholder="Tuliskan alasan penghapusan untuk jejak audit..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteBookingModal(null)}
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingBooking || deleteBookingModal.reason.trim().length < 5}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50"
+                >
+                  {deletingBooking ? 'Menghapus...' : 'Ya, Hapus Permanen'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

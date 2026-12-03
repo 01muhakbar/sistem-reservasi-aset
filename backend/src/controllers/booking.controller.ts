@@ -18,6 +18,7 @@ import {
   extractWitaDateStr,
   extractWitaTimeStr,
   getTodayWitaDateStr,
+  isValidDateStr,
   isValidTimeStr,
   toWitaDate,
 } from '../utils/scheduleTime';
@@ -588,21 +589,110 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
   }
 };
 
-// Get all bookings for Admin Dashboard
+function getBookingEventSortDateMs(booking: {
+  event_start_date?: Date | string | null;
+  schedules?: Array<{ start_time: Date | string; usage_type?: string }>;
+}): number {
+  const mainSchedules = (booking.schedules || []).filter(
+    (s) => s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday'
+  );
+  if (mainSchedules.length > 0) {
+    return Math.min(...mainSchedules.map((s) => new Date(s.start_time).getTime()));
+  }
+  if (booking.schedules && booking.schedules.length > 0) {
+    return Math.min(...booking.schedules.map((s) => new Date(s.start_time).getTime()));
+  }
+  if (booking.event_start_date) {
+    const t = new Date(booking.event_start_date).getTime();
+    if (!Number.isNaN(t)) return t;
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
+function evaluateBookingDeletePolicy(booking: {
+  status: string;
+  schedules?: Array<{ bap_status?: string }>;
+  inspectionReport?: { id: string } | null;
+}): { can_delete: boolean; delete_block_reason: string | null } {
+  const allowedStatuses = ['rejected', 'revoked', 'canceled', 'draft'];
+  if (!allowedStatuses.includes(booking.status)) {
+    if (booking.status === 'approved') {
+      return {
+        can_delete: false,
+        delete_block_reason: 'Status Disetujui tidak bisa langsung dihapus. Cabut persetujuan / buka blokir terlebih dahulu.',
+      };
+    }
+    if (booking.status === 'pending' || booking.status === 'pending_reschedule') {
+      return {
+        can_delete: false,
+        delete_block_reason: 'Pengajuan menunggu keputusan tidak bisa langsung dihapus. Tolak terlebih dahulu.',
+      };
+    }
+    return {
+      can_delete: false,
+      delete_block_reason: `Status ${booking.status} tidak diizinkan untuk dihapus.`,
+    };
+  }
+
+  if (booking.status === 'revoked') {
+    const hasCompletedBap = (booking.schedules || []).some((s) => s.bap_status === 'COMPLETED');
+    if (hasCompletedBap) {
+      return {
+        can_delete: false,
+        delete_block_reason: 'Pengajuan berstatus Revoked yang sudah memiliki BAP Final (COMPLETED) dikunci demi arsip audit.',
+      };
+    }
+    if (booking.inspectionReport) {
+      return {
+        can_delete: false,
+        delete_block_reason: 'Pengajuan berstatus Revoked yang memiliki Laporan Inspeksi/Kerusakan dikunci demi arsip audit.',
+      };
+    }
+  }
+
+  return { can_delete: true, delete_block_reason: null };
+}
+
+// Get all bookings for Admin Dashboard (with multi-filter, sort, conflict & delete policy metadata)
 export const getBookings = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { search, status } = req.query;
+    const {
+      search,
+      status,
+      category,
+      venue_id,
+      date_from,
+      date_to,
+      condition,
+      sort,
+      page,
+      limit,
+    } = req.query;
+
     const whereClause: any = {};
 
-    if (status && status !== 'all') {
-      if (status === 'pending') {
+    const normalizedStatus = typeof status === 'string' ? status.trim() : 'all';
+    if (normalizedStatus && normalizedStatus !== 'all') {
+      if (normalizedStatus === 'pending') {
         whereClause.status = { in: ['pending', 'pending_reschedule'] };
       } else {
-        whereClause.status = String(status);
+        whereClause.status = normalizedStatus;
       }
     } else {
-      // Exclude unsubmitted drafts from Kasubdit decision queue
+      // Exclude unsubmitted drafts from default 'Semua' queue
       whereClause.status = { not: 'draft' };
+    }
+
+    const normalizedCategory = typeof category === 'string' ? category.trim() : 'all';
+    if (normalizedCategory === 'quick_block') {
+      whereClause.booking_code = { startsWith: 'VIP-' };
+    } else if (['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(normalizedCategory)) {
+      whereClause.booking_code = { not: { startsWith: 'VIP-' } };
+      whereClause.user = { role: normalizedCategory };
+    }
+
+    if (typeof venue_id === 'string' && venue_id.trim() && venue_id !== 'all') {
+      whereClause.schedules = { some: { venue_id: venue_id.trim() } };
     }
 
     if (search) {
@@ -613,43 +703,100 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
           { booking_code: { contains: searchStr } },
           { nomor_surat: { contains: searchStr } },
           { user: { name: { contains: searchStr } } },
+          { user: { email: { contains: searchStr } } },
           { user: { department_or_faculty: { contains: searchStr } } },
         ];
       }
     }
 
-    const [bookings, groupedCounts] = await Promise.all([
+    const [bookings, allBookingsMeta] = await Promise.all([
       prisma.bookings.findMany({
         where: whereClause,
         include: {
-          user: { select: { name: true, role: true, department_or_faculty: true, reputation_flag: true } },
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              role: true,
+              department_or_faculty: true,
+              kyc_status: true,
+              reputation_flag: true,
+            },
+          },
           schedules: {
             select: {
               id: true,
               venue_id: true,
               venue: { select: { id: true, name: true } },
               bap_status: true,
+              bap_signed_at: true,
+              status: true,
               usage_type: true,
               start_time: true,
               end_time: true,
               setup_buffer_minutes: true,
               teardown_buffer_minutes: true,
             },
+            orderBy: { start_time: 'asc' },
           },
           vendors: true,
+          inventories: {
+            include: {
+              inventory: {
+                select: { id: true, item_name: true, unit: true, category: true },
+              },
+            },
+          },
+          inspectionReport: {
+            select: {
+              id: true,
+              cleanliness_status: true,
+              facility_damage_details: true,
+              created_at: true,
+            },
+          },
+          activityLogs: {
+            include: {
+              actor: { select: { name: true, role: true } },
+            },
+            orderBy: { timestamp: 'desc' },
+          },
         },
         orderBy: { created_at: 'desc' },
       }),
-      prisma.bookings.groupBy({
-        by: ['status'],
-        where: { status: { not: 'draft' } },
-        _count: { _all: true },
+      prisma.bookings.findMany({
+        select: {
+          id: true,
+          booking_code: true,
+          status: true,
+          event_start_date: true,
+          event_end_date: true,
+          schedules: { select: { bap_status: true, start_time: true } },
+        },
       }),
     ]);
 
+    const todayWitaStr = getTodayWitaDateStr();
+    const todayStartMs = toWitaDate(todayWitaStr, '00:00').getTime();
+
     const statusCountMap: Record<string, number> = {};
-    for (const row of groupedCounts) {
-      statusCountMap[row.status] = row._count._all;
+    let upcomingApproved = 0;
+    let completedBapCount = 0;
+    let quickBlockCount = 0;
+
+    for (const meta of allBookingsMeta) {
+      statusCountMap[meta.status] = (statusCountMap[meta.status] || 0) + 1;
+      if (meta.status !== 'draft' && meta.booking_code.startsWith('VIP-')) {
+        quickBlockCount++;
+      }
+      if (meta.status === 'approved') {
+        const hasCompletedBap = meta.schedules.some((s) => s.bap_status === 'COMPLETED');
+        if (hasCompletedBap) completedBapCount++;
+        const endDateStr = extractWitaDateStr(meta.event_end_date || meta.event_start_date);
+        const endMs = endDateStr ? toWitaDate(endDateStr, '23:59').getTime() : 0;
+        if (endMs >= todayStartMs) upcomingApproved++;
+      }
     }
 
     const pendingTotal = (statusCountMap['pending'] || 0) + (statusCountMap['pending_reschedule'] || 0);
@@ -657,7 +804,11 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
     const approvedTotal = statusCountMap['approved'] || 0;
     const rejectedTotal = statusCountMap['rejected'] || 0;
     const revokedTotal = statusCountMap['revoked'] || 0;
-    const allTotal = Object.values(statusCountMap).reduce((sum, n) => sum + n, 0);
+    const canceledTotal = statusCountMap['canceled'] || 0;
+    const draftTotal = statusCountMap['draft'] || 0;
+    const allTotal = Object.entries(statusCountMap)
+      .filter(([st]) => st !== 'draft')
+      .reduce((sum, [, n]) => sum + n, 0);
 
     // Detect venue+time overlaps for pending / pending_reschedule bookings
     const pendingVenueIds = Array.from(
@@ -696,7 +847,13 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
           })
         : [];
 
-    const enrichedBookings = bookings.map((b) => {
+    const sevenDaysMs = todayStartMs + 7 * 24 * 60 * 60 * 1000;
+    const dateFromStr = typeof date_from === 'string' && isValidDateStr(date_from) ? date_from : null;
+    const dateToStr = typeof date_to === 'string' && isValidDateStr(date_to) ? date_to : null;
+    const dateFromMs = dateFromStr ? toWitaDate(dateFromStr, '00:00').getTime() : null;
+    const dateToMs = dateToStr ? toWitaDate(dateToStr, '23:59').getTime() : null;
+
+    let enrichedBookings = bookings.map((b) => {
       const mapped = mapBookingDocumentUrls(b);
       let conflicting_bookings: Array<{
         id: string;
@@ -731,12 +888,98 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
         }
       }
 
+      const eventSortMs = getBookingEventSortDateMs(b);
+      const endDateStr = extractWitaDateStr(b.event_end_date || b.event_start_date);
+      const endMs = endDateStr ? toWitaDate(endDateStr, '23:59').getTime() : eventSortMs;
+      const isExpiredPending =
+        (b.status === 'pending' || b.status === 'pending_reschedule') &&
+        endMs !== Number.MAX_SAFE_INTEGER &&
+        endMs < todayStartMs;
+
+      const hasCompletedBap = b.schedules.some((s) => s.bap_status === 'COMPLETED');
+      const hasInProgressBap = b.schedules.some((s) => s.bap_status === 'IN_PROGRESS');
+      const bapOverallStatus = hasCompletedBap
+        ? 'COMPLETED'
+        : hasInProgressBap
+          ? 'IN_PROGRESS'
+          : b.schedules.length > 0
+            ? 'LOCKED'
+            : 'NONE';
+
+      const deletePolicy = evaluateBookingDeletePolicy(b);
+
       return {
         ...mapped,
         is_quick_block: b.booking_code.startsWith('VIP-'),
+        is_expired_pending: isExpiredPending,
+        bap_overall_status: bapOverallStatus,
+        can_delete: deletePolicy.can_delete,
+        delete_block_reason: deletePolicy.delete_block_reason,
         conflicting_bookings,
+        _event_sort_ms: eventSortMs,
+        _end_ms: endMs,
       };
     });
+
+    if (dateFromMs !== null || dateToMs !== null) {
+      enrichedBookings = enrichedBookings.filter((b) => {
+        const startMs = b._event_sort_ms === Number.MAX_SAFE_INTEGER ? new Date(b.created_at).getTime() : b._event_sort_ms;
+        const endMs = b._end_ms === Number.MAX_SAFE_INTEGER ? startMs : b._end_ms;
+        if (dateFromMs !== null && endMs < dateFromMs) return false;
+        if (dateToMs !== null && startMs > dateToMs) return false;
+        return true;
+      });
+    }
+
+    const normalizedCondition = typeof condition === 'string' ? condition.trim() : 'all';
+    if (normalizedCondition && normalizedCondition !== 'all') {
+      enrichedBookings = enrichedBookings.filter((b) => {
+        switch (normalizedCondition) {
+          case 'conflict':
+            return b.conflicting_bookings.length > 0;
+          case 'vendor_pending':
+            return b.external_logistics_status === 'pending' && b.vendors.length === 0;
+          case 'bap_completed':
+            return b.bap_overall_status === 'COMPLETED';
+          case 'bap_pending':
+            return b.status === 'approved' && !b.is_quick_block && b.bap_overall_status !== 'COMPLETED';
+          case 'expired_pending':
+            return b.is_expired_pending;
+          case 'upcoming_7d':
+            return b._event_sort_ms >= todayStartMs && b._event_sort_ms <= sevenDaysMs;
+          default:
+            return true;
+        }
+      });
+    }
+
+    const normalizedSort = typeof sort === 'string' ? sort.trim() : 'newest';
+    enrichedBookings.sort((a, b) => {
+      if (normalizedSort === 'event_asc') {
+        return a._event_sort_ms - b._event_sort_ms;
+      }
+      if (normalizedSort === 'event_desc') {
+        return b._event_sort_ms - a._event_sort_ms;
+      }
+      if (normalizedSort === 'reschedule_first') {
+        const aScore = a.status === 'pending_reschedule' ? 0 : a.status === 'pending' ? 1 : 2;
+        const bScore = b.status === 'pending_reschedule' ? 0 : b.status === 'pending' ? 1 : 2;
+        if (aScore !== bScore) return aScore - bScore;
+      }
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
+
+    const totalFiltered = enrichedBookings.length;
+    const rawLimit = typeof limit === 'string' ? limit.trim() : 'all';
+    const parsedLimit = rawLimit === 'all' ? 0 : Math.max(1, Math.min(200, Number.parseInt(rawLimit, 10) || 25));
+    const parsedPage = Math.max(1, Number.parseInt(String(page || '1'), 10) || 1);
+
+    const paginated =
+      parsedLimit > 0
+        ? enrichedBookings.slice((parsedPage - 1) * parsedLimit, parsedPage * parsedLimit)
+        : enrichedBookings;
+
+    const cleanData = paginated.map(({ _event_sort_ms, _end_ms, ...rest }) => rest);
 
     res.status(200).json({
       message: 'Berhasil mengambil daftar booking.',
@@ -747,8 +990,19 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
         approved: approvedTotal,
         rejected: rejectedTotal,
         revoked: revokedTotal,
+        canceled: canceledTotal,
+        draft: draftTotal,
+        upcoming_approved: upcomingApproved,
+        completed_bap: completedBapCount,
+        quick_blocks: quickBlockCount,
       },
-      data: enrichedBookings,
+      pagination: {
+        page: parsedLimit > 0 ? parsedPage : 1,
+        limit: parsedLimit > 0 ? parsedLimit : totalFiltered,
+        total: totalFiltered,
+        totalPages: parsedLimit > 0 ? Math.max(1, Math.ceil(totalFiltered / parsedLimit)) : 1,
+      },
+      data: cleanData,
     });
   } catch (error: any) {
     res.status(500).json({
@@ -886,8 +1140,9 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
         data: { status: 'revoked', admin_notes: `Dibatalkan paksa (Force Majeure). Alasan: ${reason}` }
       });
 
-      await tx.schedules.deleteMany({
-        where: { booking_id: id as string }
+      await tx.schedules.updateMany({
+        where: { booking_id: id as string },
+        data: { status: 'released', expires_at: null }
       });
 
       await tx.activityLogs.create({
@@ -1945,5 +2200,214 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+};
+
+// Update Booking Operational Metadata by Kasubdit
+export const updateBookingByKasubdit = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
+    const {
+      event_name,
+      event_description,
+      actual_event_start,
+      actual_event_end,
+      admin_notes,
+      nomor_surat,
+    } = req.body || {};
+
+    const existing = await prisma.bookings.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        booking_code: true,
+        event_name: true,
+        event_description: true,
+        actual_event_start: true,
+        actual_event_end: true,
+        admin_notes: true,
+        nomor_surat: true,
+        status: true,
+      },
+    });
+
+    if (!existing) {
+      res.status(404).json({ error: 'Pengajuan tidak ditemukan.' });
+      return;
+    }
+
+    const updateData: any = {};
+
+    if (event_name !== undefined) {
+      const cleanName = String(event_name).trim();
+      if (!cleanName) {
+        res.status(400).json({ error: 'Nama acara tidak boleh kosong.' });
+        return;
+      }
+      updateData.event_name = cleanName;
+    }
+
+    if (event_description !== undefined) {
+      updateData.event_description = String(event_description).trim() || null;
+    }
+
+    if (actual_event_start !== undefined) {
+      const startTrim = String(actual_event_start).trim();
+      if (startTrim && !isValidTimeStr(startTrim)) {
+        res.status(400).json({ error: 'Format jam mulai acara tidak valid (gunakan HH:mm).' });
+        return;
+      }
+      updateData.actual_event_start = startTrim || null;
+    }
+
+    if (actual_event_end !== undefined) {
+      const endTrim = String(actual_event_end).trim();
+      if (endTrim && !isValidTimeStr(endTrim)) {
+        res.status(400).json({ error: 'Format jam selesai acara tidak valid (gunakan HH:mm).' });
+        return;
+      }
+      updateData.actual_event_end = endTrim || null;
+    }
+
+    if (admin_notes !== undefined) {
+      updateData.admin_notes = String(admin_notes).trim() || null;
+    }
+
+    if (nomor_surat !== undefined) {
+      const cleanNomor = String(nomor_surat).trim() || null;
+      if (cleanNomor && cleanNomor !== existing.nomor_surat) {
+        const duplicate = await prisma.bookings.findFirst({
+          where: { nomor_surat: cleanNomor, NOT: { id } },
+          select: { id: true, booking_code: true },
+        });
+        if (duplicate) {
+          res.status(400).json({
+            error: `Nomor surat "${cleanNomor}" sudah digunakan oleh tiket ${duplicate.booking_code}.`,
+          });
+          return;
+        }
+      }
+      updateData.nomor_surat = cleanNomor;
+    }
+
+    if (Object.keys(updateData).length === 0) {
+      res.status(400).json({ error: 'Tidak ada perubahan data yang dikirim.' });
+      return;
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const next = await tx.bookings.update({
+        where: { id },
+        data: updateData,
+      });
+
+      await tx.activityLogs.create({
+        data: {
+          booking_id: id,
+          actor_id: actorId,
+          action_type: 'UPDATED_BY_KASUBDIT',
+          details: `Kasubdit memperbarui detail/catatan pengajuan (${Object.keys(updateData).join(', ')}).`,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'UPDATE_BOOKING_ADMIN',
+        targetEntity: 'Booking',
+        targetId: id,
+        oldValue: {
+          event_name: existing.event_name,
+          event_description: existing.event_description,
+          actual_event_start: existing.actual_event_start,
+          actual_event_end: existing.actual_event_end,
+          admin_notes: existing.admin_notes,
+          nomor_surat: existing.nomor_surat,
+        },
+        newValue: updateData,
+        req,
+      });
+
+      return next;
+    });
+
+    res.status(200).json({
+      message: 'Detail pengajuan berhasil diperbarui.',
+      data: updated,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal memperbarui detail pengajuan.' });
+  }
+};
+
+// Delete Booking Archive by Kasubdit (Allowed strictly for rejected, revoked without final BAP/inspection, canceled, draft)
+export const deleteBookingByKasubdit = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+
+    if (reason.length < 5) {
+      res.status(400).json({ error: 'Alasan penghapusan wajib diisi (minimal 5 karakter) untuk jejak audit.' });
+      return;
+    }
+
+    const existing = await prisma.bookings.findUnique({
+      where: { id },
+      include: {
+        user: { select: { name: true, email: true, role: true } },
+        schedules: { select: { id: true, bap_status: true } },
+        inspectionReport: { select: { id: true } },
+      },
+    });
+
+    if (!existing) {
+      res.status(404).json({ error: 'Pengajuan tidak ditemukan.' });
+      return;
+    }
+
+    const policy = evaluateBookingDeletePolicy(existing);
+    if (!policy.can_delete) {
+      res.status(400).json({ error: policy.delete_block_reason || 'Status pengajuan ini tidak diizinkan untuk dihapus.' });
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'DELETE_BOOKING',
+        targetEntity: 'Booking',
+        targetId: existing.id,
+        oldValue: {
+          booking_code: existing.booking_code,
+          nomor_surat: existing.nomor_surat,
+          event_name: existing.event_name,
+          status: existing.status,
+          event_start_date: existing.event_start_date,
+          event_end_date: existing.event_end_date,
+          requester_name: existing.user?.name || null,
+          requester_email: existing.user?.email || null,
+          requester_role: existing.user?.role || null,
+        },
+        newValue: {
+          deleted: true,
+          reason,
+        },
+        req,
+      });
+
+      await tx.bookings.delete({ where: { id: existing.id } });
+    });
+
+    await deleteUnreferencedProposalDocs(prisma, [
+      existing.document_url,
+      existing.recommendation_letter_url,
+    ]);
+
+    res.status(200).json({
+      message: `Arsip pengajuan ${existing.booking_code} berhasil dihapus permanen dan dicatat ke Audit Log.`,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal menghapus pengajuan.' });
   }
 };

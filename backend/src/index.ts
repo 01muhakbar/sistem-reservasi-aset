@@ -7,7 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import cookieParser from 'cookie-parser';
 import { CORS_ORIGINS, PRIVATE_KYC_DIR, PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR } from './config/env';
-import { createBundledBooking, approveBooking, getBookings, finalizeBooking, cancelDraftBooking, rejectBooking, revokeBooking, getMyBookings, updateMyBookingVendors, getPdfBooking, getBookingDocument, trackBooking, rescheduleBooking } from './controllers/booking.controller';
+import { createBundledBooking, approveBooking, getBookings, finalizeBooking, cancelDraftBooking, rejectBooking, revokeBooking, getMyBookings, updateMyBookingVendors, getPdfBooking, getBookingDocument, trackBooking, rescheduleBooking, updateBookingByKasubdit, deleteBookingByKasubdit } from './controllers/booking.controller';
 import { getActiveVenues, getSchedules, lockSchedule, checkQuickBlockConflicts, quickBlock, getQuickBlocks, updateQuickBlock, unblockQuickBlock } from './controllers/schedule.controller';
 import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
 import { getPendingKycUsers, getKycDocument, verifyKyc, resubmitKyc } from './controllers/user.controller';
@@ -265,6 +265,8 @@ app.put('/api/bookings/:id/vendors', requireAuth, requireRole(['mahasiswa', 'fak
 app.put('/api/bookings/:id/approve', requireAuth, requireRole(['kasubdit']), approveBooking);
 app.put('/api/bookings/:id/reject', requireAuth, requireRole(['kasubdit']), rejectBooking);
 app.put('/api/bookings/:id/revoke', requireAuth, requireRole(['kasubdit']), revokeBooking);
+app.patch('/api/bookings/:id', requireAuth, requireRole(['kasubdit']), updateBookingByKasubdit);
+app.delete('/api/bookings/:id', requireAuth, requireRole(['kasubdit']), deleteBookingByKasubdit);
 app.post('/api/bookings/:id/reschedule', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, rescheduleBooking);
 
 // Notification Routes
