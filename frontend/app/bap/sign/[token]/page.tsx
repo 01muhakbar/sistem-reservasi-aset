@@ -3,12 +3,14 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import SignatureCanvas from 'react-signature-canvas';
 import { apiUrl } from '@/utils/api';
+import { exportSignaturePng } from '@/utils/signatureHelper';
 
 export default function BapSignPage() {
   const { token } = useParams();
   const [schedule, setSchedule] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [pdfUrl, setPdfUrl] = useState('');
@@ -34,32 +36,45 @@ export default function BapSignPage() {
   };
 
   const handleSubmit = async () => {
+    if (submitting) return;
+    setSubmitError('');
+
     if (sigCanvas.current?.isEmpty()) {
-      alert('Mohon bubuhkan tanda tangan Anda.');
+      setSubmitError('Mohon bubuhkan tanda tangan Anda terlebih dahulu.');
       return;
     }
 
     setSubmitting(true);
-    const signatureData = sigCanvas.current.getTrimmedCanvas().toDataURL('image/png');
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     try {
+      const signatureData = exportSignaturePng(sigCanvas);
+
       const res = await fetch(apiUrl(`/api/bap/finalize/${token}`), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ signature_pengguna: signatureData })
+        body: JSON.stringify({ signature_pengguna: signatureData }),
+        signal: controller.signal,
       });
-      const data = await res.json();
-      
+      const data = await res.json().catch(() => ({}));
+
       if (res.ok) {
         setPdfUrl(data.downloadUrl);
         setSuccess(true);
       } else {
-        alert(data.error || 'Gagal menyimpan tanda tangan.');
+        setSubmitError(data.error || `Gagal menyimpan tanda tangan (HTTP ${res.status}).`);
       }
-    } catch (err) {
-      alert('Kesalahan jaringan.');
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setSubmitError('Koneksi timeout saat mengirim tanda tangan. Silakan coba lagi.');
+      } else {
+        setSubmitError(err?.message || 'Terjadi kesalahan jaringan saat menyimpan tanda tangan.');
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   const clearSignature = () => {
@@ -174,10 +189,17 @@ export default function BapSignPage() {
           <p className="text-xs text-slate-500 mt-3 text-center">Dengan menandatangani ini, saya menyatakan menyetujui hasil inspeksi di atas dan bertanggung jawab atas fasilitas yang digunakan.</p>
         </div>
 
+        {submitError && (
+          <div className="mb-4 bg-red-500/10 border border-red-500/30 text-red-400 text-sm p-3 rounded-xl">
+            {submitError}
+          </div>
+        )}
+
         <button 
+          type="button"
           onClick={handleSubmit}
           disabled={submitting}
-          className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-4 rounded-xl shadow-lg shadow-blue-500/25 transition-all text-lg flex items-center justify-center gap-2"
+          className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-4 rounded-xl shadow-lg shadow-blue-500/25 transition-all text-lg flex items-center justify-center gap-2 disabled:opacity-50"
         >
           {submitting ? (
             <span className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>

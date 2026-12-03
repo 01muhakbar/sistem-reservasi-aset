@@ -84,7 +84,7 @@ app.use(cors({
   origin: CORS_ORIGINS,
   credentials: true,
 }));
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 app.use(cookieParser());
 const uploadDir = PUBLIC_UPLOAD_DIR;
 const bapUploadDir = path.join(uploadDir, 'bap');

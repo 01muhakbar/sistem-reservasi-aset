@@ -21,6 +21,15 @@ function normalizeWaPhone(phone?: string | null): string {
   return digits;
 }
 
+function isValidSignatureDataUrl(sig: unknown): sig is string {
+  if (typeof sig !== 'string') return false;
+  const trimmed = sig.trim();
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return false;
+  }
+  return trimmed.length <= 2_000_000;
+}
+
 // POST /api/bap/init
 export const initBap = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -29,6 +38,11 @@ export const initBap = async (req: Request, res: Response): Promise<void> => {
 
     if (!schedule_id || !signature_pengelola || !bap_checklist) {
       res.status(400).json({ error: 'Data inspeksi BAP belum lengkap.' });
+      return;
+    }
+
+    if (!isValidSignatureDataUrl(signature_pengelola)) {
+      res.status(400).json({ error: 'Format tanda tangan Pengelola tidak valid atau melebihi batas ukuran.' });
       return;
     }
 
@@ -193,6 +207,11 @@ export const finalizeBap = async (req: Request, res: Response): Promise<void> =>
 
     if (!signature_pengguna) {
       res.status(400).json({ error: 'Tanda tangan pengguna wajib diisi.' });
+      return;
+    }
+
+    if (!isValidSignatureDataUrl(signature_pengguna)) {
+      res.status(400).json({ error: 'Format tanda tangan panitia tidak valid atau melebihi batas ukuran.' });
       return;
     }
 

@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import SignatureCanvas from 'react-signature-canvas';
 import { apiUrl } from '@/utils/api';
+import { exportSignaturePng } from '@/utils/signatureHelper';
 
 export default function BapModal({ schedule, onClose }: { schedule: any, onClose: () => void }) {
   const existingChecklist = schedule?.bap_checklist || {};
@@ -27,30 +28,31 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
+    if (loading) return;
     setError('');
 
     if (statusKerusakan !== 'AMAN' && !details.trim()) {
       setError('Detail kerusakan fisik wajib diisi jika kondisi tidak AMAN.');
-      setLoading(false);
       return;
     }
 
     if (borrowedInventories.length > 0 && !inventoriesVerified) {
       setError('Mohon centang konfirmasi pemeriksaan inventaris ekstra terlebih dahulu.');
-      setLoading(false);
       return;
     }
 
     if (sigCanvas.current?.isEmpty()) {
       setError('Tanda tangan Pengelola wajib diisi.');
-      setLoading(false);
       return;
     }
 
-    const signatureData = sigCanvas.current.getTrimmedCanvas().toDataURL('image/png');
+    setLoading(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     try {
+      const signatureData = exportSignaturePng(sigCanvas);
+
       const res = await fetch(apiUrl('/api/bap/init'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -63,23 +65,30 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
             violating_vendor_name: statusKerusakan !== 'AMAN' && violatingVendor ? violatingVendor : null,
             inventories_verified: borrowedInventories.length > 0 ? inventoriesVerified : true,
           },
-          signature_pengelola: signatureData
+          signature_pengelola: signatureData,
         }),
-        credentials: 'include'
+        credentials: 'include',
+        signal: controller.signal,
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error || 'Gagal membuat permintaan BAP.');
+        setError(data.error || `Gagal membuat permintaan BAP (HTTP ${res.status}).`);
       } else {
         setGeneratedSignUrl(data.data?.signUrl || null);
         setGeneratedWaUrl(data.data?.waUrl || null);
         setIsSuccess(true);
       }
     } catch (err: any) {
-      setError(err.message || 'Kesalahan jaringan.');
+      if (err?.name === 'AbortError') {
+        setError('Koneksi timeout saat menyimpan BAP. Periksa jaringan internet Anda lalu coba lagi.');
+      } else {
+        setError(err?.message || 'Terjadi kesalahan saat memproses tanda tangan BAP.');
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const clearSignature = () => {
@@ -145,9 +154,12 @@ export default function BapModal({ schedule, onClose }: { schedule: any, onClose
               </button>
             </div>
 
-            <div className="mb-6 p-4 bg-slate-900/50 rounded-xl border border-slate-700">
-              <p className="text-sm text-slate-400 mb-1">Acara Pasca-Eksekusi:</p>
+            <div className="mb-6 p-4 bg-slate-900/50 rounded-xl border border-slate-700 space-y-1">
+              <p className="text-xs text-slate-400">Acara Pasca-Eksekusi:</p>
               <p className="font-semibold text-white">{schedule.booking?.event_name}</p>
+              {schedule.venue?.name && (
+                <p className="text-xs text-slate-400">🏛️ {schedule.venue.name}</p>
+              )}
             </div>
 
             {borrowedInventories.length > 0 && (
