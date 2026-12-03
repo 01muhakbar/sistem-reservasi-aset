@@ -13,6 +13,11 @@ const prisma = new PrismaClient();
 import { createNotification } from '../services/notification.service';
 import { recordAuditLog } from '../services/audit.service';
 import {
+  allocateLetterNumberForApproval,
+  registerActiveManualLetterNumber,
+  releaseLetterNumberToPool,
+} from '../services/letterNumber.service';
+import {
   computeVendorSchedulesAndBuffers,
   enumerateDateStrings,
   extractWitaDateStr,
@@ -395,6 +400,11 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
   try {
     const id = String(req.params.id);
     const actorId = (req as any).user?.id || req.body.kasubdit_id;
+    const reusePoolId =
+      typeof req.body?.reuse_pool_id === 'string' && req.body.reuse_pool_id.trim()
+        ? req.body.reuse_pool_id.trim()
+        : null;
+    const preferNewSequence = req.body?.prefer_new_letter_number === true;
 
     if (!actorId) {
       res.status(400).json({ error: 'kasubdit_id diperlukan.' });
@@ -406,6 +416,8 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
         where: { id: id as string },
         select: {
           id: true,
+          booking_code: true,
+          event_name: true,
           status: true,
           nomor_surat: true,
           schedules: {
@@ -472,49 +484,55 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
         }
       }
 
-      // 1. Tarik tahun berjalan
+      // 1. Tarik tahun berjalan & alokasikan nomor surat (prioritas slot REUSABLE jika tidak dilewati)
       const currentYear = new Date().getFullYear();
 
-      // 2. Tarik kode klasifikasi dari tabel Settings
-      const settingKlasifikasi = await tx.settings.findUnique({ where: { key: 'kode_klasifikasi_surat' } });
-      const kodeKlasifikasi = settingKlasifikasi ? settingKlasifikasi.value : 'UN.4.1.6.3/BRG.TA.03.06';
+      if (existingBooking.status === 'pending_reschedule' && existingBooking.nomor_surat) {
+        await releaseLetterNumberToPool(tx, {
+          nomorSurat: existingBooking.nomor_surat,
+          bookingId: existingBooking.id,
+          bookingCode: existingBooking.booking_code,
+          eventName: existingBooking.event_name,
+          mode: 'VOID',
+          reason: 'Digantikan nomor surat baru saat persetujuan reschedule',
+        });
+      }
 
-      // 3. Lakukan operasi Upsert Atomik (Mencegah Race Condition)
-      const counter = await tx.documentCounters.upsert({
-        where: { year: currentYear },
-        update: { sequence: { increment: 1 } },
-        create: { year: currentYear, sequence: 1 }
+      const allocated = await allocateLetterNumberForApproval(tx, {
+        bookingId: existingBooking.id,
+        bookingCode: existingBooking.booking_code,
+        eventName: existingBooking.event_name,
+        year: currentYear,
+        reusePoolId,
+        preferNewSequence,
       });
 
-      // 4. Format Padding Angka (001, 002, dst)
-      const formattedSequence = String(counter.sequence).padStart(3, '0');
-
-      // 5. Rakit Nomor Surat Utuh
-      const nomorSuratResmi = `${formattedSequence}/${kodeKlasifikasi}/${currentYear}`;
-
-      // 6. Update Booking Status & nomor surat
+      // 2. Update Booking Status & nomor surat
       const updatedBooking = await tx.bookings.update({
         where: { id: id as string },
-        data: { 
+        data: {
           status: 'approved',
-          nomor_surat: nomorSuratResmi
-        }
+          nomor_surat: allocated.nomor_surat,
+        },
       });
 
-      // 2. Update Schedules Status
+      // 3. Update Schedules Status
       await tx.schedules.updateMany({
         where: { booking_id: id as string },
-        data: { status: 'confirmed' }
+        data: { status: 'confirmed' },
       });
 
-      // 3. Log Activity
+      // 4. Log Activity
       await tx.activityLogs.create({
         data: {
           booking_id: id as string,
           actor_id: actorId,
           action_type: 'APPROVED',
-          details: 'Kasubdit menyetujui jadwal gladi dan hari H.'
-        }
+          details:
+            allocated.source === 'reused'
+              ? `Kasubdit menyetujui jadwal dengan nomor surat ${allocated.nomor_surat} (pakai ulang slot arsip terhapus).`
+              : `Kasubdit menyetujui jadwal gladi dan hari H (${allocated.nomor_surat}).`,
+        },
       });
 
       await recordAuditLog(tx, {
@@ -522,12 +540,21 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
         action: 'APPROVE_BOOKING',
         targetEntity: 'Booking',
         targetId: updatedBooking.id,
-        oldValue: existingBooking ? { status: existingBooking.status, nomor_surat: existingBooking.nomor_surat } : undefined,
-        newValue: { status: updatedBooking.status, nomor_surat: updatedBooking.nomor_surat },
+        oldValue: existingBooking
+          ? { status: existingBooking.status, nomor_surat: existingBooking.nomor_surat }
+          : undefined,
+        newValue: {
+          status: updatedBooking.status,
+          nomor_surat: updatedBooking.nomor_surat,
+          letter_number_source: allocated.source,
+        },
         req,
       });
 
-      return updatedBooking;
+      return {
+        ...updatedBooking,
+        letter_number_source: allocated.source,
+      };
     });
 
     const vendorNote =
@@ -580,8 +607,12 @@ export const approveBooking = async (req: Request, res: Response): Promise<void>
     });
 
     res.status(200).json({
-      message: 'Booking berhasil disetujui.',
-      data: result
+      message:
+        result.letter_number_source === 'reused'
+          ? `Booking berhasil disetujui menggunakan nomor surat ${result.nomor_surat} (slot eks arsip terhapus).`
+          : `Booking berhasil disetujui dengan nomor surat ${result.nomor_surat}.`,
+      data: result,
+      letter_number_source: result.letter_number_source,
     });
   } catch (error: any) {
     res.status(error.statusCode || 500).json({
@@ -2398,6 +2429,27 @@ export const updateBookingByKasubdit = async (req: Request, res: Response): Prom
         data: updateData,
       });
 
+      if (updateData.nomor_surat !== undefined && updateData.nomor_surat !== existing.nomor_surat) {
+        if (existing.nomor_surat) {
+          await releaseLetterNumberToPool(tx, {
+            nomorSurat: existing.nomor_surat,
+            bookingId: existing.id,
+            bookingCode: existing.booking_code,
+            eventName: existing.event_name,
+            mode: 'VOID',
+            reason: 'Nomor surat diubah manual oleh Kasubdit',
+          });
+        }
+        if (updateData.nomor_surat) {
+          await registerActiveManualLetterNumber(tx, {
+            nomorSurat: updateData.nomor_surat,
+            bookingId: existing.id,
+            bookingCode: existing.booking_code,
+            eventName: updateData.event_name || existing.event_name,
+          });
+        }
+      }
+
       await tx.activityLogs.create({
         data: {
           booking_id: id,
@@ -2442,6 +2494,7 @@ export const deleteBookingByKasubdit = async (req: Request, res: Response): Prom
     const id = String(req.params.id);
     const actorId = (req as any).user?.id;
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const recycleLetterNumber = req.body?.recycle_letter_number !== false;
 
     if (reason.length < 5) {
       res.status(400).json({ error: 'Alasan penghapusan wajib diisi (minimal 5 karakter) untuk jejak audit.' });
@@ -2471,7 +2524,18 @@ export const deleteBookingByKasubdit = async (req: Request, res: Response): Prom
     const hadCompletedBap = existing.schedules.some((s) => s.bap_status === 'COMPLETED');
     const hasInspectionReport = Boolean(existing.inspectionReport);
 
-    await prisma.$transaction(async (tx) => {
+    const releaseOutcome = await prisma.$transaction(async (tx) => {
+      const poolResult = existing.nomor_surat
+        ? await releaseLetterNumberToPool(tx, {
+            nomorSurat: existing.nomor_surat,
+            bookingId: existing.id,
+            bookingCode: existing.booking_code,
+            eventName: existing.event_name,
+            mode: recycleLetterNumber ? 'REUSABLE' : 'VOID',
+            reason,
+          })
+        : { released: false, mode: recycleLetterNumber ? ('REUSABLE' as const) : ('VOID' as const) };
+
       await recordAuditLog(tx, {
         actorId,
         action: 'DELETE_BOOKING',
@@ -2493,11 +2557,13 @@ export const deleteBookingByKasubdit = async (req: Request, res: Response): Prom
         newValue: {
           deleted: true,
           reason,
+          letter_number_pool_action: poolResult.released ? poolResult.mode : null,
         },
         req,
       });
 
       await tx.bookings.delete({ where: { id: existing.id } });
+      return poolResult;
     });
 
     await deleteUnreferencedProposalDocs(prisma, [
@@ -2505,8 +2571,15 @@ export const deleteBookingByKasubdit = async (req: Request, res: Response): Prom
       existing.recommendation_letter_url,
     ]);
 
+    const poolNote = releaseOutcome.released
+      ? releaseOutcome.mode === 'REUSABLE'
+        ? ` Nomor surat ${releaseOutcome.nomor_surat} masuk antrean pakai ulang.`
+        : ` Nomor surat ${releaseOutcome.nomor_surat} ditandai VOID.`
+      : '';
+
     res.status(200).json({
-      message: `Arsip pengajuan ${existing.booking_code} berhasil dihapus permanen dan dicatat ke Audit Log.`,
+      message: `Arsip pengajuan ${existing.booking_code} berhasil dihapus permanen dan dicatat ke Audit Log.${poolNote}`,
+      letter_number_pool_action: releaseOutcome.released ? releaseOutcome.mode : null,
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal menghapus pengajuan.' });
@@ -2648,6 +2721,17 @@ export const deleteMyBooking = async (req: Request, res: Response): Promise<void
     }
 
     await prisma.$transaction(async (tx) => {
+      if (existing.nomor_surat) {
+        await releaseLetterNumberToPool(tx, {
+          nomorSurat: existing.nomor_surat,
+          bookingId: existing.id,
+          bookingCode: existing.booking_code,
+          eventName: existing.event_name,
+          mode: 'VOID',
+          reason: 'Dihapus dari Ruang Kerja pemohon',
+        });
+      }
+
       if (existing.status !== 'draft') {
         await recordAuditLog(tx, {
           actorId,

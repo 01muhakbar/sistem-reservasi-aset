@@ -68,3 +68,34 @@ export async function ensureNotificationRoleTargetSchema(prisma: PrismaClient): 
     console.warn('[schemaSync] Could not verify Notifications.role_target ENUM:', err?.message || err);
   }
 }
+
+/**
+ * Ensures LetterNumberPool table exists on existing MySQL databases
+ * where production deploys run `prisma generate` without `prisma db push`.
+ */
+export async function ensureLetterNumberPoolSchema(prisma: PrismaClient): Promise<void> {
+  try {
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS \`LetterNumberPool\` (
+        \`id\` VARCHAR(191) NOT NULL,
+        \`year\` INT NOT NULL,
+        \`sequence\` INT NOT NULL,
+        \`nomor_surat\` VARCHAR(191) NOT NULL,
+        \`status\` ENUM('ACTIVE', 'REUSABLE', 'VOID') NOT NULL DEFAULT 'ACTIVE',
+        \`booking_id\` VARCHAR(191) NULL,
+        \`last_event_name\` VARCHAR(191) NULL,
+        \`last_booking_code\` VARCHAR(191) NULL,
+        \`released_reason\` TEXT NULL,
+        \`released_at\` DATETIME(3) NULL,
+        \`created_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        \`updated_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+        UNIQUE INDEX \`LetterNumberPool_nomor_surat_key\`(\`nomor_surat\`),
+        UNIQUE INDEX \`LetterNumberPool_year_sequence_key\`(\`year\`, \`sequence\`),
+        INDEX \`LetterNumberPool_year_status_sequence_idx\`(\`year\`, \`status\`, \`sequence\`),
+        PRIMARY KEY (\`id\`)
+      ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+    `);
+  } catch (err: any) {
+    console.warn('[schemaSync] Could not verify LetterNumberPool table:', err?.message || err);
+  }
+}

@@ -172,8 +172,50 @@ export default function AdminDashboard() {
     admin_notes: string;
   } | null>(null);
   const [savingBookingEdit, setSavingBookingEdit] = useState(false);
-  const [deleteBookingModal, setDeleteBookingModal] = useState<{ booking: any; reason: string } | null>(null);
+  const [deleteBookingModal, setDeleteBookingModal] = useState<{
+    booking: any;
+    reason: string;
+    recycleLetterNumber: boolean;
+  } | null>(null);
   const [deletingBooking, setDeletingBooking] = useState(false);
+  const [letterRegistry, setLetterRegistry] = useState<{
+    year: number;
+    kode_klasifikasi: string;
+    current_counter_sequence: number;
+    next_new_nomor_surat: string;
+    next_effective_nomor_surat: string;
+    next_effective_source: 'reusable' | 'new';
+    reusable_options: Array<{
+      id: string;
+      sequence: number;
+      nomor_surat: string;
+      last_event_name: string | null;
+      last_booking_code: string | null;
+      released_reason: string | null;
+      released_at: string | null;
+    }>;
+    summary: { total: number; active: number; reusable: number; void: number };
+    entries: Array<{
+      id: string;
+      year: number;
+      sequence: number;
+      nomor_surat: string;
+      status: 'ACTIVE' | 'REUSABLE' | 'VOID';
+      booking_id: string | null;
+      active_booking: { id: string; booking_code: string; event_name: string; status: string } | null;
+      last_event_name: string | null;
+      last_booking_code: string | null;
+      released_reason: string | null;
+      released_at: string | null;
+    }>;
+  } | null>(null);
+  const [loadingLetterRegistry, setLoadingLetterRegistry] = useState(false);
+  const [letterRegisterModalOpen, setLetterRegisterModalOpen] = useState(false);
+  const [updatingPoolId, setUpdatingPoolId] = useState<string | null>(null);
+  const [approveLetterChoice, setApproveLetterChoice] = useState<{
+    mode: 'reusable' | 'new';
+    poolId: string;
+  }>({ mode: 'reusable', poolId: '' });
 
   const [activeTab, setActiveTab] = useState(() => {
     const q = getQueryParam('status');
@@ -379,6 +421,24 @@ export default function AdminDashboard() {
       .catch(() => {});
   }, []);
 
+  const fetchLetterRegistry = useCallback(async () => {
+    setLoadingLetterRegistry(true);
+    try {
+      const res = await fetch(apiUrl('/api/letter-numbers'), {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setLetterRegistry(json);
+      }
+    } catch {
+      // silent fallback
+    } finally {
+      setLoadingLetterRegistry(false);
+    }
+  }, []);
+
   const fetchBookings = useCallback(() => {
     setLoading(true);
     const query = new URLSearchParams();
@@ -523,6 +583,7 @@ export default function AdminDashboard() {
         showToast(json.message || 'Detail pengajuan berhasil diperbarui.');
         setEditBookingModal(null);
         fetchBookings();
+        fetchLetterRegistry();
       } else {
         showToast(json.error || 'Gagal memperbarui detail pengajuan.', 'error');
       }
@@ -542,7 +603,10 @@ export default function AdminDashboard() {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ reason: deleteBookingModal.reason.trim() }),
+        body: JSON.stringify({
+          reason: deleteBookingModal.reason.trim(),
+          recycle_letter_number: deleteBookingModal.recycleLetterNumber,
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
@@ -552,6 +616,7 @@ export default function AdminDashboard() {
           setDetailBooking(null);
         }
         fetchBookings();
+        fetchLetterRegistry();
       } else {
         showToast(json.error || 'Gagal menghapus pengajuan.', 'error');
       }
@@ -567,9 +632,25 @@ export default function AdminDashboard() {
   }, [fetchBookings]);
 
   useEffect(() => {
+    fetchLetterRegistry();
+  }, [fetchLetterRegistry]);
+
+  useEffect(() => {
+    if (confirmApproveBooking) {
+      const firstReusable = letterRegistry?.reusable_options?.[0];
+      if (firstReusable) {
+        setApproveLetterChoice({ mode: 'reusable', poolId: firstReusable.id });
+      } else {
+        setApproveLetterChoice({ mode: 'new', poolId: '' });
+      }
+    }
+  }, [confirmApproveBooking, letterRegistry]);
+
+  useEffect(() => {
     const handleSystemDataUpdated = () => {
       fetchBookings();
       fetchKycUsers();
+      fetchLetterRegistry();
     };
 
     if (typeof window !== 'undefined') {
@@ -578,9 +659,36 @@ export default function AdminDashboard() {
         window.removeEventListener('systemDataUpdated', handleSystemDataUpdated);
       };
     }
-  }, [fetchBookings, fetchKycUsers]);
+  }, [fetchBookings, fetchKycUsers, fetchLetterRegistry]);
 
-  const handleApprove = async (id: string) => {
+  const handleTogglePoolStatus = async (poolId: string, nextStatus: 'REUSABLE' | 'VOID') => {
+    if (updatingPoolId) return;
+    setUpdatingPoolId(poolId);
+    try {
+      const res = await fetch(apiUrl(`/api/letter-numbers/${poolId}/status`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(json.message || 'Status nomor surat diperbarui.');
+        fetchLetterRegistry();
+      } else {
+        showToast(json.error || 'Gagal memperbarui status nomor surat.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat memperbarui Register Nomor Surat.', 'error');
+    } finally {
+      setUpdatingPoolId(null);
+    }
+  };
+
+  const handleApprove = async (
+    id: string,
+    options?: { reusePoolId?: string; preferNew?: boolean }
+  ) => {
     if (approvingId) return;
     setApprovingId(id);
     try {
@@ -590,12 +698,19 @@ export default function AdminDashboard() {
           'Content-Type': 'application/json',
         },
         credentials: 'include',
-        body: JSON.stringify({ kasubdit_id: user?.id }),
+        body: JSON.stringify({
+          kasubdit_id: user?.id,
+          reuse_pool_id: options?.reusePoolId || undefined,
+          prefer_new_letter_number: options?.preferNew === true,
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        showToast('Booking berhasil disetujui, nomor surat dan jadwal telah diperbarui!');
+        showToast(
+          json.message || 'Booking berhasil disetujui, nomor surat dan jadwal telah diperbarui!'
+        );
         fetchBookings();
+        fetchLetterRegistry();
         setReviewBooking(null);
         setConfirmApproveBooking(null);
       } else {
@@ -1006,6 +1121,28 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      {letterRegistry && letterRegistry.reusable_options.length > 0 && (
+        <div className="mb-4 px-4 py-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-indigo-200">
+          <span>
+            ♻️ Terdapat <strong>{letterRegistry.reusable_options.length} nomor surat dari arsip terhapus</strong> yang siap pakai ulang:{' '}
+            <span className="font-mono text-indigo-100">
+              {letterRegistry.reusable_options.map((r) => r.nomor_surat).join(', ')}
+            </span>{' '}
+            (otomatis diprioritaskan saat menyetujui pengajuan baru).
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              fetchLetterRegistry();
+              setLetterRegisterModalOpen(true);
+            }}
+            className="text-xs font-semibold px-3 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-100 transition-colors"
+          >
+            Kelola Register Nomor →
+          </button>
+        </div>
+      )}
+
       {/* Status Tabs + Quick Export */}
       <div className="flex flex-col lg:flex-row justify-between gap-3 mb-4">
         <div className="flex gap-1.5 bg-slate-900/50 p-1 rounded-xl border border-slate-700/50 overflow-x-auto">
@@ -1044,6 +1181,21 @@ export default function AdminDashboard() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              fetchLetterRegistry();
+              setLetterRegisterModalOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 whitespace-nowrap transition-colors flex items-center gap-1.5"
+          >
+            <span>📖 Register Nomor</span>
+            {letterRegistry && letterRegistry.reusable_options.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/30 text-indigo-100">
+                {letterRegistry.reusable_options.length}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={handleExportBookingsCsv}
@@ -1651,7 +1803,13 @@ export default function AdminDashboard() {
                                   ? 'Hapus arsip pengajuan ini secara permanen'
                                   : booking.delete_block_reason || 'Tidak dapat dihapus'
                               }
-                              onClick={() => setDeleteBookingModal({ booking, reason: '' })}
+                              onClick={() =>
+                                setDeleteBookingModal({
+                                  booking,
+                                  reason: '',
+                                  recycleLetterNumber: Boolean(booking.nomor_surat),
+                                })
+                              }
                               className={`px-3 py-1.5 rounded-lg text-xs font-medium w-full border transition-colors ${
                                 booking.can_delete
                                   ? 'bg-red-950/50 hover:bg-red-600 text-red-300 hover:text-white border-red-500/30 cursor-pointer'
@@ -1990,6 +2148,85 @@ export default function AdminDashboard() {
                 </p>
               </div>
 
+              {letterRegistry && (
+                <div className="p-3.5 rounded-xl bg-slate-900/70 border border-indigo-500/30 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-indigo-300 uppercase tracking-wider text-[11px]">
+                      Penomoran Surat Resmi
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLetterRegisterModalOpen(true)}
+                      className="text-[11px] text-indigo-300 hover:underline"
+                    >
+                      Lihat Buku Register →
+                    </button>
+                  </div>
+
+                  {letterRegistry.reusable_options.length > 0 ? (
+                    <div className="space-y-2">
+                      <label className="flex items-start gap-2 cursor-pointer p-2 rounded-lg bg-indigo-500/10 border border-indigo-500/30">
+                        <input
+                          type="radio"
+                          name="approveLetterMode"
+                          checked={approveLetterChoice.mode === 'reusable'}
+                          onChange={() =>
+                            setApproveLetterChoice((prev) => ({
+                              mode: 'reusable',
+                              poolId: prev.poolId || letterRegistry.reusable_options[0].id,
+                            }))
+                          }
+                          className="mt-0.5 accent-indigo-500"
+                        />
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <span className="block font-medium text-indigo-100">
+                            ♻️ Gunakan Nomor Surat dari Arsip Terhapus (Direkomendasikan)
+                          </span>
+                          <select
+                            value={approveLetterChoice.poolId || letterRegistry.reusable_options[0].id}
+                            disabled={approveLetterChoice.mode !== 'reusable'}
+                            onChange={(e) =>
+                              setApproveLetterChoice({ mode: 'reusable', poolId: e.target.value })
+                            }
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white disabled:opacity-50"
+                          >
+                            {letterRegistry.reusable_options.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.nomor_surat}
+                                {opt.last_event_name ? ` (eks: ${opt.last_event_name})` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </label>
+
+                      <label className="flex items-center gap-2 cursor-pointer p-2 rounded-lg bg-slate-950/60 border border-slate-800">
+                        <input
+                          type="radio"
+                          name="approveLetterMode"
+                          checked={approveLetterChoice.mode === 'new'}
+                          onChange={() => setApproveLetterChoice({ mode: 'new', poolId: '' })}
+                          className="accent-blue-500"
+                        />
+                        <span className="text-slate-300">
+                          Terbitkan Nomor Urut Baru:{' '}
+                          <strong className="font-mono text-white">
+                            {letterRegistry.next_new_nomor_surat}
+                          </strong>
+                        </span>
+                      </label>
+                    </div>
+                  ) : (
+                    <p className="text-slate-300">
+                      Nomor Surat yang akan diterbitkan:{' '}
+                      <strong className="font-mono text-blue-300">
+                        {letterRegistry.next_new_nomor_surat}
+                      </strong>
+                    </p>
+                  )}
+                </div>
+              )}
+
               {confirmApproveBooking.conflicting_bookings && confirmApproveBooking.conflicting_bookings.length > 0 && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 space-y-1">
                   <p className="font-semibold">⚠️ Perhatian: Ada pengajuan lain yang bersinggungan:</p>
@@ -2023,7 +2260,13 @@ export default function AdminDashboard() {
               <button
                 type="button"
                 disabled={approvingId === confirmApproveBooking.id}
-                onClick={() => handleApprove(confirmApproveBooking.id)}
+                onClick={() =>
+                  handleApprove(confirmApproveBooking.id, {
+                    reusePoolId:
+                      approveLetterChoice.mode === 'reusable' ? approveLetterChoice.poolId : undefined,
+                    preferNew: approveLetterChoice.mode === 'new',
+                  })
+                }
                 className="premium-gradient px-5 py-2 rounded-xl text-sm font-semibold text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50"
               >
                 {approvingId === confirmApproveBooking.id ? 'Menyetujui...' : 'Ya, Setujui & Terbitkan Surat'}
@@ -2483,7 +2726,11 @@ export default function AdminDashboard() {
                     onClick={() => {
                       const target = detailBooking;
                       setDetailBooking(null);
-                      setDeleteBookingModal({ booking: target, reason: '' });
+                      setDeleteBookingModal({
+                        booking: target,
+                        reason: '',
+                        recycleLetterNumber: Boolean(target.nomor_surat),
+                      });
                     }}
                     className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-red-950/60 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30"
                   >
@@ -2624,6 +2871,35 @@ export default function AdminDashboard() {
               )}
             </div>
             <form onSubmit={handleDeleteBooking} className="p-5 space-y-4">
+              {deleteBookingModal.booking.nomor_surat && (
+                <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-1.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteBookingModal.recycleLetterNumber}
+                      onChange={(e) =>
+                        setDeleteBookingModal((prev) =>
+                          prev ? { ...prev, recycleLetterNumber: e.target.checked } : null
+                        )
+                      }
+                      className="mt-0.5 w-4 h-4 accent-indigo-500 rounded"
+                    />
+                    <span className="text-xs text-indigo-100 leading-relaxed">
+                      ♻️ Kembalikan nomor surat{' '}
+                      <strong className="font-mono text-white">
+                        {deleteBookingModal.booking.nomor_surat}
+                      </strong>{' '}
+                      ke antrean <strong>Pakai Ulang</strong> untuk pengajuan baru berikutnya
+                    </span>
+                  </label>
+                  <p className="text-[11px] text-slate-400 pl-6">
+                    {deleteBookingModal.recycleLetterNumber
+                      ? 'Nomor ini akan otomatis diprioritaskan saat menyetujui pengajuan baru.'
+                      : 'Jika tidak dicentang, nomor ini ditandai VOID (hangus permanen) di Buku Register.'}
+                  </p>
+                </div>
+              )}
+
               <div>
                 <div className="flex flex-wrap gap-1.5 mb-2.5">
                   {[
@@ -2675,6 +2951,187 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Buku Register Nomor Surat Modal */}
+      {letterRegisterModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="glass-card max-w-4xl w-full max-h-[88vh] rounded-2xl overflow-hidden flex flex-col border border-indigo-500/30 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  📖 Buku Register & Antrean Nomor Surat ({letterRegistry?.year || new Date().getFullYear()})
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Kelola nomor surat aktif, antrean pakai ulang dari arsip terhapus, dan nomor VOID permanen.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLetterRegisterModalOpen(false)}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {loadingLetterRegistry && !letterRegistry ? (
+                <div className="py-10 text-center text-sm text-slate-400">Memuat Buku Register...</div>
+              ) : letterRegistry ? (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800">
+                      <p className="text-[11px] text-slate-400">Total Nomor</p>
+                      <p className="text-lg font-bold text-white">{letterRegistry.summary.total}</p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+                      <p className="text-[11px] text-emerald-300">Aktif Dipakai</p>
+                      <p className="text-lg font-bold text-emerald-200">{letterRegistry.summary.active}</p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30">
+                      <p className="text-[11px] text-indigo-300">Siap Pakai Ulang</p>
+                      <p className="text-lg font-bold text-indigo-200">{letterRegistry.summary.reusable}</p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700">
+                      <p className="text-[11px] text-slate-400">VOID (Hangus)</p>
+                      <p className="text-lg font-bold text-slate-200">{letterRegistry.summary.void}</p>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/25 text-xs text-blue-200 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Nomor surat berikutnya saat Approve:{' '}
+                      <strong className="font-mono text-white">
+                        {letterRegistry.next_effective_nomor_surat}
+                      </strong>{' '}
+                      (
+                      {letterRegistry.next_effective_source === 'reusable'
+                        ? 'dari antrean Pakai Ulang'
+                        : 'urutan counter baru'}
+                      )
+                    </span>
+                    <button
+                      type="button"
+                      onClick={fetchLetterRegistry}
+                      className="px-2.5 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 text-blue-100 border border-blue-500/30"
+                    >
+                      🔄 Segarkan
+                    </button>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-900/90 text-slate-400 border-b border-slate-800">
+                          <th className="p-3">Urut</th>
+                          <th className="p-3">Nomor Surat</th>
+                          <th className="p-3">Status</th>
+                          <th className="p-3">Pemegang / Riwayat</th>
+                          <th className="p-3 text-right">Kontrol</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {letterRegistry.entries.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="p-6 text-center text-slate-500">
+                              Belum ada nomor surat diterbitkan pada tahun {letterRegistry.year}.
+                            </td>
+                          </tr>
+                        ) : (
+                          letterRegistry.entries.map((entry) => (
+                            <tr key={entry.id} className="hover:bg-slate-900/50">
+                              <td className="p-3 font-mono text-slate-300">
+                                {String(entry.sequence).padStart(3, '0')}
+                              </td>
+                              <td className="p-3 font-mono text-white">{entry.nomor_surat}</td>
+                              <td className="p-3">
+                                {entry.status === 'ACTIVE' ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                    ACTIVE
+                                  </span>
+                                ) : entry.status === 'REUSABLE' ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-500/20 text-indigo-200 border border-indigo-500/40">
+                                    ♻️ PAKAI ULANG
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-700/60 text-slate-300 border border-slate-600">
+                                    VOID
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-3 text-slate-300">
+                                {entry.status === 'ACTIVE' && entry.active_booking ? (
+                                  <div>
+                                    <p className="font-medium text-white">
+                                      {entry.active_booking.event_name}
+                                    </p>
+                                    <p className="text-[11px] font-mono text-slate-400">
+                                      {entry.active_booking.booking_code} · {entry.active_booking.status}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <div>
+                                    <p className="text-slate-300">
+                                      {entry.last_event_name || 'Slot nomor kosong / historis'}
+                                      {entry.last_booking_code ? ` (${entry.last_booking_code})` : ''}
+                                    </p>
+                                    {entry.released_reason && (
+                                      <p className="text-[11px] text-slate-500 mt-0.5">
+                                        {entry.released_reason}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-3 text-right">
+                                {entry.status === 'ACTIVE' ? (
+                                  <span className="text-[11px] text-slate-500">Digunakan arsip</span>
+                                ) : entry.status === 'REUSABLE' ? (
+                                  <button
+                                    type="button"
+                                    disabled={updatingPoolId === entry.id}
+                                    onClick={() => handleTogglePoolStatus(entry.id, 'VOID')}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-red-950/70 text-slate-300 hover:text-red-300 border border-slate-700 disabled:opacity-50"
+                                  >
+                                    Hanguskan (VOID)
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={updatingPoolId === entry.id}
+                                    onClick={() => handleTogglePoolStatus(entry.id, 'REUSABLE')}
+                                    className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 border border-indigo-500/40 disabled:opacity-50"
+                                  >
+                                    ♻️ Aktifkan Pakai Ulang
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : (
+                <div className="py-8 text-center text-sm text-slate-400">
+                  Gagal memuat data Register Nomor Surat.
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-700/60 bg-slate-900/70 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setLetterRegisterModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-sm font-medium bg-slate-800 hover:bg-slate-700 text-white"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -298,6 +298,30 @@ model DocumentCounters {
   sequence Int
 }
 
+enum LetterNumberStatus {
+  ACTIVE
+  REUSABLE
+  VOID
+}
+
+model LetterNumberPool {
+  id                String             @id @default(uuid())
+  year              Int
+  sequence          Int
+  nomor_surat       String             @unique
+  status            LetterNumberStatus @default(ACTIVE)
+  booking_id        String?
+  last_event_name   String?
+  last_booking_code String?
+  released_reason   String?            @db.Text
+  released_at       DateTime?
+  created_at        DateTime           @default(now())
+  updated_at        DateTime           @updatedAt
+
+  @@unique([year, sequence])
+  @@index([year, status, sequence])
+}
+
 model AuditLog {
   id            String   @id @default(uuid())
   actor_id      String

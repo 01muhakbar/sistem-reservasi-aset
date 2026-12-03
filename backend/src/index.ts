@@ -31,7 +31,15 @@ import {
   updateInventoryAdmin,
   deleteInventoryAdmin,
 } from './controllers/itAdmin.controller';
-import { ensureInventoryMetadataSchema, ensureNotificationRoleTargetSchema } from './services/schemaSync.service';
+import {
+  ensureInventoryMetadataSchema,
+  ensureLetterNumberPoolSchema,
+  ensureNotificationRoleTargetSchema,
+} from './services/schemaSync.service';
+import {
+  getLetterNumberRegistry,
+  updateLetterNumberStatus,
+} from './controllers/letterNumber.controller';
 import { getAuditLogs, getExecutiveOverview } from './controllers/reports.controller';
 import { requireAuth, requireRole } from './middlewares/auth.middleware';
 import { requireVerifiedKYC } from './middlewares/kyc.middleware';
@@ -271,6 +279,10 @@ app.patch('/api/bookings/:id', requireAuth, requireRole(['kasubdit']), updateBoo
 app.delete('/api/bookings/:id', requireAuth, requireRole(['kasubdit']), deleteBookingByKasubdit);
 app.post('/api/bookings/:id/reschedule', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), requireVerifiedKYC, rescheduleBooking);
 
+// Letter Number Pool & Registry Routes (Kasubdit)
+app.get('/api/letter-numbers', requireAuth, requireRole(['kasubdit']), getLetterNumberRegistry);
+app.patch('/api/letter-numbers/:id/status', requireAuth, requireRole(['kasubdit']), updateLetterNumberStatus);
+
 // Notification Routes
 
 app.get('/api/notifications/stream', requireAuth, streamNotifications);
@@ -353,6 +365,7 @@ app.get('/api/seed-data', async (req, res) => {
 async function startServer() {
   await ensureInventoryMetadataSchema(prisma);
   await ensureNotificationRoleTargetSchema(prisma);
+  await ensureLetterNumberPoolSchema(prisma);
   const frontendDir = path.resolve(__dirname, '../../frontend');
   const hasFrontendBuild = fs.existsSync(path.join(frontendDir, '.next'));
   const shouldServeFrontend =
