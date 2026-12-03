@@ -10,7 +10,7 @@ import { CORS_ORIGINS, PRIVATE_KYC_DIR, PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR
 import { createBundledBooking, approveBooking, getBookings, finalizeBooking, cancelDraftBooking, rejectBooking, revokeBooking, getMyBookings, updateMyBookingVendors, getPdfBooking, getBookingDocument, trackBooking, rescheduleBooking } from './controllers/booking.controller';
 import { getActiveVenues, getSchedules, lockSchedule, checkQuickBlockConflicts, quickBlock, getQuickBlocks, updateQuickBlock, unblockQuickBlock } from './controllers/schedule.controller';
 import { loginPublic, loginStaff, loginSSO, registerPublic, forgotPassword, resetPassword, getMe, logout } from './controllers/auth.controller';
-import { getPendingKycUsers, getKycDocument, verifyKyc } from './controllers/user.controller';
+import { getPendingKycUsers, getKycDocument, verifyKyc, resubmitKyc } from './controllers/user.controller';
 import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus, reportInventoryCondition } from './controllers/operations.controller';
 import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings, getBrandingLogo, deleteBrandingLogo } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, clearReadNotifications, deleteNotification } from './controllers/notification.controller';
@@ -195,6 +195,10 @@ const kycUpload = multer({
 const handleKycUpload: express.RequestHandler = (req, res, next) => {
   kycUpload.single('file')(req, res, (err: any) => {
     if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(400).json({ error: 'Ukuran dokumen identitas maksimal 5 MB.' });
+        return;
+      }
       res.status(400).json({ error: err.message || 'Gagal mengunggah dokumen KYC.' });
       return;
     }
@@ -276,6 +280,7 @@ app.delete('/api/notifications/:id', requireAuth, deleteNotification);
 // KYC Routes
 app.get('/api/users/kyc/pending', requireAuth, requireRole(['kasubdit']), getPendingKycUsers);
 app.put('/api/users/kyc/:id/verify', requireAuth, requireRole(['kasubdit']), verifyKyc);
+app.post('/api/users/kyc/resubmit', requireAuth, handleKycUpload, resubmitKyc);
 app.get('/api/kyc/documents/:userId', requireAuth, getKycDocument);
 
 // Operations & Inventory (Pengelola)

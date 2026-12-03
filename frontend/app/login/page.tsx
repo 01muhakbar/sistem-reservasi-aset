@@ -203,13 +203,21 @@ export default function LoginPage() {
             </button>
 
             {!isMockSsoEnabled && (
-              <button
-                type="button"
-                onClick={focusRegisteredEmailForm}
-                className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium py-3 rounded-xl text-sm transition-all"
-              >
-                Sudah punya akun kampus / organisasi? Masuk via Formulir →
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={focusRegisteredEmailForm}
+                  className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium py-3 rounded-xl text-sm transition-all"
+                >
+                  Sudah punya akun kampus / organisasi? Masuk via Formulir →
+                </button>
+                <Link
+                  href="/register-public?role=mahasiswa"
+                  className="block w-full bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-blue-300 font-medium py-3 rounded-xl text-sm transition-all"
+                >
+                  Belum punya akun kampus? Daftar Mahasiswa / Fakultas / Unit →
+                </Link>
+              </>
             )}
           </div>
         </div>
@@ -228,9 +236,19 @@ export default function LoginPage() {
         >
           <div className="text-center mb-7 relative z-10">
             <h2 className="text-2xl font-bold text-white mb-2">Masuk ke Akun Baruga</h2>
-            <p className="text-slate-400 text-sm">
-              Untuk Peminjam Eksternal/EO serta Akun Kampus/Organisasi yang telah terdaftar.
+            <p className="text-slate-400 text-sm mb-3">
+              Satu pintu masuk untuk seluruh pemohon fasilitas yang telah terdaftar:
             </p>
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {['Mahasiswa', 'Fakultas', 'Internal Institusi', 'Eksternal / EO'].map((badge) => (
+                <span
+                  key={badge}
+                  className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-700"
+                >
+                  {badge}
+                </span>
+              ))}
+            </div>
           </div>
 
           <AuthErrorAlert authError={authError} lockoutSeconds={lockoutSeconds} />
@@ -280,9 +298,9 @@ export default function LoginPage() {
 
             <div className="text-center mt-6 text-sm text-slate-400 border-t border-slate-800 pt-5 space-y-2.5">
               <div>
-                Belum memiliki akun eksternal / EO?{' '}
+                Belum memiliki akun pemohon?{' '}
                 <Link href="/register-public" className="text-blue-400 hover:text-blue-300 font-medium">
-                  Daftar & Unggah KTP/NIB
+                  Daftar Akun (Kampus / Eksternal) →
                 </Link>
               </div>
               <div className="text-xs text-slate-500">

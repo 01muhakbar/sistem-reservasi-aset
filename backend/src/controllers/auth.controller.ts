@@ -16,6 +16,22 @@ import { createNotification } from '../services/notification.service';
 
 const prisma = new PrismaClient();
 const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
+const APPLICANT_ROLES: Role[] = [Role.mahasiswa, Role.fakultas, Role.internal_institusi, Role.umum_komersial];
+
+function getApplicantRoleLabel(role: Role): string {
+  switch (role) {
+    case Role.mahasiswa:
+      return 'Mahasiswa / Organisasi';
+    case Role.fakultas:
+      return 'Fakultas / Unit';
+    case Role.internal_institusi:
+      return 'Internal Institusi';
+    case Role.umum_komersial:
+      return 'Eksternal / EO / Umum';
+    default:
+      return 'Pemohon';
+  }
+}
 
 const cleanupUploadedFile = (req: Request) => {
   if (req.file?.path && fs.existsSync(req.file.path)) {
@@ -40,6 +56,7 @@ const sendTokenResponse = (user: any, statusCode: number, res: Response, message
       name: user.name,
       email: user.email,
       role: user.role,
+      department_or_faculty: user.department_or_faculty || null,
       kyc_status: user.kyc_status
     }
   });
@@ -171,19 +188,44 @@ export const loginSSO = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
-// 3. Register Publik (KYC)
+// 3. Register Publik & Kampus Mandiri (KYC Multi-Role Pemohon)
 export const registerPublic = async (req: Request, res: Response): Promise<void> => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const departmentOrFaculty =
+      typeof req.body?.department_or_faculty === 'string' ? req.body.department_or_faculty.trim() : '';
+    const rawRole = typeof req.body?.role === 'string' ? req.body.role.trim() : Role.umum_komersial;
+
+    if (!APPLICANT_ROLES.includes(rawRole as Role)) {
+      cleanupUploadedFile(req);
+      res.status(400).json({ error: 'Kategori pemohon yang dipilih tidak valid.' });
+      return;
+    }
+    const targetRole = rawRole as Role;
+
     const storedIdentityFile = req.file
       ? path.basename(req.file.filename)
       : req.body.identity_doc_url;
 
-    if (!name || !email || !password || !storedIdentityFile) {
+    if (!name || !departmentOrFaculty || !email || !password || !storedIdentityFile) {
       cleanupUploadedFile(req);
-      res.status(400).json({ error: 'Seluruh field (termasuk dokumen NIB/KTP) wajib diisi.' });
+      res.status(400).json({
+        error: 'Nama penanggung jawab, asal instansi/unit/organisasi, email, kata sandi, dan dokumen identitas wajib diisi.',
+      });
+      return;
+    }
+
+    if (!email.includes('@')) {
+      cleanupUploadedFile(req);
+      res.status(400).json({ error: 'Format alamat email tidak valid.' });
+      return;
+    }
+
+    if (password.length < 8) {
+      cleanupUploadedFile(req);
+      res.status(400).json({ error: 'Kata sandi minimal 8 karakter.' });
       return;
     }
 
@@ -202,28 +244,32 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
         name,
         email,
         password_hash,
-        role: Role.umum_komersial,
+        role: targetRole,
+        department_or_faculty: departmentOrFaculty,
         kyc_status: KycStatus.PENDING,
         identity_doc_url: storedIdentityFile,
       }
     });
 
+    const roleLabel = getApplicantRoleLabel(targetRole);
+
     await createNotification({
       role_target: 'KASUBDIT',
-      title: 'Verifikasi Akun Eksternal Baru',
-      message: `Pendaftar eksternal ${newUser.name} (${newUser.email}) menunggu verifikasi dokumen KYC Anda.`,
+      title: `Verifikasi Akun Baru (${roleLabel})`,
+      message: `Pendaftar ${newUser.name} (${departmentOrFaculty} · ${roleLabel}) menunggu verifikasi dokumen identitas Anda.`,
       action_url: '/admin?view=kyc',
       urgency: 'MEDIUM',
       email: {
-        subject: `Verifikasi Akun Eksternal Baru (${newUser.name})`,
-        headline: 'Pendaftaran Akun Eksternal Menunggu Verifikasi KYC',
-        badgeText: 'KYC PENDING',
+        subject: `Verifikasi Akun Pemohon Baru (${roleLabel})`,
+        headline: 'Pendaftaran Akun Pemohon Menunggu Verifikasi Identitas',
+        badgeText: `KYC PENDING · ${roleLabel.toUpperCase()}`,
         badgeTone: 'amber',
-        ctaLabel: 'Tinjau Dokumen KYC',
+        ctaLabel: 'Tinjau Dokumen Identitas',
         details: [
-          { label: 'Nama / Instansi', value: newUser.name },
+          { label: 'Kategori Pemohon', value: roleLabel },
+          { label: 'Nama Penanggung Jawab', value: newUser.name },
+          { label: 'Asal Instansi / Unit', value: departmentOrFaculty },
           { label: 'Email', value: newUser.email },
-          { label: 'Status', value: 'PENDING VERIFICATION' },
         ],
       },
     });
@@ -231,16 +277,20 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
     await createNotification({
       user_id: newUser.id,
       role_target: 'PENGGUNA',
-      title: 'Registrasi Diterima (Menunggu KYC)',
-      message: 'Akun eksternal Anda berhasil didaftarkan dan sedang dalam antrean verifikasi dokumen oleh Kasubdit.',
+      title: 'Registrasi Diterima (Menunggu Verifikasi)',
+      message: `Akun ${roleLabel} Anda berhasil didaftarkan dan sedang dalam antrean verifikasi identitas oleh Kasubdit.`,
       action_url: '/user/dashboard',
       urgency: 'LOW',
       email: {
         subject: 'Registrasi Akun Baruga Reserve Diterima',
-        headline: 'Pendaftaran Akun Eksternal Anda Telah Diterima',
+        headline: 'Pendaftaran Akun Pemohon Berhasil Dikirim',
         badgeText: 'MENUNGGU VERIFIKASI',
         badgeTone: 'amber',
         ctaLabel: 'Buka Ruang Kerja Saya',
+        details: [
+          { label: 'Kategori Akun', value: roleLabel },
+          { label: 'Asal Instansi / Unit', value: departmentOrFaculty },
+        ],
       },
     });
 
@@ -363,6 +413,7 @@ export const getMe = async (req: Request, res: Response): Promise<void> => {
         name: user.name,
         email: user.email,
         role: user.role,
+        department_or_faculty: user.department_or_faculty || null,
         kyc_status: user.kyc_status,
         is_active: user.is_active
       }

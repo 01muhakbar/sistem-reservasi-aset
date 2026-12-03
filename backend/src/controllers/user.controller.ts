@@ -135,23 +135,23 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
     await createNotification({
       user_id: user.id,
       role_target: 'PENGGUNA',
-      title: status === 'VERIFIED' ? 'Identitas KYC Terverifikasi' : 'Verifikasi KYC Ditolak',
+      title: status === 'VERIFIED' ? 'Identitas Akun Terverifikasi' : 'Verifikasi Identitas Ditolak',
       message:
         status === 'VERIFIED'
-          ? 'Akun eksternal Anda telah diverifikasi Kasubdit dan siap digunakan untuk pengajuan.'
-          : `Verifikasi akun Anda ditolak. Alasan: ${cleanReason}`,
+          ? 'Dokumen identitas akun Anda telah diverifikasi Kasubdit dan siap digunakan untuk pengajuan.'
+          : `Verifikasi dokumen akun Anda ditolak. Alasan: ${cleanReason}`,
       action_url: '/user/dashboard',
       urgency: status === 'VERIFIED' ? 'LOW' : 'HIGH',
       email: {
         subject:
           status === 'VERIFIED'
-            ? 'Akun Eksternal Terverifikasi (KYC Disetujui)'
-            : 'Verifikasi Akun Eksternal Ditolak',
+            ? 'Akun Baruga Reserve Terverifikasi (KYC Disetujui)'
+            : 'Verifikasi Identitas Akun Ditolak',
         headline:
           status === 'VERIFIED'
             ? 'Identitas Akun Anda Telah Diverifikasi'
             : 'Verifikasi Dokumen Identitas Ditolak',
-        badgeText: status === 'VERIFIED' ? 'KYC TERVERIFIKASI' : 'KYC DITOLAK',
+        badgeText: status === 'VERIFIED' ? 'TERVERIFIKASI' : 'DITOLAK · PERLU PERBAIKAN',
         badgeTone: status === 'VERIFIED' ? 'emerald' : 'red',
         ctaLabel: 'Buka Ruang Kerja Saya',
         details: cleanReason ? [{ label: 'Alasan Penolakan', value: cleanReason }] : undefined,
@@ -161,5 +161,138 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
     res.status(200).json({ message: `Status KYC akun berhasil diperbarui menjadi ${status}.`, data: { id: user.id, kyc_status: user.kyc_status } });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+};
+
+// POST /api/users/kyc/resubmit (Resubmit rejected/pending KYC document by account owner)
+export const resubmitKyc = async (req: Request, res: Response): Promise<void> => {
+  const cleanupNewFile = () => {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  };
+
+  try {
+    const authUser = (req as any).user;
+    if (!authUser?.id) {
+      cleanupNewFile();
+      res.status(401).json({ error: 'Sesi tidak ditemukan.' });
+      return;
+    }
+
+    const storedFilename = req.file ? path.basename(req.file.filename) : '';
+    if (!storedFilename) {
+      res.status(400).json({ error: 'Dokumen identitas pengganti (PDF/JPG/PNG) wajib diunggah.' });
+      return;
+    }
+
+    const existing = await prisma.users.findUnique({
+      where: { id: authUser.id },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        department_or_faculty: true,
+        kyc_status: true,
+        identity_doc_url: true,
+      },
+    });
+
+    if (!existing) {
+      cleanupNewFile();
+      res.status(404).json({ error: 'Akun tidak ditemukan.' });
+      return;
+    }
+
+    if (existing.kyc_status === KycStatus.VERIFIED) {
+      cleanupNewFile();
+      res.status(400).json({ error: 'Akun Anda sudah berstatus Terverifikasi.' });
+      return;
+    }
+
+    const nextName =
+      typeof req.body?.name === 'string' && req.body.name.trim()
+        ? req.body.name.trim()
+        : existing.name;
+    const nextDept =
+      typeof req.body?.department_or_faculty === 'string' && req.body.department_or_faculty.trim()
+        ? req.body.department_or_faculty.trim()
+        : existing.department_or_faculty;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const user = await tx.users.update({
+        where: { id: existing.id },
+        data: {
+          name: nextName,
+          department_or_faculty: nextDept,
+          identity_doc_url: storedFilename,
+          kyc_status: KycStatus.PENDING,
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          department_or_faculty: true,
+          kyc_status: true,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorId: existing.id,
+        action: 'RESUBMIT_KYC',
+        targetEntity: 'User',
+        targetId: existing.id,
+        oldValue: { kyc_status: existing.kyc_status },
+        newValue: { kyc_status: KycStatus.PENDING, name: nextName, department_or_faculty: nextDept },
+        req,
+      });
+
+      return user;
+    });
+
+    if (existing.identity_doc_url && existing.identity_doc_url !== storedFilename) {
+      const oldFilePath = path.join(PRIVATE_KYC_DIR, path.basename(existing.identity_doc_url));
+      if (fs.existsSync(oldFilePath)) {
+        try {
+          fs.unlinkSync(oldFilePath);
+        } catch {
+          // non-blocking old file cleanup
+        }
+      }
+    }
+
+    await createNotification({
+      role_target: 'KASUBDIT',
+      title: 'Pengajuan Ulang Dokumen Identitas (KYC)',
+      message: `${updated.name} (${updated.department_or_faculty || updated.role}) mengunggah ulang dokumen verifikasi identitas.`,
+      action_url: '/admin?view=kyc',
+      urgency: 'MEDIUM',
+      email: {
+        subject: `Pengajuan Ulang Dokumen Identitas (${updated.name})`,
+        headline: 'Pengguna Mengunggah Ulang Dokumen Identitas KYC',
+        badgeText: 'KYC PERBAIKAN',
+        badgeTone: 'amber',
+        ctaLabel: 'Tinjau Dokumen Identitas',
+        details: [
+          { label: 'Nama', value: updated.name },
+          { label: 'Asal Instansi / Unit', value: updated.department_or_faculty || '-' },
+          { label: 'Email', value: updated.email },
+        ],
+      },
+    });
+
+    res.status(200).json({
+      message: 'Dokumen identitas berhasil diunggah ulang dan menunggu verifikasi Kasubdit.',
+      data: updated,
+    });
+  } catch (error: any) {
+    cleanupNewFile();
+    res.status(500).json({ error: error.message || 'Gagal mengunggah ulang dokumen identitas.' });
   }
 };

@@ -8,6 +8,7 @@ import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/ur
 import BookingDocReviewModal, { ReviewDocTab } from '@/components/BookingDocReviewModal';
 import PermitPreviewModal, { IssuedDocTab } from '@/components/PermitPreviewModal';
 import { buildUserToAdminWaMessage, buildWaUrl } from '../../../utils/whatsappHelper';
+import { getApplicantRoleConfig } from '@/utils/applicantRoles';
 
 type StatusFilter = 'all' | 'pending_group' | 'approved' | 'issues' | 'draft';
 
@@ -56,10 +57,14 @@ function formatWitaTime(isoOrDate?: string | null): string {
 }
 
 export default function UserDashboard() {
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, refreshUser } = useAuth();
   const router = useRouter();
   const [bookings, setBookings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [kycModalOpen, setKycModalOpen] = useState(false);
+  const [kycFile, setKycFile] = useState<File | null>(null);
+  const [kycDepartment, setKycDepartment] = useState('');
+  const [submittingKyc, setSubmittingKyc] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
     const q = getQueryParam('status') as StatusFilter | null;
@@ -157,8 +162,52 @@ export default function UserDashboard() {
   }, [fetchBookings]);
 
   const canCreateBooking =
-    ['mahasiswa', 'fakultas', 'internal_institusi'].includes(user?.role || '') ||
-    (user?.role === 'umum_komersial' && user?.kyc_status === 'VERIFIED');
+    ['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '') &&
+    (user?.kyc_status === 'VERIFIED' || (user?.role !== 'umum_komersial' && user?.kyc_status === 'NONE'));
+
+  const roleConfig = getApplicantRoleConfig(user?.role);
+
+  const handleOpenKycResubmit = () => {
+    setKycDepartment(user?.department_or_faculty || '');
+    setKycFile(null);
+    setKycModalOpen(true);
+  };
+
+  const handleSubmitKycResubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kycFile) {
+      showToast('Pilih berkas dokumen identitas terlebih dahulu.', 'error');
+      return;
+    }
+    if (kycFile.size > 5 * 1024 * 1024) {
+      showToast('Ukuran dokumen identitas maksimal 5 MB.', 'error');
+      return;
+    }
+    setSubmittingKyc(true);
+    try {
+      const payload = new FormData();
+      payload.append('file', kycFile);
+      if (kycDepartment.trim()) {
+        payload.append('department_or_faculty', kycDepartment.trim());
+      }
+      const res = await fetch(apiUrl('/api/users/kyc/resubmit'), {
+        method: 'POST',
+        body: payload,
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        await refreshUser();
+        setKycModalOpen(false);
+        showToast(data.message || 'Dokumen identitas berhasil diunggah ulang.');
+      } else {
+        showToast(data.error || 'Gagal mengunggah ulang dokumen.', 'error');
+      }
+    } catch {
+      showToast('Terjadi kesalahan jaringan saat mengunggah dokumen.', 'error');
+    }
+    setSubmittingKyc(false);
+  };
 
   const counts = useMemo(() => {
     return {
@@ -359,8 +408,8 @@ export default function UserDashboard() {
         )}
       </div>
 
-      {/* KYC Status Banner (for Public/External Users) */}
-      {user?.role === 'umum_komersial' && (
+      {/* KYC Status Banner (for self-registered users & external entities) */}
+      {user?.kyc_status && user.kyc_status !== 'NONE' && (
         <div
           className={`mb-6 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
             user.kyc_status === 'VERIFIED'
@@ -371,21 +420,35 @@ export default function UserDashboard() {
           }`}
         >
           <div>
-            <div className="font-semibold text-sm">
-              {user.kyc_status === 'VERIFIED'
-                ? 'Identitas Terverifikasi (KYC VERIFIED)'
-                : user.kyc_status === 'REJECTED'
-                  ? 'Verifikasi Identitas Ditolak (KYC REJECTED)'
-                  : `Menunggu Verifikasi Identitas (KYC ${user.kyc_status})`}
+            <div className="font-semibold text-sm flex flex-wrap items-center gap-2">
+              <span>
+                {user.kyc_status === 'VERIFIED'
+                  ? 'Identitas Terverifikasi (KYC VERIFIED)'
+                  : user.kyc_status === 'REJECTED'
+                    ? 'Verifikasi Identitas Ditolak (KYC REJECTED)'
+                    : `Menunggu Verifikasi Identitas (KYC ${user.kyc_status})`}
+              </span>
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-900/60 border border-current/25">
+                {roleConfig.shortLabel}
+              </span>
             </div>
             <p className="text-xs opacity-85 mt-1">
               {user.kyc_status === 'VERIFIED'
-                ? 'Dokumen legalitas Anda telah disetujui Kasubdit. Anda sudah dapat mengajukan pemesanan fasilitas.'
+                ? 'Dokumen identitas Anda telah disetujui Kasubdit. Anda sudah dapat mengajukan pemesanan fasilitas.'
                 : user.kyc_status === 'REJECTED'
-                  ? 'Dokumen KTP/NIB Anda ditolak oleh Kasubdit. Silakan hubungi pengelola/Kasubdit untuk klarifikasi.'
-                  : 'Dokumen KTP/NIB Anda sedang ditinjau Kasubdit. Fitur pengajuan booking akan terbuka otomatis setelah diverifikasi.'}
+                  ? 'Dokumen identitas Anda ditolak oleh Kasubdit. Unggah ulang dokumen perbaikan agar akun dapat diverifikasi.'
+                  : 'Dokumen identitas Anda sedang ditinjau Kasubdit. Fitur pengajuan booking akan terbuka otomatis setelah diverifikasi.'}
             </p>
           </div>
+          {user.kyc_status === 'REJECTED' && (
+            <button
+              type="button"
+              onClick={handleOpenKycResubmit}
+              className="shrink-0 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-colors shadow-lg shadow-red-600/20"
+            >
+              📤 Unggah Ulang Dokumen Identitas
+            </button>
+          )}
         </div>
       )}
 
@@ -1126,6 +1189,78 @@ export default function UserDashboard() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {kycModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <form
+            onSubmit={handleSubmitKycResubmit}
+            className="glass-card max-w-md w-full rounded-2xl p-6 border border-slate-700 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">Unggah Ulang Dokumen Identitas</h3>
+                <p className="text-xs text-slate-400 mt-0.5">{roleConfig.label}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKycModalOpen(false)}
+                className="text-slate-400 hover:text-white px-2 py-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                {roleConfig.deptLabel}
+              </label>
+              <input
+                type="text"
+                placeholder={roleConfig.deptPlaceholder}
+                value={kycDepartment}
+                onChange={(e) => setKycDepartment(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                {roleConfig.docLabel}
+              </label>
+              <div className="relative border-2 border-dashed border-slate-700 rounded-xl p-4 text-center hover:bg-slate-800/30 transition-colors">
+                <input
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  required
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  onChange={(e) => setKycFile(e.target.files ? e.target.files[0] : null)}
+                />
+                <span className="text-xs font-medium text-slate-200 block">
+                  {kycFile ? kycFile.name : 'Klik atau seret berkas pengganti'}
+                </span>
+                <span className="text-[11px] text-slate-500 mt-1 block">{roleConfig.docHint}</span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setKycModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={submittingKyc}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {submittingKyc ? 'Mengunggah...' : 'Kirim Ulang Dokumen'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

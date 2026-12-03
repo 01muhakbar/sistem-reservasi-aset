@@ -512,7 +512,7 @@ export default function AdminDashboard() {
           onClick={() => handleViewModeChange('kyc')}
           className={`px-4 py-2 rounded-lg font-medium transition-all ${viewMode === 'kyc' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
         >
-          Verifikasi Akun Eksternal
+          Verifikasi Akun &amp; KYC
           {pendingKycUsers.length > 0 && (
             <span className="ml-2 bg-red-500 text-white text-xs px-2 py-0.5 rounded-full">
               {pendingKycUsers.length}
@@ -534,9 +534,9 @@ export default function AdminDashboard() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-800/50 border-b border-slate-700">
-                  <th className="p-4 font-semibold text-slate-300">Nama Instansi / EO</th>
-                  <th className="p-4 font-semibold text-slate-300">Email & Tanggal Daftar</th>
-                  <th className="p-4 font-semibold text-slate-300">Dokumen Legalitas (KTP/NIB)</th>
+                  <th className="p-4 font-semibold text-slate-300">Pemohon &amp; Asal Unit</th>
+                  <th className="p-4 font-semibold text-slate-300">Email &amp; Tanggal Daftar</th>
+                  <th className="p-4 font-semibold text-slate-300">Dokumen Identitas (KTM/Karpeg/KTP/NIB)</th>
                   <th className="p-4 font-semibold text-slate-300">Aksi</th>
                 </tr>
               </thead>
@@ -544,22 +544,27 @@ export default function AdminDashboard() {
                 {loadingKyc ? (
                   <tr>
                     <td colSpan={4} className="p-8 text-center text-slate-400">
-                      Memuat antrean verifikasi akun eksternal...
+                      Memuat antrean verifikasi akun pemohon...
                     </td>
                   </tr>
                 ) : pendingKycUsers.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="p-8 text-center text-slate-500">
-                      Tidak ada akun eksternal yang menunggu verifikasi.
+                      Tidak ada akun pemohon yang menunggu verifikasi.
                     </td>
                   </tr>
                 ) : (
                   pendingKycUsers.map((u) => (
                     <tr key={u.id} className="hover:bg-slate-800/30 transition-colors">
                       <td className="p-4">
-                        <p className="font-semibold text-white">{u.name}</p>
-                        <p className="text-xs text-slate-400 mt-0.5">
-                          {u.department_or_faculty || getRoleDisplayLabel(u.role)}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-semibold text-white">{u.name}</p>
+                          <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                            {getRoleDisplayLabel(u.role)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1">
+                          {u.department_or_faculty || '-'}
                         </p>
                       </td>
                       <td className="p-4 text-slate-300 text-sm">

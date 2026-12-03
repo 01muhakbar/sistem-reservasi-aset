@@ -24,7 +24,11 @@ export const requireVerifiedKYC = async (req: Request, res: Response, next: Next
       return;
     }
 
-    if (user.role === 'umum_komersial' && user.kyc_status !== 'VERIFIED') {
+    if (
+      user.kyc_status === 'PENDING' ||
+      user.kyc_status === 'REJECTED' ||
+      (user.role === 'umum_komersial' && user.kyc_status !== 'VERIFIED')
+    ) {
       res.status(403).json({
         code: 'KYC_REQUIRED',
         error: `Akses ditolak. Status verifikasi identitas Anda saat ini: ${user.kyc_status}.`,

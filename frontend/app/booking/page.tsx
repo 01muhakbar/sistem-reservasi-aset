@@ -641,9 +641,12 @@ export default function BookingPage() {
     setFormData({ ...formData, whatsappNumber: val });
   };
 
-  const isUnverifiedExternal = user?.role === 'umum_komersial' && user?.kyc_status !== 'VERIFIED';
+  const isUnverifiedAccount =
+    user?.kyc_status === 'PENDING' ||
+    user?.kyc_status === 'REJECTED' ||
+    (user?.role === 'umum_komersial' && user?.kyc_status !== 'VERIFIED');
 
-  if (isAuthenticated && isUnverifiedExternal) {
+  if (isAuthenticated && isUnverifiedAccount) {
     const isRejected = user?.kyc_status === 'REJECTED';
     return (
       <div className="max-w-2xl mx-auto px-4 py-16">
@@ -661,8 +664,8 @@ export default function BookingPage() {
           </h1>
           <p className="text-slate-400 text-sm leading-relaxed mb-8">
             {isRejected
-              ? 'Pengajuan verifikasi dokumen KTP/NIB Anda ditolak oleh Kasubdit sehingga Anda belum dapat mengajukan pemesanan fasilitas.'
-              : 'Akun eksternal Anda sedang dalam proses peninjauan dokumen KTP/NIB oleh Kasubdit. Anda baru dapat mengajukan pemesanan setelah status verifikasi menjadi VERIFIED.'}
+              ? 'Pengajuan verifikasi dokumen identitas Anda ditolak oleh Kasubdit. Silakan unggah ulang dokumen identitas perbaikan melalui Ruang Kerja Saya sebelum mengajukan pemesanan.'
+              : 'Akun Anda sedang dalam proses peninjauan dokumen identitas oleh Kasubdit. Anda baru dapat mengajukan pemesanan setelah status verifikasi menjadi VERIFIED.'}
           </p>
           <button
             type="button"
