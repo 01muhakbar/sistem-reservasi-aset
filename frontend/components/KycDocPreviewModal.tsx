@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { apiUrl } from '@/utils/api';
+import { getApplicantRoleConfig } from '@/utils/applicantRoles';
 
 const PDFViewer = dynamic(() => import('./PDFViewer'), {
   ssr: false,
@@ -18,6 +19,7 @@ export interface KycUserItem {
   email: string;
   role?: string;
   department_or_faculty?: string | null;
+  kyc_status?: string;
   identity_doc_url?: string | null;
   identity_doc_type?: 'pdf' | 'image' | null;
   created_at?: string;
@@ -117,21 +119,41 @@ export default function KycDocPreviewModal({
 
   if (!user) return null;
 
+  const roleConfig = getApplicantRoleConfig(user.role);
+  const statusBadgeClass =
+    user.kyc_status === 'VERIFIED'
+      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+      : user.kyc_status === 'REJECTED'
+        ? 'bg-red-500/20 text-red-300 border-red-500/30'
+        : 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300">
       <div className="glass-card max-w-3xl w-full max-h-[90vh] rounded-2xl overflow-hidden flex flex-col relative animate-in zoom-in-95 duration-300 border border-slate-700/60">
         {/* Header */}
         <div className="p-5 sm:p-6 border-b border-slate-700/50 flex justify-between items-start gap-4 bg-slate-900/60">
-          <div className="min-w-0">
-            <h3 className="text-lg sm:text-xl font-bold text-white mb-1">
-              Tinjauan Dokumen Legalitas Akun Eksternal
-            </h3>
-            <p className="text-sm text-slate-300 truncate">
-              {user.name} <span className="text-slate-500">({user.email})</span>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-lg sm:text-xl font-bold text-white">
+                Tinjauan Verifikasi Akun Pemohon
+              </h3>
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                {roleConfig.label}
+              </span>
+              {user.kyc_status && (
+                <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${statusBadgeClass}`}>
+                  {user.kyc_status}
+                </span>
+              )}
+            </div>
+            <p className="text-sm text-slate-200 truncate">
+              <span className="text-slate-400">{roleConfig.nameLabel}:</span> <strong>{user.name}</strong>{' '}
+              <span className="text-slate-500">({user.email})</span>
             </p>
-            {user.department_or_faculty && (
-              <p className="text-xs text-slate-400 mt-0.5">Instansi/EO: {user.department_or_faculty}</p>
-            )}
+            <p className="text-xs text-slate-300">
+              <span className="text-slate-400">{roleConfig.deptLabel}:</span>{' '}
+              {user.department_or_faculty || '-'}
+            </p>
           </div>
           <button
             type="button"
@@ -150,8 +172,8 @@ export default function KycDocPreviewModal({
           <div className="w-full h-[55vh] bg-slate-900 rounded-xl shadow-2xl overflow-hidden relative border border-slate-700 flex flex-col">
             {user.identity_doc_url ? (
               <>
-                <div className="bg-slate-800/90 border-b border-slate-700 p-3 flex justify-between items-center text-xs sm:text-sm">
-                  <span className="font-medium text-slate-200">Dokumen Identitas / KTP / NIB</span>
+                <div className="bg-slate-800/90 border-b border-slate-700 p-3 flex flex-wrap justify-between items-center gap-2 text-xs sm:text-sm">
+                  <span className="font-medium text-slate-200">{roleConfig.docLabel}</span>
                   <a
                     href={apiUrl(user.identity_doc_url)}
                     target="_blank"
@@ -202,22 +224,26 @@ export default function KycDocPreviewModal({
           >
             Tutup
           </button>
-          <button
-            type="button"
-            disabled={processing}
-            onClick={() => onRequestReject(user)}
-            className="px-4 py-2 rounded-xl text-sm font-medium bg-red-500/15 text-red-400 hover:bg-red-500 hover:text-white border border-red-500/30 transition-colors disabled:opacity-50"
-          >
-            Tolak Akun
-          </button>
-          <button
-            type="button"
-            disabled={processing}
-            onClick={() => onVerify(user.id)}
-            className="px-5 py-2 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 transition-colors disabled:opacity-50"
-          >
-            {processing ? 'Memproses...' : 'Verifikasi Akun'}
-          </button>
+          {user.kyc_status !== 'REJECTED' && (
+            <button
+              type="button"
+              disabled={processing}
+              onClick={() => onRequestReject(user)}
+              className="px-4 py-2 rounded-xl text-sm font-medium bg-red-500/15 text-red-400 hover:bg-red-500 hover:text-white border border-red-500/30 transition-colors disabled:opacity-50"
+            >
+              Tolak Akun
+            </button>
+          )}
+          {user.kyc_status !== 'VERIFIED' && (
+            <button
+              type="button"
+              disabled={processing}
+              onClick={() => onVerify(user.id)}
+              className="px-5 py-2 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 transition-colors disabled:opacity-50"
+            >
+              {processing ? 'Memproses...' : 'Verifikasi Akun'}
+            </button>
+          )}
         </div>
       </div>
     </div>

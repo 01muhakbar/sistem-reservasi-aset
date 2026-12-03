@@ -8,23 +8,38 @@ import { createNotification } from '../services/notification.service';
 
 const prisma = new PrismaClient();
 
-// Get Users with PENDING KYC
+// Get Users for KYC Review (supports ?status=PENDING|VERIFIED|REJECTED|ALL, defaults to PENDING)
 export const getPendingKycUsers = async (req: Request, res: Response): Promise<void> => {
   try {
-    const users = await prisma.users.findMany({
-      where: { kyc_status: KycStatus.PENDING },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        department_or_faculty: true,
-        kyc_status: true,
-        identity_doc_url: true,
-        created_at: true,
-      },
-      orderBy: { created_at: 'desc' },
-    });
+    const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : 'PENDING';
+    const statusFilter =
+      rawStatus === 'ALL'
+        ? { in: [KycStatus.PENDING, KycStatus.VERIFIED, KycStatus.REJECTED] }
+        : rawStatus === 'VERIFIED'
+          ? KycStatus.VERIFIED
+          : rawStatus === 'REJECTED'
+            ? KycStatus.REJECTED
+            : KycStatus.PENDING;
+
+    const [users, pendingCount, verifiedCount, rejectedCount] = await Promise.all([
+      prisma.users.findMany({
+        where: { kyc_status: statusFilter },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          department_or_faculty: true,
+          kyc_status: true,
+          identity_doc_url: true,
+          created_at: true,
+        },
+        orderBy: { created_at: 'desc' },
+      }),
+      prisma.users.count({ where: { kyc_status: KycStatus.PENDING } }),
+      prisma.users.count({ where: { kyc_status: KycStatus.VERIFIED } }),
+      prisma.users.count({ where: { kyc_status: KycStatus.REJECTED } }),
+    ]);
 
     const sanitizedUsers = users.map((user) => ({
       ...user,
@@ -36,7 +51,14 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
       identity_doc_url: user.identity_doc_url ? `/api/kyc/documents/${user.id}` : null,
     }));
 
-    res.status(200).json({ data: sanitizedUsers });
+    res.status(200).json({
+      data: sanitizedUsers,
+      summary: {
+        pending: pendingCount,
+        verified: verifiedCount,
+        rejected: rejectedCount,
+      },
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
