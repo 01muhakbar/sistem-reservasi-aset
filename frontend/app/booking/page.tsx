@@ -89,6 +89,7 @@ export default function BookingPage() {
   const router = useRouter();
   const reschedule_id = getQueryParam('reschedule_id');
   const draft_id = getQueryParam('draft_id');
+  const clone_id = getQueryParam('clone_id');
 
   const [venues, setVenues] = useState<VenueItem[]>([]);
   const [selectedVenueId, setSelectedVenueId] = useState<string>('');
@@ -247,9 +248,9 @@ export default function BookingPage() {
       })
       .finally(() => setLoadingSop(false));
 
-    // Pre-fill existing server draft or reschedule target
-    if (reschedule_id || draft_id) {
-      const targetId = reschedule_id || draft_id;
+    // Pre-fill existing server draft, reschedule target, or cloned booking
+    if (reschedule_id || draft_id || clone_id) {
+      const targetId = reschedule_id || draft_id || clone_id;
       fetch(apiUrl('/api/bookings/my-bookings'), { credentials: 'include' })
         .then((res) => res.json())
         .then((data) => {
@@ -259,9 +260,10 @@ export default function BookingPage() {
             return;
           }
 
+          const todayStr = toDateStr(new Date());
           const mainSchedules = (target.schedules || []).filter((s: any) => s.usage_type === 'main_event_fullday');
           const gladiSchedule = (target.schedules || []).find((s: any) => s.usage_type === 'gladi_timeslot');
-          const firstVenueId = mainSchedules[0]?.venue_id;
+          const firstVenueId = mainSchedules[0]?.venue_id || target.schedules?.[0]?.venue_id;
           if (firstVenueId) setSelectedVenueId(firstVenueId);
 
           if (target.event_start_date || mainSchedules[0]?.start_time) {
@@ -269,10 +271,12 @@ export default function BookingPage() {
             const eStr = getWitaDateStrFromIso(
               target.event_end_date || mainSchedules[mainSchedules.length - 1]?.end_time || target.event_start_date
             );
-            const sLocal = sStr ? parseDateStrToLocalDate(sStr) : null;
-            const eLocal = eStr ? parseDateStrToLocalDate(eStr) : sLocal;
-            if (sLocal) {
-              setDateRange([sLocal, eLocal]);
+            if (!clone_id || (sStr && sStr >= todayStr)) {
+              const sLocal = sStr ? parseDateStrToLocalDate(sStr) : null;
+              const eLocal = eStr ? parseDateStrToLocalDate(eStr) : sLocal;
+              if (sLocal) {
+                setDateRange([sLocal, eLocal]);
+              }
             }
           }
 
@@ -280,12 +284,17 @@ export default function BookingPage() {
           let prefilledRehearsalStart = '13:00';
           let prefilledRehearsalEnd = '15:00';
           if (gladiSchedule) {
-            setUseGladi(true);
-            prefilledRehearsalDate = getWitaDateStrFromIso(gladiSchedule.start_time) || '';
             const gs = new Date(new Date(gladiSchedule.start_time).getTime() + 8 * 60 * 60 * 1000);
             const ge = new Date(new Date(gladiSchedule.end_time).getTime() + 8 * 60 * 60 * 1000);
-            prefilledRehearsalStart = `${String(gs.getUTCHours()).padStart(2, '0')}:${String(gs.getUTCMinutes()).padStart(2, '0')}`;
-            prefilledRehearsalEnd = `${String(ge.getUTCHours()).padStart(2, '0')}:${String(ge.getUTCMinutes()).padStart(2, '0')}`;
+            const gDate = getWitaDateStrFromIso(gladiSchedule.start_time) || '';
+            const rawStart = `${String(gs.getUTCHours()).padStart(2, '0')}:${String(gs.getUTCMinutes()).padStart(2, '0')}`;
+            const rawEnd = `${String(ge.getUTCHours()).padStart(2, '0')}:${String(ge.getUTCMinutes()).padStart(2, '0')}`;
+            if (!clone_id || gDate >= todayStr) {
+              setUseGladi(true);
+              prefilledRehearsalDate = clone_id && gDate < todayStr ? '' : gDate;
+              prefilledRehearsalStart = rawStart >= GLADI_MIN_START && rawStart < GLADI_MAX_END ? rawStart : '13:00';
+              prefilledRehearsalEnd = rawEnd > prefilledRehearsalStart && rawEnd <= GLADI_MAX_END ? rawEnd : '15:00';
+            }
           }
 
           setFormData((prev) => ({
@@ -495,7 +504,7 @@ export default function BookingPage() {
     };
 
     void restoreLocalDraft();
-  }, [isAuthenticated, router, reschedule_id, draft_id, draftStorageKey, showToast]);
+  }, [isAuthenticated, router, reschedule_id, draft_id, clone_id, draftStorageKey, showToast]);
 
   // Load availability whenever selected venue changes
   const fetchAvailability = useCallback((venueId: string) => {

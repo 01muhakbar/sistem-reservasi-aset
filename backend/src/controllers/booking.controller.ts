@@ -1211,6 +1211,49 @@ export const revokeBooking = async (req: Request, res: Response): Promise<void> 
   }
 };
 
+function evaluateClientCancelPolicy(booking: {
+  status: string;
+  booking_code: string;
+  event_start_date?: Date | string | null;
+  schedules?: Array<{ bap_status?: string; start_time: Date | string }>;
+}): { can_cancel: boolean; cancel_block_reason: string | null } {
+  if (booking.status === 'pending' || booking.status === 'pending_reschedule') {
+    return { can_cancel: true, cancel_block_reason: null };
+  }
+  if (booking.status === 'approved') {
+    if (booking.booking_code.startsWith('VIP-')) {
+      return { can_cancel: false, cancel_block_reason: 'Agenda institusi dikelola melalui Kasubdit.' };
+    }
+    const hasStartedBap = (booking.schedules || []).some(
+      (s) => s.bap_status === 'IN_PROGRESS' || s.bap_status === 'COMPLETED'
+    );
+    if (hasStartedBap) {
+      return {
+        can_cancel: false,
+        cancel_block_reason: 'Pengajuan yang sudah masuk tahap inspeksi/BAP tidak dapat dibatalkan.',
+      };
+    }
+    const nowMs = Date.now();
+    const earliestMs =
+      booking.schedules && booking.schedules.length > 0
+        ? Math.min(...booking.schedules.map((s) => new Date(s.start_time).getTime()))
+        : booking.event_start_date
+          ? new Date(booking.event_start_date).getTime()
+          : Number.MAX_SAFE_INTEGER;
+    if (earliestMs <= nowMs) {
+      return {
+        can_cancel: false,
+        cancel_block_reason: 'Jadwal yang sudah berlangsung/berakhir tidak dapat dibatalkan.',
+      };
+    }
+    return { can_cancel: true, cancel_block_reason: null };
+  }
+  return {
+    can_cancel: false,
+    cancel_block_reason: `Status ${booking.status} tidak dapat dibatalkan.`,
+  };
+}
+
 // GET My Bookings (For User Dashboard)
 export const getMyBookings = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -1223,19 +1266,63 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
             id: true,
             venue_id: true,
             venue: { select: { id: true, name: true } },
+            status: true,
             bap_status: true,
+            bap_token: true,
+            bap_signed_at: true,
             usage_type: true,
             start_time: true,
             end_time: true,
             expires_at: true,
           },
+          orderBy: { start_time: 'asc' },
         },
-        vendors: true
+        vendors: true,
+        inventories: {
+          include: {
+            inventory: {
+              select: { id: true, item_name: true, unit: true, category: true },
+            },
+          },
+        },
+        inspectionReport: {
+          select: {
+            id: true,
+            cleanliness_status: true,
+            facility_damage_details: true,
+            created_at: true,
+          },
+        },
+        activityLogs: {
+          include: {
+            actor: { select: { name: true, role: true } },
+          },
+          orderBy: { timestamp: 'desc' },
+        },
       },
       orderBy: { created_at: 'desc' }
     });
 
-    res.status(200).json({ message: 'Berhasil.', data: bookings.map(mapBookingDocumentUrls) });
+    const enriched = bookings.map((b) => {
+      const mapped = mapBookingDocumentUrls(b);
+      const cancelPolicy = evaluateClientCancelPolicy(b);
+      const deletePolicy = evaluateBookingDeletePolicy(b);
+      const safeSchedules = mapped.schedules.map((s) => ({
+        ...s,
+        bap_token:
+          s.bap_status === 'IN_PROGRESS' || s.bap_status === 'COMPLETED' ? s.bap_token : null,
+      }));
+      return {
+        ...mapped,
+        schedules: safeSchedules,
+        can_cancel: cancelPolicy.can_cancel,
+        cancel_block_reason: cancelPolicy.cancel_block_reason,
+        can_delete: deletePolicy.can_delete,
+        delete_block_reason: deletePolicy.delete_block_reason,
+      };
+    });
+
+    res.status(200).json({ message: 'Berhasil.', data: enriched });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -2412,6 +2499,175 @@ export const deleteBookingByKasubdit = async (req: Request, res: Response): Prom
 
     res.status(200).json({
       message: `Arsip pengajuan ${existing.booking_code} berhasil dihapus permanen dan dicatat ke Audit Log.`,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal menghapus pengajuan.' });
+  }
+};
+
+// PUT /api/bookings/:id/cancel - Client cancels pending / pending_reschedule / pre-event approved booking
+export const cancelMyBooking = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+
+    const existing = await prisma.bookings.findUnique({
+      where: { id },
+      include: {
+        user: { select: { name: true, email: true } },
+        schedules: { select: { id: true, bap_status: true, start_time: true } },
+      },
+    });
+
+    if (!existing) {
+      res.status(404).json({ error: 'Pengajuan tidak ditemukan.' });
+      return;
+    }
+
+    if (existing.user_id !== actorId) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin membatalkan pengajuan ini.' });
+      return;
+    }
+
+    const cancelPolicy = evaluateClientCancelPolicy(existing);
+    if (!cancelPolicy.can_cancel) {
+      res.status(400).json({
+        error: cancelPolicy.cancel_block_reason || 'Pengajuan ini tidak dapat dibatalkan.',
+      });
+      return;
+    }
+
+    const wasApproved = existing.status === 'approved';
+    const noteText = reason
+      ? `Dibatalkan oleh pemohon. Alasan: ${reason}`
+      : 'Dibatalkan oleh pemohon melalui Ruang Kerja Saya.';
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const next = await tx.bookings.update({
+        where: { id },
+        data: {
+          status: 'canceled',
+          admin_notes: noteText,
+        },
+      });
+
+      await tx.schedules.updateMany({
+        where: { booking_id: id },
+        data: { status: 'released', expires_at: null },
+      });
+
+      await tx.activityLogs.create({
+        data: {
+          booking_id: id,
+          actor_id: actorId,
+          action_type: 'CANCELED_BY_USER',
+          details: noteText,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'CANCEL_BOOKING_BY_USER',
+        targetEntity: 'Booking',
+        targetId: id,
+        oldValue: { status: existing.status, booking_code: existing.booking_code },
+        newValue: { status: 'canceled', reason: reason || null },
+        req,
+      });
+
+      return next;
+    });
+
+    await createNotification({
+      role_target: 'KASUBDIT',
+      title: 'Pengajuan Dibatalkan Pemohon',
+      message: `${existing.user?.name || 'Pemohon'} membatalkan pengajuan ${existing.event_name} (${existing.booking_code}). Slot jadwal telah dilepas kembali.`,
+      action_url: '/admin?view=bookings&status=canceled',
+      urgency: wasApproved ? 'HIGH' : 'LOW',
+    });
+
+    if (wasApproved) {
+      await createNotification({
+        role_target: 'PENGELOLA',
+        title: 'Agenda Disetujui Dibatalkan Pemohon',
+        message: `Acara ${existing.event_name} (${existing.booking_code}) telah dibatalkan oleh pemohon. Persiapan operasional tidak diperlukan.`,
+        action_url: '/pengelola/dashboard?scope=annual',
+        urgency: 'HIGH',
+      });
+    }
+
+    res.status(200).json({
+      message: `Pengajuan ${existing.booking_code} berhasil dibatalkan dan jadwal telah dilepas.`,
+      data: updated,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Gagal membatalkan pengajuan.' });
+  }
+};
+
+// DELETE /api/bookings/:id/my-booking - Client deletes strictly draft, rejected, canceled, or un-BAP'd revoked archive
+export const deleteMyBooking = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const actorId = (req as any).user?.id;
+
+    const existing = await prisma.bookings.findUnique({
+      where: { id },
+      include: {
+        user: { select: { name: true, email: true, role: true } },
+        schedules: { select: { id: true, bap_status: true } },
+        inspectionReport: { select: { id: true } },
+      },
+    });
+
+    if (!existing) {
+      res.status(404).json({ error: 'Pengajuan tidak ditemukan.' });
+      return;
+    }
+
+    if (existing.user_id !== actorId) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin menghapus pengajuan ini.' });
+      return;
+    }
+
+    const policy = evaluateBookingDeletePolicy(existing);
+    if (!policy.can_delete) {
+      res.status(400).json({
+        error: policy.delete_block_reason || 'Status pengajuan ini tidak diizinkan untuk dihapus.',
+      });
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (existing.status !== 'draft') {
+        await recordAuditLog(tx, {
+          actorId,
+          action: 'DELETE_BOOKING_BY_USER',
+          targetEntity: 'Booking',
+          targetId: existing.id,
+          oldValue: {
+            booking_code: existing.booking_code,
+            nomor_surat: existing.nomor_surat,
+            event_name: existing.event_name,
+            status: existing.status,
+            requester_name: existing.user?.name || null,
+          },
+          newValue: { deleted: true },
+          req,
+        });
+      }
+
+      await tx.bookings.delete({ where: { id: existing.id } });
+    });
+
+    await deleteUnreferencedProposalDocs(prisma, [
+      existing.document_url,
+      existing.recommendation_letter_url,
+    ]);
+
+    res.status(200).json({
+      message: `Pengajuan ${existing.booking_code} berhasil dihapus.`,
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal menghapus pengajuan.' });

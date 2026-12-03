@@ -2092,6 +2092,8 @@ export default function ItAdminPage() {
                   'REVOKE_BOOKING',
                   'UPDATE_BOOKING_ADMIN',
                   'DELETE_BOOKING',
+                  'CANCEL_BOOKING_BY_USER',
+                  'DELETE_BOOKING_BY_USER',
                   'APPROVE_KYC',
                   'REJECT_KYC',
                   'RESUBMIT_KYC',
