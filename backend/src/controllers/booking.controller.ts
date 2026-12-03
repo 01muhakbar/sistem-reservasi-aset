@@ -21,6 +21,7 @@ import {
   isValidDateStr,
   isValidTimeStr,
   toWitaDate,
+  validateGladiTimeWindow,
 } from '../utils/scheduleTime';
 
 function isValidStoredDocRef(value: unknown): value is string {
@@ -2067,8 +2068,13 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       const rDateStr = extractWitaDateStr(rehearsal_date || rehearsal_start);
       const rStartTime = extractWitaTimeStr(rehearsal_start_time || rehearsal_start, '13:00');
       const rEndTime = extractWitaTimeStr(rehearsal_end_time || rehearsal_end, '15:00');
-      if (!rDateStr || !isValidTimeStr(rStartTime) || !isValidTimeStr(rEndTime) || rEndTime <= rStartTime) {
-        res.status(400).json({ error: 'Format atau rentang jam Gladi Resik pengganti tidak valid.' });
+      if (!rDateStr) {
+        res.status(400).json({ error: 'Format tanggal Gladi Resik pengganti tidak valid.' });
+        return;
+      }
+      const gladiTimeErr = validateGladiTimeWindow(rStartTime, rEndTime);
+      if (gladiTimeErr) {
+        res.status(400).json({ error: gladiTimeErr });
         return;
       }
       gladiStartObj = toWitaDate(rDateStr, rStartTime);

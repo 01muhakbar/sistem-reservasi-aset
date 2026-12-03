@@ -59,6 +59,31 @@ function enumerateDateStringsClient(startStr: string, endStr: string): string[] 
   return list;
 }
 
+const GLADI_MIN_START = '07:30';
+const GLADI_MAX_END = '16:00';
+const GLADI_TIME_SLOTS: string[] = (() => {
+  const slots: string[] = [];
+  for (let m = 7 * 60 + 30; m <= 16 * 60; m += 30) {
+    const hh = String(Math.floor(m / 60)).padStart(2, '0');
+    const mm = String(m % 60).padStart(2, '0');
+    slots.push(`${hh}:${mm}`);
+  }
+  return slots;
+})();
+
+function formatDateDisplayDdMmYyyy(dateStr?: string | null): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr || '-';
+  const [y, m, d] = dateStr.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function getWitaNowHHmm(): string {
+  const wita = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  const hh = String(wita.getUTCHours()).padStart(2, '0');
+  const mm = String(wita.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 export default function BookingPage() {
   const { user, isAuthenticated } = useAuth();
   const router = useRouter();
@@ -386,22 +411,96 @@ export default function BookingPage() {
 
   const startDateStr = startDate ? toDateStr(startDate) : '';
   const endDateStr = endDate ? toDateStr(endDate) : startDateStr;
+  const maxRehearsalDate = getMaxRehearsalDate();
+  const isGladiEligibleByMainDate = Boolean(maxRehearsalDate && maxRehearsalDate >= getTodayLocalDate());
+
+  const rehearsalBusyIntervals = useMemo(() => {
+    if (!formData.rehearsalDate || !/^\d{4}-\d{2}-\d{2}$/.test(formData.rehearsalDate)) return [];
+    const ownIgnoreId = bookingId || reschedule_id || '';
+    const dayStartMs = new Date(`${formData.rehearsalDate}T00:00:00+08:00`).getTime();
+    const dayEndMs = new Date(`${formData.rehearsalDate}T23:59:59+08:00`).getTime();
+    const intervals: Array<{ startMs: number; endMs: number }> = [];
+    for (const s of availabilitySchedules) {
+      if (ownIgnoreId && s.booking_id === ownIgnoreId) continue;
+      const bStart = new Date(s.start_time).getTime() - (s.setup_buffer_minutes || 0) * 60000;
+      const bEnd = new Date(s.end_time).getTime() + (s.teardown_buffer_minutes || 0) * 60000;
+      if (bStart <= dayEndMs && bEnd >= dayStartMs) {
+        intervals.push({ startMs: bStart, endMs: bEnd });
+      }
+    }
+    return intervals;
+  }, [availabilitySchedules, formData.rehearsalDate, bookingId, reschedule_id]);
+
+  const isGladiStartSlotBlocked = useCallback(
+    (slot: string): { blocked: boolean; reason: string } => {
+      if (!formData.rehearsalDate || !/^\d{4}-\d{2}-\d{2}$/.test(formData.rehearsalDate)) {
+        return { blocked: false, reason: '' };
+      }
+      if (formData.rehearsalDate === getTodayLocalDate() && slot <= getWitaNowHHmm()) {
+        return { blocked: true, reason: 'Waktu lewat' };
+      }
+      const slotStartMs = new Date(`${formData.rehearsalDate}T${slot}:00+08:00`).getTime();
+      const slotMinEndMs = slotStartMs + 30 * 60000;
+      const conflict = rehearsalBusyIntervals.some(
+        (iv) => slotStartMs < iv.endMs && slotMinEndMs > iv.startMs
+      );
+      if (conflict) {
+        return { blocked: true, reason: 'Terpakai / Buffer' };
+      }
+      return { blocked: false, reason: '' };
+    },
+    [formData.rehearsalDate, rehearsalBusyIntervals]
+  );
+
+  const isGladiEndSlotBlocked = useCallback(
+    (slot: string, startSlot: string): { blocked: boolean; reason: string } => {
+      if (slot <= startSlot) {
+        return { blocked: true, reason: 'Sebelum jam mulai' };
+      }
+      if (!formData.rehearsalDate || !/^\d{4}-\d{2}-\d{2}$/.test(formData.rehearsalDate)) {
+        return { blocked: false, reason: '' };
+      }
+      const startMs = new Date(`${formData.rehearsalDate}T${startSlot}:00+08:00`).getTime();
+      const endMs = new Date(`${formData.rehearsalDate}T${slot}:00+08:00`).getTime();
+      const conflict = rehearsalBusyIntervals.some((iv) => startMs < iv.endMs && endMs > iv.startMs);
+      if (conflict) {
+        return { blocked: true, reason: 'Terpakai / Buffer' };
+      }
+      return { blocked: false, reason: '' };
+    },
+    [formData.rehearsalDate, rehearsalBusyIntervals]
+  );
+
+  const effectiveUseGladi = useGladi && isGladiEligibleByMainDate;
 
   const isRehearsalDateInvalid = Boolean(
-    useGladi &&
+    effectiveUseGladi &&
       formData.rehearsalDate &&
       startDateStr &&
       (formData.rehearsalDate >= startDateStr || formData.rehearsalDate < getTodayLocalDate())
   );
-  const isRehearsalTimeInvalid = Boolean(
-    useGladi &&
+  const isRehearsalOutOfWindow = Boolean(
+    effectiveUseGladi &&
+      (!formData.rehearsalStartTime ||
+        !formData.rehearsalEndTime ||
+        formData.rehearsalStartTime < GLADI_MIN_START ||
+        formData.rehearsalEndTime > GLADI_MAX_END ||
+        formData.rehearsalEndTime <= formData.rehearsalStartTime)
+  );
+  const isRehearsalSlotConflicted = Boolean(
+    effectiveUseGladi &&
+      formData.rehearsalDate &&
       formData.rehearsalStartTime &&
       formData.rehearsalEndTime &&
-      formData.rehearsalEndTime <= formData.rehearsalStartTime
+      (isGladiStartSlotBlocked(formData.rehearsalStartTime).blocked ||
+        isGladiEndSlotBlocked(formData.rehearsalEndTime, formData.rehearsalStartTime).blocked)
   );
-  const isRehearsalBlockedDay = Boolean(useGladi && formData.rehearsalDate && blockedDateSet.has(formData.rehearsalDate));
+  const isRehearsalTimeInvalid = isRehearsalOutOfWindow || isRehearsalSlotConflicted;
+  const isRehearsalBlockedDay = Boolean(
+    effectiveUseGladi && formData.rehearsalDate && blockedDateSet.has(formData.rehearsalDate)
+  );
 
-  const isStep2Valid = useGladi
+  const isStep2Valid = effectiveUseGladi
     ? Boolean(
         formData.rehearsalDate &&
           formData.rehearsalStartTime &&
@@ -460,13 +559,29 @@ export default function BookingPage() {
   };
 
   const handleToggleGladi = (checked: boolean) => {
+    if (checked && !isGladiEligibleByMainDate) {
+      setUseGladi(false);
+      return;
+    }
     setUseGladi(checked);
     if (checked) {
       const hMinusOne = getSuggestedHMinusOne();
-      setFormData((prev) => ({
-        ...prev,
-        rehearsalDate: prev.rehearsalDate && prev.rehearsalDate < startDateStr ? prev.rehearsalDate : hMinusOne,
-      }));
+      setFormData((prev) => {
+        const safeStart =
+          prev.rehearsalStartTime >= GLADI_MIN_START && prev.rehearsalStartTime < GLADI_MAX_END
+            ? prev.rehearsalStartTime
+            : '13:00';
+        const safeEnd =
+          prev.rehearsalEndTime > safeStart && prev.rehearsalEndTime <= GLADI_MAX_END
+            ? prev.rehearsalEndTime
+            : '15:00';
+        return {
+          ...prev,
+          rehearsalDate: prev.rehearsalDate && prev.rehearsalDate < startDateStr ? prev.rehearsalDate : hMinusOne,
+          rehearsalStartTime: safeStart,
+          rehearsalEndTime: safeEnd,
+        };
+      });
     } else {
       setFormData((prev) => ({
         ...prev,
@@ -506,7 +621,7 @@ export default function BookingPage() {
         setIsSubmitting(false);
         return;
       }
-      if (useGladi && (!formData.rehearsalDate || !formData.rehearsalStartTime || !formData.rehearsalEndTime)) {
+      if (effectiveUseGladi && (!formData.rehearsalDate || !formData.rehearsalStartTime || !formData.rehearsalEndTime)) {
         showToast('Data jadwal gladi wajib diisi jika opsi diaktifkan.', 'error');
         setIsSubmitting(false);
         return;
@@ -522,10 +637,10 @@ export default function BookingPage() {
         main_event_end_date: endDateStr || startDateStr,
         actual_event_start: formData.actualEventStart,
         actual_event_end: formData.actualEventEnd,
-        rehearsal_venue_id: useGladi ? selectedVenueId : null,
-        rehearsal_date: useGladi ? formData.rehearsalDate : null,
-        rehearsal_start_time: useGladi ? formData.rehearsalStartTime : null,
-        rehearsal_end_time: useGladi ? formData.rehearsalEndTime : null,
+        rehearsal_venue_id: effectiveUseGladi ? selectedVenueId : null,
+        rehearsal_date: effectiveUseGladi ? formData.rehearsalDate : null,
+        rehearsal_start_time: effectiveUseGladi ? formData.rehearsalStartTime : null,
+        rehearsal_end_time: effectiveUseGladi ? formData.rehearsalEndTime : null,
         agreed_to_tos: true,
         is_sop_agreed: agreedToTOS,
         vendors: vendorPending ? [] : useExternalVendor ? vendors : [],
@@ -704,8 +819,8 @@ export default function BookingPage() {
       </div>
       <div>
         🎤 <span className="text-slate-400">Gladi Resik:</span>{' '}
-        {useGladi
-          ? `${formData.rehearsalDate || '-'} (${formData.rehearsalStartTime}–${formData.rehearsalEndTime} WITA)`
+        {effectiveUseGladi
+          ? `${formatDateDisplayDdMmYyyy(formData.rehearsalDate)} (${formData.rehearsalStartTime}–${formData.rehearsalEndTime} WITA)`
           : 'Tidak menggunakan Gladi Resik'}
       </div>
       <div>
@@ -1125,20 +1240,26 @@ export default function BookingPage() {
                   Jika membutuhkan hari persiapan/gladi sebelum Hari H ({startDate ? format(startDate, 'dd/MM/yyyy') : '-'}), aktifkan opsi di bawah ini. Tanggal harus minimal H-1 sebelum Hari H.
                 </p>
                 <div className="mt-3">
-                  <label className="flex items-center gap-2 cursor-pointer">
+                  <label className={`flex items-center gap-2 ${isGladiEligibleByMainDate ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
                     <input
                       type="checkbox"
-                      checked={useGladi}
+                      checked={useGladi && isGladiEligibleByMainDate}
+                      disabled={!isGladiEligibleByMainDate}
                       onChange={(e) => handleToggleGladi(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-700 text-blue-500 focus:ring-blue-500 bg-slate-800"
+                      className="w-4 h-4 rounded border-slate-700 text-blue-500 focus:ring-blue-500 bg-slate-800 disabled:opacity-50"
                     />
                     <span className="text-sm font-medium text-slate-200">Tambahkan Jadwal Gladi Resik (H-1)</span>
                   </label>
+                  {!isGladiEligibleByMainDate && (
+                    <p className="text-xs text-amber-300 mt-1.5">
+                      Gladi Resik (H-1) tidak tersedia karena Hari H dimulai hari ini ({startDate ? format(startDate, 'dd/MM/yyyy') : '-'}).
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
 
-            {useGladi && (
+            {useGladi && isGladiEligibleByMainDate && (
               <div className="space-y-5 animate-in fade-in slide-in-from-top-4 duration-500">
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -1149,7 +1270,7 @@ export default function BookingPage() {
                         onClick={() => setFormData({ ...formData, rehearsalDate: getSuggestedHMinusOne() })}
                         className="text-xs text-blue-400 hover:text-blue-300 underline"
                       >
-                        Otomatis pilih H-1 ({getSuggestedHMinusOne()})
+                        Otomatis pilih H-1 ({formatDateDisplayDdMmYyyy(getSuggestedHMinusOne())})
                       </button>
                     )}
                   </div>
@@ -1165,7 +1286,7 @@ export default function BookingPage() {
                   />
                   {isRehearsalDateInvalid && (
                     <p className="text-red-400 text-xs mt-1.5 font-medium">
-                      Tanggal Gladi Resik harus minimal H-1 sebelum Hari H ({startDateStr}) dan tidak boleh di masa lalu.
+                      Tanggal Gladi Resik harus minimal H-1 sebelum Hari H ({formatDateDisplayDdMmYyyy(startDateStr)}) dan tidak boleh di masa lalu.
                     </p>
                   )}
                   {!isRehearsalDateInvalid && isRehearsalBlockedDay && (
@@ -1175,31 +1296,87 @@ export default function BookingPage() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1">Jam Mulai (WITA)</label>
-                    <input
-                      type="time"
-                      className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-                      value={formData.rehearsalStartTime}
-                      onChange={(e) => setFormData({ ...formData, rehearsalStartTime: e.target.value })}
-                    />
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <span className="text-xs font-medium text-slate-300">
+                      Jam Operasional Gladi Resik: <strong className="text-blue-300">07:30 – 16:00 WITA</strong>
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Jam di luar rentang atau slot terpakai otomatis diblokir
+                    </span>
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1">Jam Selesai (WITA)</label>
-                    <input
-                      type="time"
-                      className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-                      value={formData.rehearsalEndTime}
-                      onChange={(e) => setFormData({ ...formData, rehearsalEndTime: e.target.value })}
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-300 mb-1">Jam Mulai (WITA)</label>
+                      <select
+                        className={`w-full bg-slate-900/70 border rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all ${
+                          isRehearsalTimeInvalid ? 'border-red-500/80' : 'border-slate-700'
+                        }`}
+                        value={formData.rehearsalStartTime}
+                        onChange={(e) => {
+                          const nextStart = e.target.value;
+                          const validEndSlots = GLADI_TIME_SLOTS.filter(
+                            (slot) => !isGladiEndSlotBlocked(slot, nextStart).blocked
+                          );
+                          const keepCurrentEnd =
+                            formData.rehearsalEndTime > nextStart &&
+                            formData.rehearsalEndTime <= GLADI_MAX_END &&
+                            !isGladiEndSlotBlocked(formData.rehearsalEndTime, nextStart).blocked;
+                          const nextEnd = keepCurrentEnd
+                            ? formData.rehearsalEndTime
+                            : validEndSlots[0] ||
+                              GLADI_TIME_SLOTS.find((slot) => slot > nextStart) ||
+                              GLADI_MAX_END;
+                          setFormData({
+                            ...formData,
+                            rehearsalStartTime: nextStart,
+                            rehearsalEndTime: nextEnd,
+                          });
+                        }}
+                      >
+                        {GLADI_TIME_SLOTS.slice(0, -1).map((slot) => {
+                          const st = isGladiStartSlotBlocked(slot);
+                          return (
+                            <option key={slot} value={slot} disabled={st.blocked}>
+                              {slot} WITA{st.blocked ? ` (${st.reason})` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-300 mb-1">Jam Selesai (WITA)</label>
+                      <select
+                        className={`w-full bg-slate-900/70 border rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all ${
+                          isRehearsalTimeInvalid ? 'border-red-500/80' : 'border-slate-700'
+                        }`}
+                        value={formData.rehearsalEndTime}
+                        onChange={(e) => setFormData({ ...formData, rehearsalEndTime: e.target.value })}
+                      >
+                        {GLADI_TIME_SLOTS.slice(1).map((slot) => {
+                          const st = isGladiEndSlotBlocked(slot, formData.rehearsalStartTime);
+                          return (
+                            <option key={slot} value={slot} disabled={st.blocked}>
+                              {slot} WITA{slot > formData.rehearsalStartTime && st.blocked ? ` (${st.reason})` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
                   </div>
                 </div>
-                {isRehearsalTimeInvalid && (
-                  <p className="text-red-400 text-xs font-medium">Jam selesai Gladi Resik harus lebih besar dari jam mulai.</p>
+                {isRehearsalOutOfWindow && (
+                  <p className="text-red-400 text-xs font-medium">
+                    Jam Gladi Resik wajib berada antara 07:30 – 16:00 WITA dan jam selesai harus lebih besar dari jam mulai.
+                  </p>
+                )}
+                {!isRehearsalOutOfWindow && isRehearsalSlotConflicted && (
+                  <p className="text-red-400 text-xs font-medium">
+                    Slot jam Gladi Resik yang dipilih bersinggungan dengan jadwal/jeda logistik yang sudah terdaftar pada tanggal tersebut. Silakan pilih slot jam lain.
+                  </p>
                 )}
 
-                {formData.rehearsalStartTime && formData.rehearsalEndTime && !isRehearsalTimeInvalid && (
+                {formData.rehearsalStartTime && formData.rehearsalEndTime && !isRehearsalTimeInvalid && !isRehearsalDateInvalid && !isRehearsalBlockedDay && (
                   <div className="bg-blue-500/10 border-l-4 border-blue-500 p-4 rounded-r-lg">
                     <p className="text-sm text-blue-200">
                       Anda memilih sesi Gladi jam <strong>{formData.rehearsalStartTime} – {formData.rehearsalEndTime} WITA</strong>.

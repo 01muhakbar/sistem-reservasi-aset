@@ -12,6 +12,7 @@ import {
   isValidDateStr,
   isValidTimeStr,
   toWitaDate,
+  validateGladiTimeWindow,
 } from '../utils/scheduleTime';
 
 const prisma = new PrismaClient();
@@ -358,16 +359,17 @@ export const lockSchedule = async (req: Request, res: Response): Promise<void> =
       const rStartTime = extractWitaTimeStr(rehearsal_start_time || rehearsal_start, '13:00');
       const rEndTime = extractWitaTimeStr(rehearsal_end_time || rehearsal_end, '15:00');
 
-      if (!rDateStr || !isValidTimeStr(rStartTime) || !isValidTimeStr(rEndTime)) {
-        res.status(400).json({ error: 'Format tanggal atau jam Gladi Resik tidak valid.' });
+      if (!rDateStr) {
+        res.status(400).json({ error: 'Format tanggal Gladi Resik tidak valid.' });
         return;
       }
       if (rDateStr < getTodayWitaDateStr()) {
         res.status(400).json({ error: 'Tanggal Gladi Resik tidak boleh di masa lalu.' });
         return;
       }
-      if (rEndTime <= rStartTime) {
-        res.status(400).json({ error: 'Jam selesai Gladi Resik harus lebih besar dari jam mulai.' });
+      const gladiTimeErr = validateGladiTimeWindow(rStartTime, rEndTime);
+      if (gladiTimeErr) {
+        res.status(400).json({ error: gladiTimeErr });
         return;
       }
 

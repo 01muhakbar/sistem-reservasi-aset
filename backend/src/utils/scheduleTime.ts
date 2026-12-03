@@ -11,6 +11,22 @@ export function isValidTimeStr(value: string): boolean {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
+export const GLADI_MIN_START_TIME = '07:30';
+export const GLADI_MAX_END_TIME = '16:00';
+
+export function validateGladiTimeWindow(startTime: string, endTime: string): string | null {
+  if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) {
+    return 'Format jam Gladi Resik tidak valid.';
+  }
+  if (endTime <= startTime) {
+    return 'Jam selesai Gladi Resik harus lebih besar dari jam mulai.';
+  }
+  if (startTime < GLADI_MIN_START_TIME || endTime > GLADI_MAX_END_TIME) {
+    return `Jam Gladi Resik wajib berada dalam jam operasional ${GLADI_MIN_START_TIME}–${GLADI_MAX_END_TIME} WITA.`;
+  }
+  return null;
+}
+
 /**
  * Converts a YYYY-MM-DD calendar string and HH:mm clock time to an exact Asia/Makassar (+08:00) Date.
  */
