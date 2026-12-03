@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
@@ -8,7 +8,7 @@ import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { differenceInCalendarDays, format } from 'date-fns';
 import { apiUrl } from '@/utils/api';
-import { buildLoginRedirectUrl, getQueryParam } from '@/utils/urlState';
+import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
 
 interface VenueItem {
   id: string;
@@ -134,7 +134,17 @@ export default function BookingPage() {
   // Timer TTL State
   const [timeLeft, setTimeLeft] = useState<number>(15 * 60);
 
-  // Toast State
+  // Toast & Local Draft Persistence State
+  const [hasRestoredLocalDraft, setHasRestoredLocalDraft] = useState(false);
+  const hydratedKeyRef = useRef<string | null>(null);
+  const draftStorageKey = user?.id ? `baruga_booking_draft_v1_${user.id}` : null;
+
+  const clearLocalDraftStorage = useCallback(() => {
+    if (typeof window !== 'undefined' && draftStorageKey) {
+      window.localStorage.removeItem(draftStorageKey);
+    }
+  }, [draftStorageKey]);
+
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'error' | 'info' }>({
     show: false,
     message: '',
@@ -144,6 +154,53 @@ export default function BookingPage() {
     setToast({ show: true, message, type });
     setTimeout(() => setToast((prev) => ({ ...prev, show: false })), 5000);
   }, []);
+
+  const resetFormToFresh = useCallback(
+    async (releaseServerDraft = true) => {
+      if (releaseServerDraft && bookingId) {
+        try {
+          await fetch(apiUrl(`/api/bookings/${bookingId}/draft`), {
+            method: 'DELETE',
+            credentials: 'include',
+          });
+        } catch {
+          // Best-effort draft lock cleanup
+        }
+      }
+      clearLocalDraftStorage();
+      setStep(0);
+      setAgreedToTOS(false);
+      setDateRange([null, null]);
+      setFormData({
+        eventName: '',
+        eventDescription: '',
+        whatsappNumber: '',
+        actualEventStart: '08:00',
+        actualEventEnd: '17:00',
+        rehearsalDate: '',
+        rehearsalStartTime: '13:00',
+        rehearsalEndTime: '15:00',
+        documentUrl: '',
+        fileName: '',
+      });
+      setUseGladi(false);
+      setUseExternalVendor(false);
+      setVendorPending(false);
+      setVendors([]);
+      setVendorSchedules([]);
+      setBookingId('');
+      setBookingCode('');
+      setFileToUpload(null);
+      setRecommendationFile(null);
+      setShowSuccessModal(false);
+      setHasRestoredLocalDraft(false);
+      setTimeLeft(15 * 60);
+      if (getQueryParam('draft_id')) {
+        setQueryParams({ draft_id: null });
+      }
+    },
+    [bookingId, clearLocalDraftStorage]
+  );
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -158,7 +215,9 @@ export default function BookingPage() {
         const list: VenueItem[] = data.data || [];
         if (list.length > 0) {
           setVenues(list);
-          setSelectedVenueId((prev) => prev || list[0].id);
+          setSelectedVenueId((prev) =>
+            prev && list.some((v) => v.id === prev) ? prev : list[0].id
+          );
         } else {
           return Promise.reject();
         }
@@ -188,14 +247,17 @@ export default function BookingPage() {
       })
       .finally(() => setLoadingSop(false));
 
-    // Pre-fill existing draft or reschedule target
+    // Pre-fill existing server draft or reschedule target
     if (reschedule_id || draft_id) {
       const targetId = reschedule_id || draft_id;
       fetch(apiUrl('/api/bookings/my-bookings'), { credentials: 'include' })
         .then((res) => res.json())
         .then((data) => {
           const target = data.data?.find((b: any) => b.id === targetId);
-          if (!target) return;
+          if (!target) {
+            hydratedKeyRef.current = draftStorageKey;
+            return;
+          }
 
           const mainSchedules = (target.schedules || []).filter((s: any) => s.usage_type === 'main_event_fullday');
           const gladiSchedule = (target.schedules || []).find((s: any) => s.usage_type === 'gladi_timeslot');
@@ -269,15 +331,171 @@ export default function BookingPage() {
                 setVendorSchedules(target.vendors);
               }
               setStep(3);
+              hydratedKeyRef.current = draftStorageKey;
               return;
             }
             showToast('Draft lama tidak memiliki sisa waktu kunci aktif. Silakan cek ketersediaan ulang.', 'info');
           }
           setStep(1);
+          hydratedKeyRef.current = draftStorageKey;
         })
-        .catch((err) => console.error(err));
+        .catch((err) => {
+          console.error(err);
+          hydratedKeyRef.current = draftStorageKey;
+        });
+      return;
     }
-  }, [isAuthenticated, router, reschedule_id, draft_id]);
+
+    // Restore local browser draft after refresh (if no reschedule_id/draft_id)
+    if (!draftStorageKey || hydratedKeyRef.current === draftStorageKey || typeof window === 'undefined') {
+      return;
+    }
+
+    const restoreLocalDraft = async () => {
+      try {
+        const raw = window.localStorage.getItem(draftStorageKey);
+        if (!raw) {
+          hydratedKeyRef.current = draftStorageKey;
+          return;
+        }
+        const saved = JSON.parse(raw);
+        if (!saved || typeof saved !== 'object') {
+          window.localStorage.removeItem(draftStorageKey);
+          hydratedKeyRef.current = draftStorageKey;
+          return;
+        }
+
+        const savedForm = saved.formData || {};
+        const hasMeaningfulData = Boolean(
+          saved.agreedToTOS ||
+            Number(saved.step) > 0 ||
+            savedForm.eventName ||
+            savedForm.eventDescription ||
+            savedForm.whatsappNumber ||
+            saved.startDateStr ||
+            saved.bookingId ||
+            saved.useGladi ||
+            saved.useExternalVendor
+        );
+
+        if (!hasMeaningfulData) {
+          window.localStorage.removeItem(draftStorageKey);
+          hydratedKeyRef.current = draftStorageKey;
+          return;
+        }
+
+        if (saved.selectedVenueId) setSelectedVenueId(saved.selectedVenueId);
+        if (typeof saved.agreedToTOS === 'boolean') setAgreedToTOS(saved.agreedToTOS);
+        if (saved.startDateStr) {
+          const sLocal = parseDateStrToLocalDate(saved.startDateStr);
+          const eLocal = saved.endDateStr ? parseDateStrToLocalDate(saved.endDateStr) : sLocal;
+          if (sLocal) setDateRange([sLocal, eLocal]);
+        }
+
+        setFormData((prev) => ({
+          ...prev,
+          eventName: savedForm.eventName || '',
+          eventDescription: savedForm.eventDescription || '',
+          whatsappNumber: savedForm.whatsappNumber || '',
+          actualEventStart: savedForm.actualEventStart || '08:00',
+          actualEventEnd: savedForm.actualEventEnd || '17:00',
+          rehearsalDate: savedForm.rehearsalDate || '',
+          rehearsalStartTime: savedForm.rehearsalStartTime || '13:00',
+          rehearsalEndTime: savedForm.rehearsalEndTime || '15:00',
+          documentUrl: '',
+          fileName: '',
+        }));
+
+        if (typeof saved.useGladi === 'boolean') setUseGladi(saved.useGladi);
+        if (typeof saved.useExternalVendor === 'boolean') setUseExternalVendor(saved.useExternalVendor);
+        if (typeof saved.vendorPending === 'boolean') setVendorPending(saved.vendorPending);
+        if (Array.isArray(saved.vendors)) setVendors(saved.vendors);
+
+        if (Number(saved.step) === 3 && saved.bookingId) {
+          try {
+            const res = await fetch(apiUrl('/api/bookings/my-bookings'), { credentials: 'include' });
+            const myData = await res.json().catch(() => ({}));
+            const target = Array.isArray(myData.data)
+              ? myData.data.find((b: any) => b.id === saved.bookingId)
+              : null;
+
+            if (target && target.status !== 'draft') {
+              // Booking was already finalized or processed -> start fresh cleanly
+              window.localStorage.removeItem(draftStorageKey);
+              setStep(0);
+              setAgreedToTOS(false);
+              setDateRange([null, null]);
+              setFormData({
+                eventName: '',
+                eventDescription: '',
+                whatsappNumber: '',
+                actualEventStart: '08:00',
+                actualEventEnd: '17:00',
+                rehearsalDate: '',
+                rehearsalStartTime: '13:00',
+                rehearsalEndTime: '15:00',
+                documentUrl: '',
+                fileName: '',
+              });
+              setUseGladi(false);
+              setUseExternalVendor(false);
+              setVendorPending(false);
+              setVendors([]);
+              setBookingId('');
+              setVendorSchedules([]);
+              hydratedKeyRef.current = draftStorageKey;
+              return;
+            }
+
+            if (target && target.status === 'draft') {
+              const activeTemp = (target.schedules || []).find(
+                (s: any) => s.status !== 'released' && s.expires_at
+              );
+              const remainingSecs = activeTemp?.expires_at
+                ? Math.floor((new Date(activeTemp.expires_at).getTime() - Date.now()) / 1000)
+                : 0;
+              if (remainingSecs > 15) {
+                setBookingId(target.id);
+                setTimeLeft(remainingSecs);
+                if (Array.isArray(saved.vendorSchedules)) setVendorSchedules(saved.vendorSchedules);
+                setStep(3);
+                setHasRestoredLocalDraft(true);
+                hydratedKeyRef.current = draftStorageKey;
+                return;
+              }
+            }
+
+            // Server lock expired or released, keep typed inputs and return to Step 2
+            setBookingId('');
+            setVendorSchedules([]);
+            setStep(2);
+            setHasRestoredLocalDraft(true);
+            showToast(
+              'Kunci jadwal sementara telah berakhir, namun isian form Anda tetap tersimpan. Silakan klik "Cek Ketersediaan & Kunci Sementara" ulang.',
+              'info'
+            );
+            hydratedKeyRef.current = draftStorageKey;
+            return;
+          } catch {
+            setStep(2);
+            setHasRestoredLocalDraft(true);
+            hydratedKeyRef.current = draftStorageKey;
+            return;
+          }
+        }
+
+        const safeStep = Math.min(2, Math.max(0, Number(saved.step) || 0));
+        setStep(safeStep);
+        setHasRestoredLocalDraft(true);
+      } catch {
+        window.localStorage.removeItem(draftStorageKey);
+      } finally {
+        hydratedKeyRef.current = draftStorageKey;
+      }
+    };
+
+    void restoreLocalDraft();
+  }, [isAuthenticated, router, reschedule_id, draft_id, draftStorageKey, showToast]);
 
   // Load availability whenever selected venue changes
   const fetchAvailability = useCallback((venueId: string) => {
@@ -535,11 +753,93 @@ export default function BookingPage() {
       setFileToUpload(null);
       setRecommendationFile(null);
       setTimeLeft(15 * 60);
+      setHasRestoredLocalDraft(false);
+      clearLocalDraftStorage();
       fetchAvailability(selectedVenueId);
       showToast('Sesi kunci sementara (15 menit) telah kedaluwarsa dan jadwal dibebaskan. Silakan ulangi pengajuan.', 'error');
     }
     return () => clearInterval(timer);
-  }, [step, timeLeft, selectedVenueId, fetchAvailability, showToast]);
+  }, [step, timeLeft, selectedVenueId, fetchAvailability, showToast, clearLocalDraftStorage]);
+
+  // Auto-save local draft whenever user fills or edits the form
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !draftStorageKey ||
+      hydratedKeyRef.current !== draftStorageKey ||
+      reschedule_id ||
+      showSuccessModal
+    ) {
+      return;
+    }
+
+    const startStr = startDate ? toDateStr(startDate) : '';
+    const endStr = endDate ? toDateStr(endDate) : startStr;
+    const hasMeaningfulInput = Boolean(
+      agreedToTOS ||
+        step > 0 ||
+        formData.eventName.trim() ||
+        formData.eventDescription.trim() ||
+        formData.whatsappNumber.trim() ||
+        startStr ||
+        bookingId ||
+        useGladi ||
+        useExternalVendor
+    );
+
+    if (!hasMeaningfulInput) {
+      window.localStorage.removeItem(draftStorageKey);
+      return;
+    }
+
+    try {
+      window.localStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          step,
+          agreedToTOS,
+          selectedVenueId,
+          startDateStr: startStr,
+          endDateStr: endStr,
+          formData: {
+            eventName: formData.eventName,
+            eventDescription: formData.eventDescription,
+            whatsappNumber: formData.whatsappNumber,
+            actualEventStart: formData.actualEventStart,
+            actualEventEnd: formData.actualEventEnd,
+            rehearsalDate: formData.rehearsalDate,
+            rehearsalStartTime: formData.rehearsalStartTime,
+            rehearsalEndTime: formData.rehearsalEndTime,
+          },
+          useGladi,
+          useExternalVendor,
+          vendorPending,
+          vendors,
+          bookingId,
+          vendorSchedules,
+          savedAt: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+  }, [
+    draftStorageKey,
+    reschedule_id,
+    showSuccessModal,
+    step,
+    agreedToTOS,
+    selectedVenueId,
+    startDate,
+    endDate,
+    formData,
+    useGladi,
+    useExternalVendor,
+    vendorPending,
+    vendors,
+    bookingId,
+    vendorSchedules,
+  ]);
 
   // Warn user if closing or refreshing tab while holding a temporary lock on Step 4
   useEffect(() => {
@@ -842,6 +1142,23 @@ export default function BookingPage() {
         </h1>
         <p className="text-slate-400">Ikuti 4 langkah berurutan untuk memeriksa ketersediaan dan mengamankan jadwal Anda.</p>
       </div>
+
+      {!reschedule_id && !showSuccessModal && (hasRestoredLocalDraft || step > 0 || formData.eventName || formData.whatsappNumber || startDate) && (
+        <div className="mb-6 px-4 py-2.5 rounded-xl bg-blue-500/10 border border-blue-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-200">
+          <span>
+            {hasRestoredLocalDraft
+              ? '💾 Draft pengisian sebelumnya berhasil dipulihkan otomatis. Aman jika halaman di-refresh.'
+              : '💾 Draft pengisian tersimpan otomatis saat Anda mengisi formulir.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void resetFormToFresh(true)}
+            className="px-2.5 py-1 rounded-lg bg-slate-900/70 hover:bg-slate-800 text-slate-300 border border-slate-700 font-medium transition-colors cursor-pointer"
+          >
+            Reset / Mulai Ulang Form
+          </button>
+        </div>
+      )}
 
       {/* 4-Step Progress Bar */}
       <div className="mb-8">
@@ -1473,6 +1790,11 @@ export default function BookingPage() {
             )}
 
             <div className="space-y-5">
+              {hasRestoredLocalDraft && !fileToUpload && (
+                <div className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                  📄 Catatan keamanan browser: File PDF perlu dipilih ulang setelah halaman di-refresh sebelum Anda menekan tombol kirim.
+                </div>
+              )}
               {[
                 {
                   kind: 'proposal' as const,
@@ -1583,6 +1905,11 @@ export default function BookingPage() {
 
                     const data = await res.json();
                     if (res.ok) {
+                      clearLocalDraftStorage();
+                      if (getQueryParam('draft_id')) {
+                        setQueryParams({ draft_id: null });
+                      }
+                      setHasRestoredLocalDraft(false);
                       setBookingCode(data.data.booking_code);
                       setShowSuccessModal(true);
                     } else {
@@ -1660,6 +1987,13 @@ export default function BookingPage() {
                   Lacak Status Pengajuan →
                 </Link>
               )}
+              <button
+                type="button"
+                onClick={() => void resetFormToFresh(false)}
+                className="w-full bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 px-6 py-2.5 rounded-xl font-medium text-slate-300 text-sm transition-colors"
+              >
+                + Buat Pengajuan Baru (Reset Form)
+              </button>
             </div>
           </div>
         </div>
