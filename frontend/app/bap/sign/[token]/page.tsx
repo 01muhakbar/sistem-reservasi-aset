@@ -14,6 +14,8 @@ export default function BapSignPage() {
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [pdfUrl, setPdfUrl] = useState('');
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
   const sigCanvas = useRef<any>(null);
 
   useEffect(() => {
@@ -22,17 +24,72 @@ export default function BapSignPage() {
 
   const fetchBapData = async () => {
     try {
-      const res = await fetch(apiUrl(`/api/bap/verify/${token}`));
-      const data = await res.json();
+      const res = await fetch(apiUrl(`/api/bap/verify/${token}`), { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setSchedule(data.data);
+        if (data.completed) {
+          setPdfUrl(data.downloadUrl || `/api/bap/token/${token}/download`);
+          setSuccess(true);
+        }
       } else {
         setError(data.error || 'Data tidak ditemukan.');
       }
-    } catch (err: any) {
+    } catch {
       setError('Gagal menghubungi server.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!pdfUrl || downloadingPdf) return;
+    setDownloadError('');
+    setDownloadingPdf(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
+
+    try {
+      const res = await fetch(apiUrl(pdfUrl), {
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setDownloadError(errData.error || `Gagal mengunduh PDF BAP (HTTP ${res.status}).`);
+        return;
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/pdf')) {
+        const errData = await res.json().catch(() => ({}));
+        setDownloadError(errData.error || 'Respons server bukan file PDF yang valid.');
+        return;
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const fallbackName = `BAP_${schedule?.booking?.booking_code || 'Baruga'}.pdf`;
+      const disp = res.headers.get('content-disposition') || '';
+      const match = /filename="?([^"]+)"?/i.exec(disp);
+      a.download = match?.[1] || fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setDownloadError('Koneksi timeout saat mengunduh PDF. Silakan coba lagi.');
+      } else {
+        setDownloadError(err?.message || 'Terjadi kesalahan saat mengunduh file PDF.');
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      setDownloadingPdf(false);
+    }
   };
 
   const handleSubmit = async () => {
@@ -102,16 +159,31 @@ export default function BapSignPage() {
           Anda dapat langsung mengunduh salinan resmi PDF BAP melalui tombol di bawah ini atau dari Dashboard Anda.
         </p>
         
+        {downloadError && (
+          <div className="mb-4 bg-red-500/10 border border-red-500/30 text-red-300 text-xs p-3 rounded-xl text-left">
+            {downloadError}
+          </div>
+        )}
+
         {pdfUrl && (
-          <a 
-            href={apiUrl(pdfUrl)} 
-            target="_blank" 
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-medium transition-all shadow-lg shadow-blue-500/20"
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={downloadingPdf}
+            className="w-full inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-medium transition-all shadow-lg shadow-blue-500/20 disabled:opacity-50 cursor-pointer"
           >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-            Unduh Salinan PDF
-          </a>
+            {downloadingPdf ? (
+              <>
+                <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+                <span>Menyiapkan PDF BAP...</span>
+              </>
+            ) : (
+              <>
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                <span>Unduh Salinan PDF</span>
+              </>
+            )}
+          </button>
         )}
       </div>
     </div>

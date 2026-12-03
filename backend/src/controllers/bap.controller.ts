@@ -189,11 +189,15 @@ export const getBapByToken = async (req: Request, res: Response): Promise<void> 
     }
 
     if (schedule.bap_status === 'COMPLETED') {
-      res.status(400).json({ error: 'BAP ini sudah selesai dan ditandatangani.' });
+      res.status(200).json({
+        data: schedule,
+        completed: true,
+        downloadUrl: `/api/bap/token/${encodeURIComponent(token)}/download`,
+      });
       return;
     }
 
-    res.status(200).json({ data: schedule });
+    res.status(200).json({ data: schedule, completed: false });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -326,9 +330,136 @@ export const finalizeBap = async (req: Request, res: Response): Promise<void> =>
       });
     }
 
-    res.status(200).json({ message: 'BAP Berhasil diselesaikan.', downloadUrl: `/api/bap/${updatedSchedule.id}/download` });
+    res.status(200).json({
+      message: 'BAP Berhasil diselesaikan.',
+      downloadUrl: `/api/bap/token/${encodeURIComponent(token)}/download`,
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+};
+
+function streamBapPdfDocument(bapData: any, res: Response): void {
+  const doc = new PDFDocument({ size: 'A4', margin: 50 });
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="BAP_${bapData.booking.booking_code}.pdf"`);
+
+  doc.pipe(res);
+
+  drawKopSurat(doc);
+  doc.x = 50;
+  doc.y += 10;
+
+  doc.font('Helvetica-Bold').fontSize(12).text('BERITA ACARA PEMERIKSAAN', 50, doc.y, { align: 'center', width: 495 });
+  doc.font('Helvetica').fontSize(10).text(`Nomor: ${bapData.booking.nomor_surat || bapData.booking.booking_code}`, 50, doc.y, { align: 'center', width: 495 });
+  doc.moveDown(2);
+
+  const signedDate = bapData.bap_signed_at ? new Date(bapData.bap_signed_at) : new Date();
+  const formatHari = signedDate.toLocaleDateString('id-ID', { weekday: 'long', timeZone: 'Asia/Makassar' });
+  const formatTanggal = signedDate.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Makassar' });
+
+  const checklist: any = bapData.bap_checklist || {};
+  const pengelolaName = checklist.pengelola_name || 'Staf Lapangan';
+  const panitiaName = bapData.booking.user.name || 'Ketua Panitia';
+
+  doc.font('Helvetica').fontSize(11).text(`Pada hari ini, ${formatHari}, tanggal ${formatTanggal}, telah dilakukan pemeriksaan aset bertempat di ${bapData.venue?.name || 'Gedung'} oleh ${pengelolaName} (selanjutnya disebut Pihak Kedua) bersama dengan ${panitiaName} mewakili panitia ${bapData.booking.event_name} (selanjutnya disebut Pihak Pertama).`, 50, doc.y, { align: 'justify', width: 495 });
+  doc.moveDown();
+
+  doc.text('Hasil pemeriksaan fisik adalah sebagai berikut:');
+  doc.moveDown(0.5);
+
+  const statusKerusakan = checklist.status_kerusakan || 'AMAN';
+  const isDamaged = statusKerusakan !== 'AMAN';
+
+  doc.text(`• Status Fasilitas: ${statusKerusakan}`, { indent: 20 });
+  if (checklist.detail_kerusakan) {
+    doc.text(`• Detail Kerusakan Fisik: ${checklist.detail_kerusakan}`, { indent: 20 });
+  }
+  if (checklist.violating_vendor_name) {
+    doc.text(`• Pihak Penanggung Jawab Logistik: Vendor ${checklist.violating_vendor_name}`, { indent: 20 });
+  }
+  const borrowedInventories = bapData.booking?.inventories || [];
+  if (borrowedInventories.length > 0) {
+    const invLine = borrowedInventories
+      .map((bi: any) => `${bi.quantity_borrowed} ${bi.inventory?.unit || 'unit'} ${bi.inventory?.item_name || '-'}`)
+      .join(', ');
+    doc.text(`• Verifikasi Pengembalian Inventaris Ekstra: ${invLine}`, { indent: 20 });
+  }
+
+  doc.moveDown(1.5);
+
+  if (!isDamaged) {
+    doc.font('Helvetica').text('Fasilitas dikembalikan dalam keadaan baik dan utuh seperti semula. Dengan ditandatanganinya berita acara ini, Pihak Pertama dinyatakan bebas dari klaim ganti rugi fisik.', 50, doc.y, { align: 'justify', width: 495 });
+  } else {
+    doc.font('Helvetica-Bold').fillColor('red').text('Ditemukan kerusakan/kekurangan sebagaimana tertera pada matriks inspeksi. Pihak Pertama bersedia mematuhi proses ganti rugi sesuai SOP Universitas Hasanuddin.', 50, doc.y, { align: 'justify', width: 495 });
+    doc.fillColor('black');
+  }
+
+  const signatureY = doc.y + 40;
+
+  if (bapData.signature_pengguna) {
+    try {
+      const penggunaBuffer = Buffer.from(bapData.signature_pengguna.replace(/^data:image\/\w+;base64,/, ''), 'base64');
+      doc.image(penggunaBuffer, 50, signatureY, { width: 100, height: 75 });
+    } catch {}
+  }
+
+  if (bapData.signature_pengelola) {
+    try {
+      const pengelolaBuffer = Buffer.from(bapData.signature_pengelola.replace(/^data:image\/\w+;base64,/, ''), 'base64');
+      doc.image(pengelolaBuffer, 350, signatureY, { width: 100, height: 75 });
+    } catch {}
+  }
+
+  doc.font('Helvetica-Bold').fontSize(10);
+  doc.text(panitiaName, 50, signatureY + 80, { width: 150, align: 'left' });
+  doc.font('Helvetica').text('Penanggung Jawab Acara', 50, signatureY + 95, { width: 150, align: 'left' });
+
+  doc.font('Helvetica-Bold').text(pengelolaName, 350, signatureY + 80, { width: 150, align: 'left' });
+  doc.font('Helvetica').text('Pengelola Fasilitas', 350, signatureY + 95, { width: 150, align: 'left' });
+
+  doc.moveDown(4);
+  doc.font('Helvetica-Oblique').fontSize(8)
+    .text(`Ditandatangani digital pada: ${signedDate.toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA`, 50, doc.y, { align: 'center', width: 495 });
+
+  doc.end();
+}
+
+// GET /api/bap/token/:token/download (token-authorized PDF copy for signer/committee)
+export const downloadBapPdfByToken = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const token = String(req.params.token);
+    const bapData = await prisma.schedules.findUnique({
+      where: { bap_token: token },
+      include: {
+        booking: {
+          include: {
+            user: true,
+            inventories: {
+              include: { inventory: true },
+            },
+          },
+        },
+        venue: true,
+      },
+    });
+
+    if (!bapData) {
+      res.status(404).json({ error: 'Tautan BAP tidak valid atau tidak ditemukan.' });
+      return;
+    }
+
+    if (bapData.bap_status !== 'COMPLETED') {
+      res.status(403).json({ error: 'BAP belum diselesaikan atau ditandatangani.' });
+      return;
+    }
+
+    streamBapPdfDocument(bapData, res);
+  } catch (error: any) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: error.message });
+    }
   }
 };
 
@@ -366,7 +497,7 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
         res.status(403).json({ error: 'Akses ditolak. BAP ini bukan milik instansi Anda.' });
         return;
       }
-    } else if (user.role !== 'pengelola' && user.role !== 'kasubdit') {
+    } else if (!['pengelola', 'kasubdit', 'auditor', 'it_admin'].includes(user.role)) {
       res.status(403).json({ error: 'Akses ditolak.' });
       return;
     }
@@ -376,90 +507,7 @@ export const downloadBapPdf = async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
-    
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="BAP_${bapData.booking.booking_code}.pdf"`);
-    
-    doc.pipe(res);
-
-    drawKopSurat(doc);
-    doc.x = 50;
-    doc.y += 10;
-
-    doc.font('Helvetica-Bold').fontSize(12).text('BERITA ACARA PEMERIKSAAN', 50, doc.y, { align: 'center', width: 495 });
-    doc.font('Helvetica').fontSize(10).text(`Nomor: ${bapData.booking.nomor_surat || bapData.booking.booking_code}`, 50, doc.y, { align: 'center', width: 495 });
-    doc.moveDown(2);
-
-    const signedDate = bapData.bap_signed_at ? new Date(bapData.bap_signed_at) : new Date();
-    const formatHari = signedDate.toLocaleDateString('id-ID', { weekday: 'long', timeZone: 'Asia/Makassar' });
-    const formatTanggal = signedDate.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Makassar' });
-
-    const checklist: any = bapData.bap_checklist || {};
-    const pengelolaName = checklist.pengelola_name || 'Staf Lapangan';
-    const panitiaName = bapData.booking.user.name || 'Ketua Panitia';
-
-    doc.font('Helvetica').fontSize(11).text(`Pada hari ini, ${formatHari}, tanggal ${formatTanggal}, telah dilakukan pemeriksaan aset bertempat di ${bapData.venue?.name || 'Gedung'} oleh ${pengelolaName} (selanjutnya disebut Pihak Kedua) bersama dengan ${panitiaName} mewakili panitia ${bapData.booking.event_name} (selanjutnya disebut Pihak Pertama).`, 50, doc.y, { align: 'justify', width: 495 });
-    doc.moveDown();
-
-    doc.text('Hasil pemeriksaan fisik adalah sebagai berikut:');
-    doc.moveDown(0.5);
-    
-    const statusKerusakan = checklist.status_kerusakan || 'AMAN';
-    const isDamaged = statusKerusakan !== 'AMAN';
-
-    doc.text(`• Status Fasilitas: ${statusKerusakan}`, { indent: 20 });
-    if (checklist.detail_kerusakan) {
-      doc.text(`• Detail Kerusakan Fisik: ${checklist.detail_kerusakan}`, { indent: 20 });
-    }
-    if (checklist.violating_vendor_name) {
-      doc.text(`• Pihak Penanggung Jawab Logistik: Vendor ${checklist.violating_vendor_name}`, { indent: 20 });
-    }
-    const borrowedInventories = bapData.booking?.inventories || [];
-    if (borrowedInventories.length > 0) {
-      const invLine = borrowedInventories
-        .map((bi: any) => `${bi.quantity_borrowed} ${bi.inventory?.unit || 'unit'} ${bi.inventory?.item_name || '-'}`)
-        .join(', ');
-      doc.text(`• Verifikasi Pengembalian Inventaris Ekstra: ${invLine}`, { indent: 20 });
-    }
-    
-    doc.moveDown(1.5);
-
-    if (!isDamaged) {
-      doc.font('Helvetica').text('Fasilitas dikembalikan dalam keadaan baik dan utuh seperti semula. Dengan ditandatanganinya berita acara ini, Pihak Pertama dinyatakan bebas dari klaim ganti rugi fisik.', 50, doc.y, { align: 'justify', width: 495 });
-    } else {
-      doc.font('Helvetica-Bold').fillColor('red').text('Ditemukan kerusakan/kekurangan sebagaimana tertera pada matriks inspeksi. Pihak Pertama bersedia mematuhi proses ganti rugi sesuai SOP Universitas Hasanuddin.', 50, doc.y, { align: 'justify', width: 495 });
-      doc.fillColor('black');
-    }
-    
-    const signatureY = doc.y + 40;
-
-    if (bapData.signature_pengguna) {
-      try {
-        const penggunaBuffer = Buffer.from(bapData.signature_pengguna.replace(/^data:image\/\w+;base64,/, ""), 'base64');
-        doc.image(penggunaBuffer, 50, signatureY, { width: 100, height: 75 });
-      } catch (e) {}
-    }
-
-    if (bapData.signature_pengelola) {
-      try {
-        const pengelolaBuffer = Buffer.from(bapData.signature_pengelola.replace(/^data:image\/\w+;base64,/, ""), 'base64');
-        doc.image(pengelolaBuffer, 350, signatureY, { width: 100, height: 75 });
-      } catch (e) {}
-    }
-
-    doc.font('Helvetica-Bold').fontSize(10);
-    doc.text(panitiaName, 50, signatureY + 80, { width: 150, align: 'left' });
-    doc.font('Helvetica').text('Penanggung Jawab Acara', 50, signatureY + 95, { width: 150, align: 'left' });
-
-    doc.font('Helvetica-Bold').text(pengelolaName, 350, signatureY + 80, { width: 150, align: 'left' });
-    doc.font('Helvetica').text('Pengelola Fasilitas', 350, signatureY + 95, { width: 150, align: 'left' });
-
-    doc.moveDown(4);
-    doc.font('Helvetica-Oblique').fontSize(8)
-       .text(`Ditandatangani digital pada: ${signedDate.toLocaleString('id-ID', { timeZone: 'Asia/Makassar' })} WITA`, 50, doc.y, { align: 'center', width: 495 });
-
-    doc.end();
+    streamBapPdfDocument(bapData, res);
   } catch (error: any) {
     if (!res.headersSent) {
       res.status(500).json({ error: error.message });

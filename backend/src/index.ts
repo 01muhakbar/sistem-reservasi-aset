@@ -14,7 +14,7 @@ import { getPendingKycUsers, getKycDocument, verifyKyc, resubmitKyc } from './co
 import { getDailyRoster, getInventories, allocateInventory, submitBAP, updateVendorStatus, reportInventoryCondition } from './controllers/operations.controller';
 import { getSettings, updateSettings, getAllSystemSettings, updateBrandingSettings, getBrandingLogo, deleteBrandingLogo } from './controllers/settings.controller';
 import { streamNotifications, getNotifications, getUnreadCount, markAsRead, markAllAsRead, clearReadNotifications, deleteNotification } from './controllers/notification.controller';
-import { initBap, getBapByToken, finalizeBap, downloadBapPdf } from './controllers/bap.controller';
+import { initBap, getBapByToken, finalizeBap, downloadBapPdf, downloadBapPdfByToken } from './controllers/bap.controller';
 import {
   listUsers,
   createStaffUser,
@@ -297,6 +297,7 @@ app.patch('/api/operations/vendors/:id/status', requireAuth, requireRole(['penge
 app.post('/api/bap/init', requireAuth, requireRole(['pengelola']), initBap);
 app.get('/api/bap/verify/:token', getBapByToken);
 app.put('/api/bap/finalize/:token', finalizeBap);
+app.get('/api/bap/token/:token/download', downloadBapPdfByToken);
 app.get('/api/bap/:schedule_id/download', requireAuth, downloadBapPdf);
 
 // Settings (Public Read, IT_ADMIN Write - Segregation of Duties)
