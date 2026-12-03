@@ -2616,6 +2616,12 @@ export default function AdminDashboard() {
                 Status saat ini: <strong className="uppercase text-slate-200">{deleteBookingModal.booking.status}</strong>.
                 Tindakan ini menghapus permanen pengajuan, slot jadwal, log aktivitas, dan lampiran terkait, serta mencatat snapshot ke <strong>Audit Log</strong>.
               </p>
+              {(deleteBookingModal.booking.bap_overall_status === 'COMPLETED' ||
+                deleteBookingModal.booking.inspectionReport) && (
+                <div className="mt-2.5 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                  ⚠️ Pengajuan ini memiliki riwayat BAP / Laporan Inspeksi. Jika dihapus, snapshot riwayatnya tetap tersimpan di Audit Log.
+                </div>
+              )}
             </div>
             <form onSubmit={handleDeleteBooking} className="p-5 space-y-4">
               <div>

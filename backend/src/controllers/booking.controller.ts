@@ -610,11 +610,14 @@ function getBookingEventSortDateMs(booking: {
   return Number.MAX_SAFE_INTEGER;
 }
 
-function evaluateBookingDeletePolicy(booking: {
-  status: string;
-  schedules?: Array<{ bap_status?: string }>;
-  inspectionReport?: { id: string } | null;
-}): { can_delete: boolean; delete_block_reason: string | null } {
+function evaluateBookingDeletePolicy(
+  booking: {
+    status: string;
+    schedules?: Array<{ bap_status?: string }>;
+    inspectionReport?: { id: string } | null;
+  },
+  options?: { allowRevokedWithBap?: boolean }
+): { can_delete: boolean; delete_block_reason: string | null } {
   const allowedStatuses = ['rejected', 'revoked', 'canceled', 'draft'];
   if (!allowedStatuses.includes(booking.status)) {
     if (booking.status === 'approved') {
@@ -635,7 +638,7 @@ function evaluateBookingDeletePolicy(booking: {
     };
   }
 
-  if (booking.status === 'revoked') {
+  if (booking.status === 'revoked' && !options?.allowRevokedWithBap) {
     const hasCompletedBap = (booking.schedules || []).some((s) => s.bap_status === 'COMPLETED');
     if (hasCompletedBap) {
       return {
@@ -907,7 +910,7 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
             ? 'LOCKED'
             : 'NONE';
 
-      const deletePolicy = evaluateBookingDeletePolicy(b);
+      const deletePolicy = evaluateBookingDeletePolicy(b, { allowRevokedWithBap: true });
 
       return {
         ...mapped,
@@ -1306,7 +1309,7 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
     const enriched = bookings.map((b) => {
       const mapped = mapBookingDocumentUrls(b);
       const cancelPolicy = evaluateClientCancelPolicy(b);
-      const deletePolicy = evaluateBookingDeletePolicy(b);
+      const deletePolicy = evaluateBookingDeletePolicy(b, { allowRevokedWithBap: true });
       const safeSchedules = mapped.schedules.map((s) => ({
         ...s,
         bap_token:
@@ -2459,11 +2462,14 @@ export const deleteBookingByKasubdit = async (req: Request, res: Response): Prom
       return;
     }
 
-    const policy = evaluateBookingDeletePolicy(existing);
+    const policy = evaluateBookingDeletePolicy(existing, { allowRevokedWithBap: true });
     if (!policy.can_delete) {
       res.status(400).json({ error: policy.delete_block_reason || 'Status pengajuan ini tidak diizinkan untuk dihapus.' });
       return;
     }
+
+    const hadCompletedBap = existing.schedules.some((s) => s.bap_status === 'COMPLETED');
+    const hasInspectionReport = Boolean(existing.inspectionReport);
 
     await prisma.$transaction(async (tx) => {
       await recordAuditLog(tx, {
@@ -2481,6 +2487,8 @@ export const deleteBookingByKasubdit = async (req: Request, res: Response): Prom
           requester_name: existing.user?.name || null,
           requester_email: existing.user?.email || null,
           requester_role: existing.user?.role || null,
+          had_completed_bap: hadCompletedBap,
+          has_inspection_report: hasInspectionReport,
         },
         newValue: {
           deleted: true,
