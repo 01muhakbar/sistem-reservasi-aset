@@ -64,13 +64,13 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
   }
 };
 
-// Serve Private KYC Document (Kasubdit or Account Owner only)
+// Serve Private KYC Document (Kasubdit, Auditor, IT Admin, or Account Owner)
 export const getKycDocument = async (req: Request, res: Response): Promise<void> => {
   try {
     const authUser = (req as any).user;
     const targetUserId = String(req.params.userId);
 
-    if (!authUser || (!['kasubdit', 'auditor'].includes(authUser.role) && authUser.id !== targetUserId)) {
+    if (!authUser || (!['kasubdit', 'auditor', 'it_admin'].includes(authUser.role) && authUser.id !== targetUserId)) {
       res.status(403).json({ error: 'Akses ditolak. Anda tidak memiliki izin melihat dokumen identitas ini.' });
       return;
     }

@@ -1,7 +1,9 @@
-import { BookingStatus, InventoryStatus, KycStatus, PrismaClient, ReputationFlag, Role, VenueStatus } from '@prisma/client';
+import { BookingStatus, InventoryStatus, KycStatus, PrismaClient, ReputationFlag, Role, RoleTarget, UrgencyLevel, VenueStatus } from '@prisma/client';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
+import path from 'path';
 import { recordAuditLog } from '../services/audit.service';
+import { createNotification } from '../services/notification.service';
 import { getMaskedSmtpConfig, normalizeSmtpFrom, saveSmtpConfig, sendSmtpTestEmail } from '../services/mail.service';
 
 const prisma = new PrismaClient();
@@ -17,6 +19,7 @@ export const listUsers = async (req: Request, res: Response): Promise<void> => {
         email: true,
         role: true,
         department_or_faculty: true,
+        identity_doc_url: true,
         kyc_status: true,
         reputation_flag: true,
         is_active: true,
@@ -26,7 +29,24 @@ export const listUsers = async (req: Request, res: Response): Promise<void> => {
       orderBy: { created_at: 'desc' },
     });
 
-    res.status(200).json({ data: users });
+    const formattedUsers = users.map((u) => {
+      const ext = u.identity_doc_url ? path.extname(u.identity_doc_url).toLowerCase() : '';
+      return {
+        ...u,
+        identity_doc_type: u.identity_doc_url ? (ext === '.pdf' ? 'pdf' : 'image') : null,
+        identity_doc_url: u.identity_doc_url ? `/api/kyc/documents/${u.id}` : null,
+      };
+    });
+
+    const kyc_summary = {
+      total: formattedUsers.length,
+      pending: formattedUsers.filter((u) => u.kyc_status === KycStatus.PENDING).length,
+      verified: formattedUsers.filter((u) => u.kyc_status === KycStatus.VERIFIED).length,
+      rejected: formattedUsers.filter((u) => u.kyc_status === KycStatus.REJECTED).length,
+      none: formattedUsers.filter((u) => u.kyc_status === KycStatus.NONE).length,
+    };
+
+    res.status(200).json({ data: formattedUsers, kyc_summary });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memuat daftar pengguna.' });
   }
@@ -107,16 +127,18 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
   try {
     const actorId = (req as any).user.id;
     const targetId = String(req.params.id);
-    const { role, is_active, department_or_faculty, reputation_flag } = req.body;
+    const { name, role, is_active, department_or_faculty, reputation_flag, kyc_status, kyc_reason } = req.body;
 
     const existing = await prisma.users.findUnique({
       where: { id: targetId },
       select: {
         id: true,
+        name: true,
         email: true,
         role: true,
         is_active: true,
         department_or_faculty: true,
+        kyc_status: true,
         reputation_flag: true,
       },
     });
@@ -136,6 +158,20 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    let normalizedName: string | undefined;
+    if (name !== undefined) {
+      normalizedName = String(name).trim();
+      if (!normalizedName) {
+        res.status(400).json({ error: 'Nama lengkap / organisasi tidak boleh kosong.' });
+        return;
+      }
+    }
+
+    const normalizedDept =
+      department_or_faculty !== undefined
+        ? String(department_or_faculty).trim() || null
+        : undefined;
+
     if (role !== undefined && !Object.values(Role).includes(role as Role)) {
       res.status(400).json({ error: 'Role tidak valid.' });
       return;
@@ -146,13 +182,20 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    if (kyc_status !== undefined && !Object.values(KycStatus).includes(kyc_status as KycStatus)) {
+      res.status(400).json({ error: 'Status KYC tidak valid.' });
+      return;
+    }
+
     const updatedUser = await prisma.$transaction(async (tx) => {
       const updated = await tx.users.update({
         where: { id: targetId },
         data: {
+          ...(normalizedName !== undefined ? { name: normalizedName } : {}),
           ...(role !== undefined ? { role: role as Role } : {}),
           ...(typeof is_active === 'boolean' ? { is_active } : {}),
-          ...(department_or_faculty !== undefined ? { department_or_faculty } : {}),
+          ...(normalizedDept !== undefined ? { department_or_faculty: normalizedDept } : {}),
+          ...(kyc_status !== undefined ? { kyc_status: kyc_status as KycStatus } : {}),
           ...(reputation_flag !== undefined ? { reputation_flag: reputation_flag as ReputationFlag } : {}),
         },
         select: {
@@ -161,9 +204,11 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
           email: true,
           role: true,
           department_or_faculty: true,
+          identity_doc_url: true,
           kyc_status: true,
           reputation_flag: true,
           is_active: true,
+          created_at: true,
           updated_at: true,
         },
       });
@@ -174,16 +219,21 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
         targetEntity: 'User',
         targetId: updated.id,
         oldValue: {
+          name: existing.name,
           role: existing.role,
           is_active: existing.is_active,
           department_or_faculty: existing.department_or_faculty,
+          kyc_status: existing.kyc_status,
           reputation_flag: existing.reputation_flag,
         },
         newValue: {
+          name: updated.name,
           role: updated.role,
           is_active: updated.is_active,
           department_or_faculty: updated.department_or_faculty,
+          kyc_status: updated.kyc_status,
           reputation_flag: updated.reputation_flag,
+          ...(kyc_reason ? { kyc_reason: String(kyc_reason).trim() } : {}),
         },
         req,
       });
@@ -191,7 +241,49 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
       return updated;
     });
 
-    res.status(200).json({ message: 'Akses pengguna berhasil diperbarui.', data: updatedUser });
+    if (kyc_status !== undefined && updatedUser.kyc_status !== existing.kyc_status) {
+      if (updatedUser.kyc_status === KycStatus.VERIFIED) {
+        await createNotification({
+          role_target: RoleTarget.PENGGUNA,
+          user_id: updatedUser.id,
+          title: 'Akun Pemohon Disetujui (KYC Verified)',
+          message: `Verifikasi akun Anda (${updatedUser.name}) telah disetujui oleh administrator sistem. Anda sekarang dapat mengajukan reservasi fasilitas.`,
+          action_url: '/user/dashboard',
+          urgency: UrgencyLevel.LOW,
+          email: {
+            badgeText: 'Akun Terverifikasi',
+            badgeTone: 'emerald',
+            ctaLabel: 'Buka Ruang Kerja',
+          },
+        });
+      } else if (updatedUser.kyc_status === KycStatus.REJECTED) {
+        const reasonText = kyc_reason ? String(kyc_reason).trim() : 'Dokumen identitas perlu diperbarui.';
+        await createNotification({
+          role_target: RoleTarget.PENGGUNA,
+          user_id: updatedUser.id,
+          title: 'Verifikasi Akun Ditolak (KYC Rejected)',
+          message: `Pengajuan verifikasi akun Anda (${updatedUser.name}) ditolak. Alasan: ${reasonText}`,
+          action_url: '/user/dashboard',
+          urgency: UrgencyLevel.HIGH,
+          email: {
+            badgeText: 'KYC Ditolak',
+            badgeTone: 'red',
+            ctaLabel: 'Perbaiki Dokumen di Dashboard',
+            details: [{ label: 'Alasan Penolakan', value: reasonText }],
+          },
+        });
+      }
+    }
+
+    const ext = updatedUser.identity_doc_url ? path.extname(updatedUser.identity_doc_url).toLowerCase() : '';
+    res.status(200).json({
+      message: 'Akses & profil pengguna berhasil diperbarui.',
+      data: {
+        ...updatedUser,
+        identity_doc_type: updatedUser.identity_doc_url ? (ext === '.pdf' ? 'pdf' : 'image') : null,
+        identity_doc_url: updatedUser.identity_doc_url ? `/api/kyc/documents/${updatedUser.id}` : null,
+      },
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memperbarui akses pengguna.' });
   }

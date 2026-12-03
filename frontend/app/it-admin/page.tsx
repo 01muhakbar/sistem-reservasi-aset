@@ -10,6 +10,43 @@ import {
   INVENTORY_CATEGORIES,
   INVENTORY_UNIT_OPTIONS,
 } from '../../utils/inventoryCategories';
+import KycDocPreviewModal, { KycUserItem } from '../../components/KycDocPreviewModal';
+import { APPLICANT_ROLES, getApplicantRoleConfig } from '../../utils/applicantRoles';
+
+const STAFF_ROLE_LABELS: Record<string, string> = {
+  kasubdit: 'Kasubdit Pengelola',
+  pengelola: 'Pengelola Lapangan',
+  it_admin: 'IT Admin',
+  auditor: 'Auditor SPI',
+};
+
+const isApplicantRole = (role: string) =>
+  APPLICANT_ROLES.some((r) => r.key === role);
+
+const getUserRoleDisplayLabel = (role: string) => {
+  if (STAFF_ROLE_LABELS[role]) return `${STAFF_ROLE_LABELS[role]} (${role})`;
+  if (isApplicantRole(role)) return `${getApplicantRoleConfig(role).label} (${role})`;
+  return role;
+};
+
+const getUserNameDisplayLabel = (role: string) =>
+  isApplicantRole(role) ? getApplicantRoleConfig(role).nameLabel : 'Nama Lengkap';
+
+const getUserDeptDisplayLabel = (role: string) =>
+  isApplicantRole(role) ? getApplicantRoleConfig(role).deptLabel : 'Unit Kerja / Bagian';
+
+const getKycBadgeStyle = (kycStatus: string) => {
+  switch (kycStatus) {
+    case 'VERIFIED':
+      return { label: 'VERIFIED', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
+    case 'PENDING':
+      return { label: 'PENDING', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' };
+    case 'REJECTED':
+      return { label: 'REJECTED', cls: 'bg-red-500/15 text-red-300 border-red-500/30' };
+    default:
+      return { label: 'NONE', cls: 'bg-slate-800 text-slate-400 border-slate-700' };
+  }
+};
 
 const ROLE_OPTIONS = [
   'mahasiswa',
@@ -144,7 +181,21 @@ export default function ItAdminPage() {
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('all');
+  const [userKycFilter, setUserKycFilter] = useState<'all' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'NONE'>('all');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [kycPreviewUser, setKycPreviewUser] = useState<KycUserItem | null>(null);
+  const [processingKycAction, setProcessingKycAction] = useState(false);
+  const [rejectKycModal, setRejectKycModal] = useState<{ user: KycUserItem; reason: string } | null>(null);
+  const [editUserModal, setEditUserModal] = useState<{
+    user: any;
+    name: string;
+    department_or_faculty: string;
+    role: string;
+    kyc_status: string;
+    reputation_flag: string;
+    is_active: boolean;
+  } | null>(null);
+  const [savingUserEdit, setSavingUserEdit] = useState(false);
   const [resetPwdModal, setResetPwdModal] = useState<{ user: any; newPassword: string } | null>(null);
   const [resettingPwd, setResettingPwd] = useState(false);
   const [newStaff, setNewStaff] = useState({
@@ -571,8 +622,16 @@ export default function ItAdminPage() {
 
   const handleUpdateUser = async (
     targetId: string,
-    patch: { role?: string; is_active?: boolean; reputation_flag?: string }
-  ) => {
+    patch: {
+      name?: string;
+      role?: string;
+      is_active?: boolean;
+      department_or_faculty?: string | null;
+      reputation_flag?: string;
+      kyc_status?: string;
+      kyc_reason?: string;
+    }
+  ): Promise<boolean> => {
     try {
       const res = await fetch(apiUrl(`/api/it-admin/users/${targetId}`), {
         method: 'PATCH',
@@ -582,14 +641,52 @@ export default function ItAdminPage() {
       });
       const data = await res.json();
       if (res.ok) {
-        showToast('Akses pengguna diperbarui.');
+        showToast(data.message || 'Akses pengguna diperbarui.');
         fetchUsers();
+        return true;
       } else {
         showToast(data.error || 'Gagal memperbarui akses.', 'error');
+        return false;
       }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+      return false;
     }
+  };
+
+  const handleSaveUserDetailEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editUserModal) return;
+    setSavingUserEdit(true);
+    const isSelf = editUserModal.user.id === user?.id;
+    const ok = await handleUpdateUser(editUserModal.user.id, {
+      name: editUserModal.name,
+      department_or_faculty: editUserModal.department_or_faculty,
+      ...(!isSelf ? { role: editUserModal.role, is_active: editUserModal.is_active } : {}),
+      kyc_status: editUserModal.kyc_status,
+      reputation_flag: editUserModal.reputation_flag,
+    });
+    setSavingUserEdit(false);
+    if (ok) setEditUserModal(null);
+  };
+
+  const handleVerifyKycFromModal = async (userId: string) => {
+    setProcessingKycAction(true);
+    const ok = await handleUpdateUser(userId, { kyc_status: 'VERIFIED' });
+    setProcessingKycAction(false);
+    if (ok) setKycPreviewUser(null);
+  };
+
+  const handleRejectKycSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectKycModal) return;
+    setProcessingKycAction(true);
+    const ok = await handleUpdateUser(rejectKycModal.user.id, {
+      kyc_status: 'REJECTED',
+      kyc_reason: rejectKycModal.reason.trim() || 'Dokumen identitas perlu diperbarui.',
+    });
+    setProcessingKycAction(false);
+    if (ok) setRejectKycModal(null);
   };
 
   const handleResetUserPassword = async (e: React.FormEvent) => {
@@ -753,18 +850,27 @@ export default function ItAdminPage() {
     setDeletingInvId(null);
   };
 
+  const userKycCounts = {
+    pending: usersList.filter((u) => u.kyc_status === 'PENDING').length,
+    verified: usersList.filter((u) => u.kyc_status === 'VERIFIED').length,
+    rejected: usersList.filter((u) => u.kyc_status === 'REJECTED').length,
+    none: usersList.filter((u) => !u.kyc_status || u.kyc_status === 'NONE').length,
+  };
+
   const filteredUsers = usersList.filter((u) => {
     const q = userSearch.trim().toLowerCase();
     const matchesQuery =
       !q ||
-      [u.name, u.email, u.department_or_faculty].some(
+      [u.name, u.email, u.department_or_faculty, u.role].some(
         (field) => typeof field === 'string' && field.toLowerCase().includes(q)
       );
     const matchesRole = userRoleFilter === 'all' || u.role === userRoleFilter;
+    const kycVal = u.kyc_status || 'NONE';
+    const matchesKyc = userKycFilter === 'all' || kycVal === userKycFilter;
     const matchesStatus =
       userStatusFilter === 'all' ||
       (userStatusFilter === 'active' ? u.is_active : !u.is_active);
-    return matchesQuery && matchesRole && matchesStatus;
+    return matchesQuery && matchesRole && matchesKyc && matchesStatus;
   });
 
   if (!isAuthenticated || user?.role !== 'it_admin') {
@@ -1718,7 +1824,7 @@ export default function ItAdminPage() {
               >
                 {STAFF_CREATE_ROLES.map((r) => (
                   <option key={r} value={r}>
-                    {r}
+                    {getUserRoleDisplayLabel(r)}
                   </option>
                 ))}
               </select>
@@ -1739,19 +1845,50 @@ export default function ItAdminPage() {
             </div>
           </form>
 
+          {/* Ringkasan KYC & Sinkronisasi Pendaftar */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            {[
+              { key: 'all' as const, label: 'Semua Akun', count: usersList.length, tone: 'border-slate-700 text-slate-200 bg-slate-900/70' },
+              { key: 'PENDING' as const, label: 'Menunggu KYC', count: userKycCounts.pending, tone: 'border-amber-500/30 text-amber-300 bg-amber-500/10' },
+              { key: 'VERIFIED' as const, label: 'KYC Verified', count: userKycCounts.verified, tone: 'border-emerald-500/30 text-emerald-300 bg-emerald-500/10' },
+              { key: 'REJECTED' as const, label: 'KYC Ditolak', count: userKycCounts.rejected, tone: 'border-red-500/30 text-red-300 bg-red-500/10' },
+              { key: 'NONE' as const, label: 'Staf / Non-KYC', count: userKycCounts.none, tone: 'border-slate-700 text-slate-400 bg-slate-900/40' },
+            ].map((chip) => {
+              const active = userKycFilter === chip.key;
+              return (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={() => setUserKycFilter(chip.key)}
+                  className={`rounded-xl border px-3.5 py-2.5 text-left transition-all ${chip.tone} ${
+                    active ? 'ring-2 ring-blue-500/70 shadow-lg shadow-blue-950/30' : 'opacity-85 hover:opacity-100'
+                  }`}
+                >
+                  <div className="text-[11px] uppercase tracking-wider opacity-80">{chip.label}</div>
+                  <div className="text-xl font-bold mt-0.5">{chip.count}</div>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Filter & Search Users */}
           <div className="glass-card rounded-2xl overflow-hidden">
-            <div className="p-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="text-sm font-semibold text-white">
-                Daftar Akun ({filteredUsers.length} dari {usersList.length})
+            <div className="p-4 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-white">
+                  Daftar Akun Pemohon & Staf ({filteredUsers.length} dari {usersList.length})
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Tersinkronisasi dengan pendaftaran publik (`/register-public`) dan hasil verifikasi Kasubdit (`/admin?view=kyc`).
+                </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
-                  placeholder="Cari nama, email, unit..."
+                  placeholder="Cari nama, email, organisasi/unit..."
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
-                  className="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white w-52"
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white w-56"
                 />
                 <select
                   value={userRoleFilter}
@@ -1760,8 +1897,19 @@ export default function ItAdminPage() {
                 >
                   <option value="all">Semua Role</option>
                   {ROLE_OPTIONS.map((r) => (
-                    <option key={r} value={r}>{r}</option>
+                    <option key={r} value={r}>{getUserRoleDisplayLabel(r)}</option>
                   ))}
+                </select>
+                <select
+                  value={userKycFilter}
+                  onChange={(e) => setUserKycFilter(e.target.value as 'all' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'NONE')}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                >
+                  <option value="all">Semua Status KYC</option>
+                  <option value="PENDING">Menunggu KYC (PENDING)</option>
+                  <option value="VERIFIED">Terverifikasi (VERIFIED)</option>
+                  <option value="REJECTED">Ditolak (REJECTED)</option>
+                  <option value="NONE">Tanpa KYC (NONE)</option>
                 </select>
                 <select
                   value={userStatusFilter}
@@ -1779,10 +1927,10 @@ export default function ItAdminPage() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-slate-800/50 border-b border-slate-700">
-                    <th className="p-4 text-slate-300">Nama & Unit</th>
-                    <th className="p-4 text-slate-300">Email</th>
+                    <th className="p-4 text-slate-300">Identitas & Organisasi / Unit</th>
+                    <th className="p-4 text-slate-300">Email & Daftar</th>
                     <th className="p-4 text-slate-300">Role</th>
-                    <th className="p-4 text-slate-300">KYC</th>
+                    <th className="p-4 text-slate-300">KYC & Berkas</th>
                     <th className="p-4 text-slate-300">Reputasi</th>
                     <th className="p-4 text-slate-300">Status</th>
                     <th className="p-4 text-slate-300">Aksi</th>
@@ -1793,26 +1941,72 @@ export default function ItAdminPage() {
                     <tr><td colSpan={7} className="p-6 text-center text-slate-400">Memuat data pengguna...</td></tr>
                   ) : filteredUsers.length === 0 ? (
                     <tr><td colSpan={7} className="p-6 text-center text-slate-500">Tidak ada pengguna yang sesuai filter.</td></tr>
-                  ) : filteredUsers.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-800/30">
+                  ) : filteredUsers.map((u) => {
+                    const kycBadge = getKycBadgeStyle(u.kyc_status);
+                    const applicant = isApplicantRole(u.role);
+                    const roleCfg = applicant ? getApplicantRoleConfig(u.role) : null;
+                    return (
+                    <tr key={u.id} className="hover:bg-slate-800/30 align-top">
                       <td className="p-4">
-                        <div className="font-medium text-white">{u.name}</div>
-                        <div className="text-xs text-slate-400">{u.department_or_faculty || '-'}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-white">{u.name}</span>
+                          {roleCfg ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                              {roleCfg.shortLabel}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                              {STAFF_ROLE_LABELS[u.role] || u.role}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-400 mt-1">
+                          <span className="text-slate-500">{getUserDeptDisplayLabel(u.role)}: </span>
+                          {u.department_or_faculty ? (
+                            <span className="text-slate-300">{u.department_or_faculty}</span>
+                          ) : (
+                            <span className="italic text-slate-500">Belum diisi</span>
+                          )}
+                        </div>
                       </td>
-                      <td className="p-4 text-slate-400 text-xs">{u.email}</td>
+                      <td className="p-4 text-slate-400 text-xs">
+                        <div className="text-slate-300">{u.email}</div>
+                        {u.created_at && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Daftar: {new Date(u.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-4">
                         <select
                           value={u.role}
                           disabled={u.id === user.id}
                           onChange={(e) => handleUpdateUser(u.id, { role: e.target.value })}
-                          className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white disabled:opacity-50"
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white disabled:opacity-50 max-w-[180px]"
                         >
                           {ROLE_OPTIONS.map((r) => (
-                            <option key={r} value={r}>{r}</option>
+                            <option key={r} value={r}>{getUserRoleDisplayLabel(r)}</option>
                           ))}
                         </select>
                       </td>
-                      <td className="p-4 text-xs text-slate-300">{u.kyc_status}</td>
+                      <td className="p-4 text-xs">
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${kycBadge.cls}`}>
+                            {kycBadge.label}
+                          </span>
+                          {u.identity_doc_url ? (
+                            <button
+                              type="button"
+                              onClick={() => setKycPreviewUser(u)}
+                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-medium whitespace-nowrap"
+                            >
+                              Tinjau Dokumen ({u.identity_doc_type === 'pdf' ? 'PDF' : 'Img'})
+                            </button>
+                          ) : applicant ? (
+                            <span className="text-[11px] text-slate-500 italic">Belum ada dokumen</span>
+                          ) : null}
+                        </div>
+                      </td>
                       <td className="p-4">
                         <select
                           value={u.reputation_flag || 'clear'}
@@ -1839,6 +2033,23 @@ export default function ItAdminPage() {
                         <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"
+                            onClick={() =>
+                              setEditUserModal({
+                                user: u,
+                                name: u.name || '',
+                                department_or_faculty: u.department_or_faculty || '',
+                                role: u.role || 'umum_komersial',
+                                kyc_status: u.kyc_status || 'NONE',
+                                reputation_flag: u.reputation_flag || 'clear',
+                                is_active: Boolean(u.is_active),
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30"
+                          >
+                            Kelola
+                          </button>
+                          <button
+                            type="button"
                             disabled={u.id === user.id}
                             onClick={() => handleUpdateUser(u.id, { is_active: !u.is_active })}
                             className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
@@ -1855,7 +2066,8 @@ export default function ItAdminPage() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                  );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1880,6 +2092,7 @@ export default function ItAdminPage() {
                   'REVOKE_BOOKING',
                   'APPROVE_KYC',
                   'REJECT_KYC',
+                  'RESUBMIT_KYC',
                   'INIT_BAP',
                   'SIGN_BAP',
                   'CREATE_STAFF_ACCOUNT',
@@ -1889,6 +2102,8 @@ export default function ItAdminPage() {
                   'UPDATE_VENUE',
                   'CREATE_INVENTORY',
                   'UPDATE_INVENTORY',
+                  'DELETE_INVENTORY',
+                  'REPORT_INVENTORY_CONDITION',
                   'UPDATE_SMTP_CONFIG',
                   'TEST_SMTP',
                 ].map((act) => (
@@ -2045,6 +2260,236 @@ export default function ItAdminPage() {
                 Tutup
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Detail Akun & Sinkronisasi KYC Modal */}
+      {editUserModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="glass-card max-w-xl w-full rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">Kelola Detail Pengguna & KYC</h3>
+                <p className="text-xs text-slate-400 mt-0.5">{editUserModal.user.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditUserModal(null)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleSaveUserDetailEdit} className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  {getUserNameDisplayLabel(editUserModal.role)}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editUserModal.name}
+                  onChange={(e) =>
+                    setEditUserModal((prev) => (prev ? { ...prev, name: e.target.value } : null))
+                  }
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  {getUserDeptDisplayLabel(editUserModal.role)}
+                </label>
+                <input
+                  type="text"
+                  value={editUserModal.department_or_faculty}
+                  onChange={(e) =>
+                    setEditUserModal((prev) =>
+                      prev ? { ...prev, department_or_faculty: e.target.value } : null
+                    )
+                  }
+                  placeholder={
+                    isApplicantRole(editUserModal.role)
+                      ? getApplicantRoleConfig(editUserModal.role).deptPlaceholder
+                      : 'Contoh: Manajemen Fasilitas'
+                  }
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Role Akun</label>
+                  <select
+                    value={editUserModal.role}
+                    disabled={editUserModal.user.id === user.id}
+                    onChange={(e) =>
+                      setEditUserModal((prev) => (prev ? { ...prev, role: e.target.value } : null))
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white disabled:opacity-50"
+                  >
+                    {ROLE_OPTIONS.map((r) => (
+                      <option key={r} value={r}>
+                        {getUserRoleDisplayLabel(r)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Status Verifikasi KYC</label>
+                  <select
+                    value={editUserModal.kyc_status}
+                    onChange={(e) =>
+                      setEditUserModal((prev) => (prev ? { ...prev, kyc_status: e.target.value } : null))
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                  >
+                    <option value="NONE">NONE (Tanpa KYC)</option>
+                    <option value="PENDING">PENDING (Menunggu Verifikasi)</option>
+                    <option value="VERIFIED">VERIFIED (Disetujui)</option>
+                    <option value="REJECTED">REJECTED (Ditolak)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Flag Reputasi</label>
+                  <select
+                    value={editUserModal.reputation_flag}
+                    onChange={(e) =>
+                      setEditUserModal((prev) =>
+                        prev ? { ...prev, reputation_flag: e.target.value } : null
+                      )
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                  >
+                    <option value="clear">clear</option>
+                    <option value="warning">warning</option>
+                    <option value="blacklisted">blacklisted</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Status Login Akun</label>
+                  <select
+                    value={editUserModal.is_active ? 'active' : 'inactive'}
+                    disabled={editUserModal.user.id === user.id}
+                    onChange={(e) =>
+                      setEditUserModal((prev) =>
+                        prev ? { ...prev, is_active: e.target.value === 'active' } : null
+                      )
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white disabled:opacity-50"
+                  >
+                    <option value="active">Aktif (Dapat Login)</option>
+                    <option value="inactive">Nonaktif (Diblokir)</option>
+                  </select>
+                </div>
+              </div>
+
+              {editUserModal.user.identity_doc_url && (
+                <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between gap-3">
+                  <div className="text-xs text-slate-300">
+                    <div className="font-semibold text-white">Dokumen Identitas Terlampir</div>
+                    <div className="text-slate-400 mt-0.5">
+                      {isApplicantRole(editUserModal.role)
+                        ? getApplicantRoleConfig(editUserModal.role).docLabel
+                        : 'Dokumen Legalitas / Identitas'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editUserModal.user;
+                      setEditUserModal(null);
+                      setKycPreviewUser(target);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-xs font-semibold shrink-0"
+                  >
+                    Tinjau Dokumen
+                  </button>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditUserModal(null)}
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingUserEdit}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                >
+                  {savingUserEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Preview Dokumen KYC Modal */}
+      {kycPreviewUser && (
+        <KycDocPreviewModal
+          user={kycPreviewUser}
+          processing={processingKycAction}
+          onClose={() => setKycPreviewUser(null)}
+          onVerify={handleVerifyKycFromModal}
+          onRequestReject={(u) => {
+            setKycPreviewUser(null);
+            setRejectKycModal({ user: u, reason: '' });
+          }}
+        />
+      )}
+
+      {/* Modal Alasan Penolakan KYC */}
+      {rejectKycModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="glass-card max-w-md w-full rounded-2xl overflow-hidden border border-red-500/30 shadow-2xl">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80">
+              <h3 className="text-lg font-bold text-red-400">Tolak Verifikasi KYC</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {rejectKycModal.user.name} ({rejectKycModal.user.email})
+              </p>
+            </div>
+            <form onSubmit={handleRejectKycSubmit} className="p-5 space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1.5">
+                  Alasan Penolakan (dikirim ke pendaftar)
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={rejectKycModal.reason}
+                  onChange={(e) =>
+                    setRejectKycModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))
+                  }
+                  placeholder="Contoh: Dokumen KTM buram atau Surat Tugas belum ditandatangani..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRejectKycModal(null)}
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={processingKycAction || !rejectKycModal.reason.trim()}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50"
+                >
+                  {processingKycAction ? 'Memproses...' : 'Tolak KYC'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
