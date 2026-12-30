@@ -4,7 +4,13 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiUrl } from '@/utils/api';
-import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
+import {
+  buildLoginRedirectUrl,
+  getDefaultDashboardForRole,
+  getQueryParam,
+  setQueryParams,
+} from '@/utils/urlState';
+import { emitRealtimeSync, subscribeRealtimeSync } from '@/utils/realtimeSync';
 import BookingDocReviewModal, { ReviewDocTab } from '@/components/BookingDocReviewModal';
 import PermitPreviewModal, { IssuedDocTab } from '@/components/PermitPreviewModal';
 import { buildUserToAdminWaMessage, buildWaUrl } from '../../../utils/whatsappHelper';
@@ -13,6 +19,8 @@ import { getApplicantRoleConfig } from '@/utils/applicantRoles';
 type StatusFilter = 'all' | 'pending_group' | 'approved' | 'issues' | 'canceled' | 'draft';
 
 const VALID_FILTERS: StatusFilter[] = ['all', 'pending_group', 'approved', 'issues', 'canceled', 'draft'];
+const APPLICANT_ROLE_KEYS = ['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'];
+const ALLOWED_KYC_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png'];
 
 const VENDOR_CATEGORIES = [
   { value: 'RIGGING', label: 'Rigging' },
@@ -26,11 +34,126 @@ const VENDOR_CATEGORIES = [
   { value: 'ENTERTAINMENT', label: 'Hiburan' },
 ];
 
+const VENDOR_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(
+  VENDOR_CATEGORIES.map((c) => [c.value, c.label])
+);
+
 interface VendorInputRow {
   category: string;
   name: string;
   pic_name: string;
   pic_phone: string;
+}
+
+function getBookingStatusMeta(status?: string | null): { label: string; badgeCls: string } {
+  switch (status) {
+    case 'draft':
+      return {
+        label: 'Draft (Belum Dikirim)',
+        badgeCls: 'bg-slate-500/15 text-slate-300 border border-slate-600',
+      };
+    case 'pending':
+      return {
+        label: 'Menunggu Verifikasi',
+        badgeCls: 'bg-yellow-500/15 text-yellow-400 border border-yellow-500/30',
+      };
+    case 'pending_reschedule':
+      return {
+        label: '🔄 Menunggu Jadwal Ulang',
+        badgeCls: 'bg-purple-500/15 text-purple-300 border border-purple-500/30',
+      };
+    case 'approved':
+      return {
+        label: 'Disetujui',
+        badgeCls: 'bg-green-500/15 text-green-400 border border-green-500/30',
+      };
+    case 'rejected':
+      return {
+        label: 'Ditolak',
+        badgeCls: 'bg-red-500/15 text-red-400 border border-red-500/30',
+      };
+    case 'revoked':
+      return {
+        label: 'Dicabut (Force Majeure)',
+        badgeCls: 'bg-orange-500/15 text-orange-400 border border-orange-500/30',
+      };
+    case 'canceled':
+      return {
+        label: 'Dibatalkan',
+        badgeCls: 'bg-slate-500/15 text-slate-300 border border-slate-600',
+      };
+    default:
+      return {
+        label: status || '-',
+        badgeCls: 'bg-slate-500/10 text-slate-400 border border-slate-700',
+      };
+  }
+}
+
+function getUsageTypeLabel(usageType?: string | null): string {
+  switch (usageType) {
+    case 'main_event_fullday':
+      return 'Acara Utama (Seharian)';
+    case 'main_event_halfday':
+      return 'Acara Utama (Setengah Hari)';
+    case 'gladi_timeslot':
+      return 'Gladi Resik';
+    default:
+      return usageType || '-';
+  }
+}
+
+function getBapStatusLabel(bapStatus?: string | null): string {
+  switch (bapStatus) {
+    case 'COMPLETED':
+      return 'Selesai (Ditandatangani)';
+    case 'IN_PROGRESS':
+      return 'Menunggu Tanda Tangan';
+    case 'NOT_STARTED':
+      return 'Belum Dimulai';
+    default:
+      return bapStatus || '-';
+  }
+}
+
+function getVendorFieldStatusLabel(fieldStatus?: string | null): string {
+  switch (fieldStatus) {
+    case 'DI_LOKASI':
+      return 'Di Lokasi';
+    case 'SELESAI':
+      return 'Selesai';
+    case 'MENUNGGU':
+      return 'Menunggu';
+    default:
+      return fieldStatus || '-';
+  }
+}
+
+function getActivityActionLabel(actionType?: string | null): string {
+  switch (actionType) {
+    case 'CREATED':
+      return 'Pengajuan Dibuat';
+    case 'FINALIZED':
+      return 'Pengajuan Dikirim';
+    case 'APPROVED':
+      return 'Disetujui Kasubdit';
+    case 'REJECTED':
+      return 'Ditolak Kasubdit';
+    case 'REVOKED':
+      return 'Izin Dicabut (Force Majeure)';
+    case 'RESCHEDULED':
+      return 'Pengajuan Jadwal Pengganti';
+    case 'CANCELED_BY_USER':
+      return 'Dibatalkan oleh Pemohon';
+    case 'VENDORS_UPDATED':
+      return 'Manifes Vendor Diperbarui';
+    case 'BAP_INITIATED':
+      return 'BAP Diinisiasi';
+    case 'BAP_SIGNED':
+      return 'BAP Ditandatangani';
+    default:
+      return actionType ? actionType.replace(/_/g, ' ') : '-';
+  }
 }
 
 function formatWitaDate(isoOrDate?: string | null): string {
@@ -61,6 +184,8 @@ export default function UserDashboard() {
   const router = useRouter();
   const [bookings, setBookings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [bookingsError, setBookingsError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const [kycModalOpen, setKycModalOpen] = useState(false);
   const [kycFile, setKycFile] = useState<File | null>(null);
   const [kycDepartment, setKycDepartment] = useState('');
@@ -78,7 +203,6 @@ export default function UserDashboard() {
 
   // Modals state
   const [notesModal, setNotesModal] = useState<{ title: string; notes: string; tone: 'red' | 'orange' } | null>(null);
-  const [cancelDraftTarget, setCancelDraftTarget] = useState<any | null>(null);
   const [cancelBookingModal, setCancelBookingModal] = useState<{ booking: any; reason: string } | null>(null);
   const [cancelingBooking, setCancelingBooking] = useState(false);
   const [deleteBookingTarget, setDeleteBookingTarget] = useState<any | null>(null);
@@ -93,7 +217,6 @@ export default function UserDashboard() {
   const [downloadingDocKey, setDownloadingDocKey] = useState<string | null>(null);
   const [adminWaPhone, setAdminWaPhone] = useState('');
   const [userWaModal, setUserWaModal] = useState<{ booking: any; message: string } | null>(null);
-  const [cancelingDraft, setCancelingDraft] = useState(false);
   const [vendorModalBooking, setVendorModalBooking] = useState<any | null>(null);
   const [vendorRows, setVendorRows] = useState<VendorInputRow[]>([
     { category: '', name: '', pic_name: '', pic_phone: '' },
@@ -113,66 +236,189 @@ export default function UserDashboard() {
     }, 3500);
   }, []);
 
+  const copyTextSafe = useCallback(
+    async (text: string, successMessage: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(successMessage, 'success');
+      } catch {
+        showToast('Gagal menyalin ke clipboard browser.', 'error');
+      }
+    },
+    [showToast]
+  );
+
   const handleStatusFilterChange = (next: StatusFilter) => {
     setStatusFilter(next);
     setCurrentPage(1);
     setQueryParams({ status: next === 'all' ? null : next });
   };
 
-  const fetchBookings = useCallback(() => {
-    fetch(apiUrl('/api/bookings/my-bookings'), {
-      credentials: 'include',
-      cache: 'no-store',
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        setBookings(data.data || []);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
+  const handleResetFilters = () => {
+    setStatusFilter('all');
+    setSearchQuery('');
+    setVenueFilter('all');
+    setCurrentPage(1);
+    setQueryParams({ status: null });
+  };
+
+  const fetchBookings = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const res = await fetch(apiUrl('/api/bookings/my-bookings'), {
+        credentials: 'include',
+        cache: 'no-store',
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memuat riwayat pengajuan Anda.');
+      }
+      setBookings(data.data || []);
+      setBookingsError('');
+    } catch (err: unknown) {
+      console.error(err);
+      const msg = err instanceof Error ? err.message : '';
+      setBookingsError(msg || 'Terjadi kesalahan jaringan saat memuat riwayat pengajuan.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  const fetchAdminWaSetting = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl('/api/settings/admin_whatsapp_number'), { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.data?.value !== undefined) {
+        setAdminWaPhone(String(data.data.value || ''));
+      }
+    } catch {
+      // non-blocking
+    }
+  }, []);
+
+  const handleRefreshDashboard = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([fetchBookings(true), refreshUser(), fetchAdminWaSetting()]);
+      showToast('Data Ruang Kerja Saya diperbarui.', 'success');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    const syncStatusFromUrl = (rawSearch: string) => {
+      const queryPart = rawSearch.includes('?') ? rawSearch.split('?')[1] : rawSearch;
+      const params = new URLSearchParams(queryPart);
+      const s = params.get('status') as StatusFilter | null;
+      if (s && VALID_FILTERS.includes(s)) {
+        setStatusFilter(s);
+      } else {
+        setStatusFilter('all');
+      }
+      setCurrentPage(1);
+    };
+    const onNotifNav = (e: Event) => {
+      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
+      syncStatusFromUrl(detailUrl);
+      void fetchBookings(true);
+      void refreshUser();
+    };
+    const onPopState = () => syncStatusFromUrl(window.location.search);
+    window.addEventListener('notifNavigate', onNotifNav);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('notifNavigate', onNotifNav);
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [fetchBookings, refreshUser]);
 
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push(buildLoginRedirectUrl('/login'));
+      router.replace(buildLoginRedirectUrl('/login'));
       return;
     }
-    if (!['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '')) {
-      if (user?.role === 'kasubdit') router.push('/admin');
-      else if (user?.role === 'pengelola') router.push('/pengelola/dashboard');
-      else if (user?.role === 'it_admin') router.push('/it-admin');
-      else if (user?.role === 'auditor') router.push('/executive');
-      else router.push('/login');
+    if (!APPLICANT_ROLE_KEYS.includes(user?.role || '')) {
+      router.replace(getDefaultDashboardForRole(user?.role));
       return;
     }
-    fetchBookings();
-    fetch(apiUrl('/api/settings/admin_whatsapp_number'))
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.data?.value) {
-          setAdminWaPhone(String(data.data.value));
-        }
-      })
-      .catch(() => {});
-  }, [isAuthenticated, user, router, fetchBookings]);
+    void fetchBookings(false);
+    void fetchAdminWaSetting();
+  }, [isAuthenticated, user?.id, user?.role, router, fetchBookings, fetchAdminWaSetting]);
 
   useEffect(() => {
-    const handleSystemDataUpdated = () => {
-      fetchBookings();
+    if (!isAuthenticated || !APPLICANT_ROLE_KEYS.includes(user?.role || '')) return;
+    const unsubscribe = subscribeRealtimeSync((topic) => {
+      if (topic === 'schedules' || topic === 'all' || topic === 'venues') {
+        void fetchBookings(true);
+      }
+      if (topic === 'all' || topic === 'auth') {
+        void refreshUser();
+        void fetchAdminWaSetting();
+      }
+    });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchBookings(true);
+        void refreshUser();
+      }
     };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('systemDataUpdated', handleSystemDataUpdated);
-      return () => {
-        window.removeEventListener('systemDataUpdated', handleSystemDataUpdated);
-      };
-    }
-  }, [fetchBookings]);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isAuthenticated, user?.role, fetchBookings, refreshUser, fetchAdminWaSetting]);
+
+  useEffect(() => {
+    const hasOpenModal =
+      Boolean(notesModal) ||
+      Boolean(vendorModalBooking) ||
+      Boolean(userWaModal) ||
+      kycModalOpen ||
+      Boolean(cancelBookingModal) ||
+      Boolean(deleteBookingTarget) ||
+      Boolean(detailBooking);
+    if (!hasOpenModal) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (notesModal) {
+        setNotesModal(null);
+      } else if (deleteBookingTarget && !deletingBooking) {
+        setDeleteBookingTarget(null);
+      } else if (cancelBookingModal && !cancelingBooking) {
+        setCancelBookingModal(null);
+      } else if (vendorModalBooking && !savingVendors) {
+        setVendorModalBooking(null);
+      } else if (kycModalOpen && !submittingKyc) {
+        setKycModalOpen(false);
+      } else if (userWaModal) {
+        setUserWaModal(null);
+      } else if (detailBooking) {
+        setDetailBooking(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [
+    notesModal,
+    deleteBookingTarget,
+    deletingBooking,
+    cancelBookingModal,
+    cancelingBooking,
+    vendorModalBooking,
+    savingVendors,
+    kycModalOpen,
+    submittingKyc,
+    userWaModal,
+    detailBooking,
+  ]);
+
+  const isApplicantUser = isAuthenticated && Boolean(user) && APPLICANT_ROLE_KEYS.includes(user?.role || '');
 
   const canCreateBooking =
-    ['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '') &&
+    isApplicantUser &&
     (user?.kyc_status === 'VERIFIED' || (user?.role !== 'umum_komersial' && user?.kyc_status === 'NONE'));
 
   const roleConfig = getApplicantRoleConfig(user?.role);
@@ -183,10 +429,37 @@ export default function UserDashboard() {
     setKycModalOpen(true);
   };
 
+  const handleSelectKycFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    if (!file) {
+      setKycFile(null);
+      return;
+    }
+    const lowerName = file.name.toLowerCase();
+    if (!ALLOWED_KYC_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+      showToast('Format dokumen identitas harus PDF, JPG, atau PNG.', 'error');
+      e.target.value = '';
+      setKycFile(null);
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Ukuran dokumen identitas maksimal 5 MB.', 'error');
+      e.target.value = '';
+      setKycFile(null);
+      return;
+    }
+    setKycFile(file);
+  };
+
   const handleSubmitKycResubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!kycFile) {
       showToast('Pilih berkas dokumen identitas terlebih dahulu.', 'error');
+      return;
+    }
+    const lowerName = kycFile.name.toLowerCase();
+    if (!ALLOWED_KYC_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+      showToast('Format dokumen identitas harus PDF, JPG, atau PNG.', 'error');
       return;
     }
     if (kycFile.size > 5 * 1024 * 1024) {
@@ -208,6 +481,7 @@ export default function UserDashboard() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         await refreshUser();
+        emitRealtimeSync('all');
         setKycModalOpen(false);
         showToast(data.message || 'Dokumen identitas berhasil diunggah ulang.');
       } else {
@@ -234,7 +508,7 @@ export default function UserDashboard() {
   const counts = useMemo(() => {
     return {
       all: bookings.length,
-      pending_group: bookings.filter((b) => ['pending', 'pending_reschedule', 'draft'].includes(b.status)).length,
+      pending_group: bookings.filter((b) => ['pending', 'pending_reschedule'].includes(b.status)).length,
       approved: bookings.filter((b) => b.status === 'approved').length,
       issues: bookings.filter((b) => ['rejected', 'revoked'].includes(b.status)).length,
       canceled: bookings.filter((b) => b.status === 'canceled').length,
@@ -242,9 +516,11 @@ export default function UserDashboard() {
     };
   }, [bookings]);
 
+  const hasActiveFilter = statusFilter !== 'all' || Boolean(searchQuery.trim()) || venueFilter !== 'all';
+
   const filteredBookings = useMemo(() => {
     const list = bookings.filter((b) => {
-      if (statusFilter === 'pending_group' && !['pending', 'pending_reschedule', 'draft'].includes(b.status)) {
+      if (statusFilter === 'pending_group' && !['pending', 'pending_reschedule'].includes(b.status)) {
         return false;
       }
       if (statusFilter === 'approved' && b.status !== 'approved') return false;
@@ -357,28 +633,6 @@ export default function UserDashboard() {
     setUserWaModal({ booking: b, message });
   };
 
-  const handleConfirmCancelDraft = async () => {
-    if (!cancelDraftTarget) return;
-    setCancelingDraft(true);
-    try {
-      const res = await fetch(apiUrl(`/api/bookings/${cancelDraftTarget.id}/draft`), {
-        method: 'DELETE',
-        credentials: 'include',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        showToast(data.message || 'Draft pengajuan dibatalkan dan jadwal dilepas.', 'success');
-        setCancelDraftTarget(null);
-        fetchBookings();
-      } else {
-        showToast(data.error || 'Gagal membatalkan draft.', 'error');
-      }
-    } catch {
-      showToast('Terjadi kesalahan jaringan saat membatalkan draft.', 'error');
-    }
-    setCancelingDraft(false);
-  };
-
   const handleConfirmCancelBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cancelBookingModal) return;
@@ -394,7 +648,8 @@ export default function UserDashboard() {
       if (res.ok) {
         showToast(data.message || 'Pengajuan berhasil dibatalkan.', 'success');
         setCancelBookingModal(null);
-        fetchBookings();
+        emitRealtimeSync('schedules');
+        void fetchBookings(true);
       } else {
         showToast(data.error || 'Gagal membatalkan pengajuan.', 'error');
       }
@@ -419,7 +674,8 @@ export default function UserDashboard() {
           setDetailBooking(null);
         }
         setDeleteBookingTarget(null);
-        fetchBookings();
+        emitRealtimeSync('schedules');
+        void fetchBookings(true);
       } else {
         showToast(data.error || 'Gagal menghapus pengajuan.', 'error');
       }
@@ -455,6 +711,17 @@ export default function UserDashboard() {
       showToast('Lengkapi seluruh kolom vendor sebelum menyimpan.', 'error');
       return;
     }
+    const invalidPhone = vendorRows.find((v) => {
+      const digits = v.pic_phone.replace(/\D/g, '');
+      return digits.length < 8 || digits.length > 15;
+    });
+    if (invalidPhone) {
+      showToast(
+        `Nomor HP/WA PIC "${invalidPhone.pic_phone}" tidak valid (harus 8–15 digit angka).`,
+        'error'
+      );
+      return;
+    }
 
     setSavingVendors(true);
     try {
@@ -468,7 +735,8 @@ export default function UserDashboard() {
       if (res.ok) {
         showToast(data.message || 'Data vendor berhasil dilengkapi.', 'success');
         setVendorModalBooking(null);
-        fetchBookings();
+        emitRealtimeSync('all');
+        void fetchBookings(true);
       } else {
         showToast(data.error || 'Gagal menyimpan data vendor.', 'error');
       }
@@ -478,10 +746,15 @@ export default function UserDashboard() {
     setSavingVendors(false);
   };
 
-  if (loading) {
+  if (!isApplicantUser || loading) {
     return (
-      <div className="min-h-[60vh] flex items-center justify-center">
-        <div className="w-8 h-8 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin"></div>
+      <div className="min-h-[60vh] flex items-center justify-center px-4">
+        <div className="glass-card rounded-2xl p-8 text-center border border-slate-700/60 max-w-sm w-full">
+          <div className="w-9 h-9 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-sm font-medium text-slate-300">
+            {!isApplicantUser ? 'Memverifikasi akses Ruang Kerja Saya...' : 'Memuat data Ruang Kerja Saya...'}
+          </p>
+        </div>
       </div>
     );
   }
@@ -491,19 +764,47 @@ export default function UserDashboard() {
       {/* Header & Global CTA */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
         <div>
-          <h1 className="text-3xl font-bold mb-1.5">Ruang Kerja Saya</h1>
+          <div className="flex flex-wrap items-center gap-3 mb-1.5">
+            <h1 className="text-3xl font-bold">Ruang Kerja Saya</h1>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void handleRefreshDashboard()}
+              title="Segarkan status KYC dan daftar pengajuan Anda"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <svg
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-blue-400' : 'text-slate-300'}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              <span>Segarkan</span>
+            </button>
+          </div>
           <p className="text-slate-400 text-sm">
             Pantau status pengajuan, lengkapi data vendor, dan unduh dokumen izin maupun BAP Anda.
           </p>
         </div>
-        {canCreateBooking && (
+        {canCreateBooking ? (
           <button
             type="button"
             onClick={() => router.push('/booking')}
-            className="self-start sm:self-center shrink-0 premium-gradient hover:opacity-95 text-white font-semibold px-5 py-3 rounded-xl shadow-lg shadow-blue-500/20 transition-all text-sm"
+            className="self-start sm:self-center shrink-0 premium-gradient hover:opacity-95 text-white font-semibold px-5 py-3 rounded-xl shadow-lg shadow-blue-500/20 transition-all text-sm cursor-pointer"
           >
             + Ajukan Pemesanan Baru
           </button>
+        ) : (
+          <span className="self-start sm:self-center shrink-0 px-4 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs font-medium text-slate-300">
+            🔒 Pengajuan menunggu verifikasi identitas
+          </span>
         )}
       </div>
 
@@ -522,10 +823,10 @@ export default function UserDashboard() {
             <div className="font-semibold text-sm flex flex-wrap items-center gap-2">
               <span>
                 {user.kyc_status === 'VERIFIED'
-                  ? 'Identitas Terverifikasi (KYC VERIFIED)'
+                  ? 'Identitas Terverifikasi'
                   : user.kyc_status === 'REJECTED'
-                    ? 'Verifikasi Identitas Ditolak (KYC REJECTED)'
-                    : `Menunggu Verifikasi Identitas (KYC ${user.kyc_status})`}
+                    ? 'Verifikasi Identitas Ditolak'
+                    : 'Menunggu Verifikasi Identitas'}
               </span>
               <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-900/60 border border-current/25">
                 {roleConfig.shortLabel}
@@ -536,18 +837,35 @@ export default function UserDashboard() {
                 ? 'Dokumen identitas Anda telah disetujui Kasubdit. Anda sudah dapat mengajukan pemesanan fasilitas.'
                 : user.kyc_status === 'REJECTED'
                   ? 'Dokumen identitas Anda ditolak oleh Kasubdit. Unggah ulang dokumen perbaikan agar akun dapat diverifikasi.'
-                  : 'Dokumen identitas Anda sedang ditinjau Kasubdit. Fitur pengajuan booking akan terbuka otomatis setelah diverifikasi.'}
+                  : 'Dokumen identitas Anda sedang ditinjau Kasubdit. Fitur pengajuan pemesanan akan terbuka otomatis setelah diverifikasi.'}
             </p>
           </div>
           {user.kyc_status === 'REJECTED' && (
             <button
               type="button"
               onClick={handleOpenKycResubmit}
-              className="shrink-0 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-colors shadow-lg shadow-red-600/20"
+              className="shrink-0 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-colors shadow-lg shadow-red-600/20 cursor-pointer"
             >
               📤 Unggah Ulang Dokumen Identitas
             </button>
           )}
+        </div>
+      )}
+
+      {/* Error State Banner */}
+      {bookingsError && (
+        <div className="mb-6 p-4 rounded-2xl bg-red-500/10 border border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-red-300">Gagal Memuat Riwayat Pengajuan</p>
+            <p className="text-xs text-slate-300 mt-0.5">{bookingsError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchBookings(false)}
+            className="self-start sm:self-center px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
+          >
+            Coba Muat Ulang
+          </button>
         </div>
       )}
 
@@ -562,7 +880,7 @@ export default function UserDashboard() {
           },
           {
             key: 'pending_group' as StatusFilter,
-            label: 'Menunggu / Draft',
+            label: 'Menunggu Verifikasi',
             value: counts.pending_group,
             accent: 'text-amber-400',
           },
@@ -583,7 +901,7 @@ export default function UserDashboard() {
             key={card.key}
             type="button"
             onClick={() => handleStatusFilterChange(card.key)}
-            className={`glass-card rounded-2xl p-4 text-left border transition-all ${
+            className={`glass-card rounded-2xl p-4 text-left border transition-all cursor-pointer ${
               statusFilter === card.key
                 ? 'border-blue-500/70 bg-blue-500/10'
                 : 'border-slate-700/70 hover:border-slate-500'
@@ -596,21 +914,21 @@ export default function UserDashboard() {
       </div>
 
       {/* Filter Tabs & Search Toolbar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-5">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-5">
         <div className="flex flex-wrap gap-1.5 bg-slate-900/60 p-1 rounded-xl border border-slate-700/60">
           {[
-            { id: 'all' as StatusFilter, label: 'Semua' },
-            { id: 'pending_group' as StatusFilter, label: 'Menunggu' },
+            { id: 'all' as StatusFilter, label: `Semua (${counts.all})` },
+            { id: 'pending_group' as StatusFilter, label: `Menunggu (${counts.pending_group})` },
             { id: 'draft' as StatusFilter, label: `Draft (${counts.draft})` },
-            { id: 'approved' as StatusFilter, label: 'Disetujui' },
-            { id: 'issues' as StatusFilter, label: 'Ditolak / Dicabut' },
+            { id: 'approved' as StatusFilter, label: `Disetujui (${counts.approved})` },
+            { id: 'issues' as StatusFilter, label: `Ditolak / Dicabut (${counts.issues})` },
             { id: 'canceled' as StatusFilter, label: `Dibatalkan (${counts.canceled})` },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => handleStatusFilterChange(tab.id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 statusFilter === tab.id
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-400 hover:text-white hover:bg-slate-800'
@@ -629,8 +947,8 @@ export default function UserDashboard() {
               setSearchQuery(e.target.value);
               setCurrentPage(1);
             }}
-            placeholder="Cari nama kegiatan, kode BRG, atau fasilitas..."
-            className="bg-slate-900/80 border border-slate-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white w-full sm:w-56 focus:ring-2 focus:ring-blue-500 outline-none"
+            placeholder="Cari kegiatan, kode BRG, no. surat, fasilitas..."
+            className="bg-slate-900/80 border border-slate-700 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white w-full sm:w-72 focus:ring-2 focus:ring-blue-500 outline-none"
           />
           {availableVenues.length > 0 && (
             <select
@@ -639,7 +957,7 @@ export default function UserDashboard() {
                 setVenueFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="bg-slate-900/80 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white max-w-[180px]"
+              className="bg-slate-900/80 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white max-w-[185px]"
             >
               <option value="all">Semua Fasilitas</option>
               {availableVenues.map((v) => (
@@ -658,6 +976,15 @@ export default function UserDashboard() {
             <option value="newest">Pengajuan Terbaru</option>
             <option value="event_asc">Hari H Terdekat</option>
           </select>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+            >
+              Reset Filter
+            </button>
+          )}
         </div>
       </div>
 
@@ -677,16 +1004,42 @@ export default function UserDashboard() {
             <tbody className="divide-y divide-slate-800/60">
               {paginatedBookings.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-10 text-center text-slate-500 text-sm">
-                    {bookings.length === 0
-                      ? 'Belum ada riwayat pengajuan. Klik "+ Ajukan Pemesanan Baru" untuk memulai.'
-                      : 'Tidak ada pengajuan yang cocok dengan filter saat ini.'}
+                  <td colSpan={5} className="p-10 text-center text-slate-400 text-sm">
+                    {bookingsError ? (
+                      <span>Data pengajuan belum dapat dimuat. Silakan klik tombol &quot;Coba Muat Ulang&quot; di atas.</span>
+                    ) : bookings.length === 0 ? (
+                      canCreateBooking ? (
+                        <span>Belum ada riwayat pengajuan. Klik &quot;+ Ajukan Pemesanan Baru&quot; untuk memulai.</span>
+                      ) : user?.kyc_status === 'REJECTED' ? (
+                        <span>
+                          Dokumen identitas Anda perlu diperbaiki sebelum mengajukan pemesanan. Klik &quot;Unggah Ulang Dokumen Identitas&quot; di atas.
+                        </span>
+                      ) : (
+                        <span>
+                          Dokumen identitas Anda sedang ditinjau Kasubdit. Tombol pengajuan pemesanan akan aktif otomatis setelah verifikasi disetujui.
+                        </span>
+                      )
+                    ) : (
+                      <div className="space-y-3">
+                        <p>Tidak ada pengajuan yang cocok dengan filter atau kata kunci saat ini.</p>
+                        {hasActiveFilter && (
+                          <button
+                            type="button"
+                            onClick={handleResetFilters}
+                            className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white cursor-pointer"
+                          >
+                            Reset Semua Filter
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </td>
                 </tr>
               ) : (
                 paginatedBookings.map((b: any) => {
                   const mainSchedules = (b.schedules || []).filter(
-                    (s: any) => s.usage_type === 'main_event_fullday'
+                    (s: any) =>
+                      s.usage_type === 'main_event_fullday' || s.usage_type === 'main_event_halfday'
                   );
                   const gladiSchedule = (b.schedules || []).find((s: any) => s.usage_type === 'gladi_timeslot');
                   const venueName =
@@ -708,9 +1061,11 @@ export default function UserDashboard() {
                   const draftRemainingMins = activeTempLock?.expires_at
                     ? Math.ceil((new Date(activeTempLock.expires_at).getTime() - Date.now()) / 60000)
                     : 0;
+                  const canEditVendors = b.can_edit_vendors !== false;
                   const needsVendorCompletion =
                     b.external_logistics_status === 'pending' &&
                     ['pending', 'pending_reschedule', 'approved'].includes(b.status);
+                  const statusMeta = getBookingStatusMeta(b.status);
 
                   return (
                     <tr key={b.id} className="hover:bg-slate-800/30 transition-colors align-top">
@@ -720,10 +1075,7 @@ export default function UserDashboard() {
                           {b.nomor_surat ? (
                             <button
                               type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(b.nomor_surat);
-                                showToast('Nomor surat resmi disalin!', 'success');
-                              }}
+                              onClick={() => void copyTextSafe(b.nomor_surat, 'Nomor surat resmi disalin!')}
                               className="font-mono text-xs text-blue-300 bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 px-2.5 py-1 rounded w-fit text-left cursor-copy transition-colors"
                               title="Klik untuk menyalin Nomor Surat Resmi"
                             >
@@ -742,10 +1094,7 @@ export default function UserDashboard() {
                           <div className="flex items-center gap-2 mt-0.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(b.booking_code);
-                                showToast(`ID Tiket ${b.booking_code} disalin!`, 'success');
-                              }}
+                              onClick={() => void copyTextSafe(b.booking_code, `ID Tiket ${b.booking_code} disalin!`)}
                               className="text-[11px] text-slate-400 hover:text-white font-mono cursor-copy transition-colors"
                               title="Salin ID Tiket"
                             >
@@ -865,39 +1214,11 @@ export default function UserDashboard() {
 
                       {/* Status */}
                       <td className="p-4">
-                        {b.status === 'draft' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/15 text-slate-300 border border-slate-600">
-                            Draft (Belum Submit)
-                          </span>
-                        ) : b.status === 'pending' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-yellow-500/15 text-yellow-400 border border-yellow-500/30">
-                            Pending
-                          </span>
-                        ) : b.status === 'pending_reschedule' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                            🔄 Reschedule
-                          </span>
-                        ) : b.status === 'approved' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-green-500/15 text-green-400 border border-green-500/30">
-                            Approved
-                          </span>
-                        ) : b.status === 'rejected' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-red-500/15 text-red-400 border border-red-500/30">
-                            Rejected
-                          </span>
-                        ) : b.status === 'revoked' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-orange-500/15 text-orange-400 border border-orange-500/30">
-                            Revoked (Force Majeure)
-                          </span>
-                        ) : b.status === 'canceled' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/15 text-slate-300 border border-slate-600">
-                            Dibatalkan
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/10 text-slate-400">
-                            {b.status}
-                          </span>
-                        )}
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${statusMeta.badgeCls}`}
+                        >
+                          {statusMeta.label}
+                        </span>
                       </td>
 
                       {/* Aksi */}
@@ -914,7 +1235,7 @@ export default function UserDashboard() {
                                     tab: 'permit',
                                   })
                                 }
-                                className="bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full"
+                                className="bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full cursor-pointer"
                               >
                                 👁️ Lihat Surat Izin
                               </button>
@@ -929,7 +1250,7 @@ export default function UserDashboard() {
                                     `permit-${b.id}`
                                   )
                                 }
-                                className="bg-green-500/15 hover:bg-green-600 text-green-400 hover:text-white border border-green-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full disabled:opacity-50"
+                                className="bg-green-500/15 hover:bg-green-600 text-green-400 hover:text-white border border-green-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full disabled:opacity-50 cursor-pointer"
                               >
                                 {downloadingDocKey === `permit-${b.id}` ? '⏳ Mengunduh...' : '📥 Unduh Surat Izin'}
                               </button>
@@ -950,7 +1271,7 @@ export default function UserDashboard() {
                                       `bap-${completedBapSchedule.id}`
                                     )
                                   }
-                                  className="bg-blue-500/15 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full disabled:opacity-50"
+                                  className="bg-blue-500/15 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/30 px-3 py-2 rounded-lg text-xs font-semibold transition-all w-full disabled:opacity-50 cursor-pointer"
                                 >
                                   {downloadingDocKey === `bap-${completedBapSchedule.id}`
                                     ? '⏳ Mengunduh...'
@@ -963,10 +1284,16 @@ export default function UserDashboard() {
                           {needsVendorCompletion && (
                             <button
                               type="button"
+                              disabled={!canEditVendors}
+                              title={!canEditVendors ? b.vendor_edit_block_reason || 'Pengisian vendor terkunci' : undefined}
                               onClick={() => openVendorModal(b)}
-                              className="bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-slate-950 border border-amber-500/40 px-3 py-2 rounded-lg text-xs font-bold transition-all w-full"
+                              className={`px-3 py-2 rounded-lg text-xs font-bold transition-all w-full border ${
+                                canEditVendors
+                                  ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-slate-950 border-amber-500/40 cursor-pointer'
+                                  : 'bg-slate-900/50 text-slate-500 border-slate-800 cursor-not-allowed'
+                              }`}
                             >
-                              🚚 Lengkapi Data Vendor
+                              {canEditVendors ? '🚚 Lengkapi Data Vendor' : '🔒 Vendor Terkunci (H-3)'}
                             </button>
                           )}
 
@@ -975,10 +1302,16 @@ export default function UserDashboard() {
                             ['pending', 'pending_reschedule', 'approved'].includes(b.status) && (
                               <button
                                 type="button"
+                                disabled={!canEditVendors}
+                                title={!canEditVendors ? b.vendor_edit_block_reason || 'Manifes vendor terkunci' : undefined}
                                 onClick={() => openVendorModal(b)}
-                                className="bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full border ${
+                                  canEditVendors
+                                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-600 cursor-pointer'
+                                    : 'bg-slate-900/50 text-slate-500 border-slate-800 cursor-not-allowed'
+                                }`}
                               >
-                                Kelola Vendor ({b.vendors.length})
+                                {canEditVendors ? `Kelola Vendor (${b.vendors.length})` : `🔒 Vendor Terkunci (${b.vendors.length})`}
                               </button>
                             )}
 
@@ -994,8 +1327,10 @@ export default function UserDashboard() {
                           {b.status === 'draft' && (
                             <button
                               type="button"
+                              disabled={!canCreateBooking}
+                              title={!canCreateBooking ? 'Akun harus terverifikasi KYC untuk melanjutkan pengajuan' : undefined}
                               onClick={() => router.push(`/booking?draft_id=${b.id}`)}
-                              className="bg-blue-600 hover:bg-blue-500 text-white px-3 py-2 rounded-lg text-xs font-bold transition-all w-full"
+                              className="bg-blue-600 hover:bg-blue-500 text-white px-3 py-2 rounded-lg text-xs font-bold transition-all w-full disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                             >
                               Lanjutkan Pengajuan →
                             </button>
@@ -1020,7 +1355,7 @@ export default function UserDashboard() {
                                   tone: 'red',
                                 })
                               }
-                              className="bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 px-3 py-2 rounded-lg text-xs font-medium transition-all w-full"
+                              className="bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 px-3 py-2 rounded-lg text-xs font-medium transition-all w-full cursor-pointer"
                             >
                               Baca Catatan Penolakan
                             </button>
@@ -1037,14 +1372,16 @@ export default function UserDashboard() {
                                     tone: 'orange',
                                   })
                                 }
-                                className="bg-slate-800 hover:bg-slate-700 text-orange-300 border border-orange-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                                className="bg-slate-800 hover:bg-slate-700 text-orange-300 border border-orange-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full cursor-pointer"
                               >
                                 Baca Alasan Pencabutan
                               </button>
                               <button
                                 type="button"
+                                disabled={!canCreateBooking}
+                                title={!canCreateBooking ? 'Akun harus terverifikasi KYC untuk memilih jadwal pengganti' : undefined}
                                 onClick={() => router.push(`/booking?reschedule_id=${b.id}`)}
-                                className="bg-orange-500 hover:bg-orange-600 text-white px-3 py-2 rounded-lg text-xs font-bold transition-all w-full"
+                                className="bg-orange-500 hover:bg-orange-600 text-white px-3 py-2 rounded-lg text-xs font-bold transition-all w-full disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                               >
                                 Pilih Jadwal Pengganti
                               </button>
@@ -1054,8 +1391,10 @@ export default function UserDashboard() {
                           {['rejected', 'canceled', 'revoked'].includes(b.status) && (
                             <button
                               type="button"
+                              disabled={!canCreateBooking}
+                              title={!canCreateBooking ? 'Akun harus terverifikasi KYC untuk mengajukan ulang' : undefined}
                               onClick={() => router.push(`/booking?clone_id=${b.id}`)}
-                              className="bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                              className="bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                             >
                               ↻ Ajukan Ulang (Salin Data)
                             </button>
@@ -1065,7 +1404,7 @@ export default function UserDashboard() {
                             <button
                               type="button"
                               onClick={() => setCancelBookingModal({ booking: b, reason: '' })}
-                              className="bg-amber-500/10 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full"
+                              className="bg-amber-500/10 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-all w-full cursor-pointer"
                             >
                               Batalkan Pengajuan
                             </button>
@@ -1095,14 +1434,14 @@ export default function UserDashboard() {
                             <button
                               type="button"
                               onClick={() => setDetailBooking(b)}
-                              className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all"
+                              className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer"
                             >
                               Detail
                             </button>
                             <button
                               type="button"
                               onClick={() => openUserWaHelpModal(b)}
-                              className="flex-1 bg-slate-800/80 hover:bg-green-600/20 text-slate-300 hover:text-green-300 border border-slate-700 hover:border-green-500/40 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all"
+                              className="flex-1 bg-slate-800/80 hover:bg-green-600/20 text-slate-300 hover:text-green-300 border border-slate-700 hover:border-green-500/40 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer"
                             >
                               💬 Admin
                             </button>
@@ -1142,9 +1481,9 @@ export default function UserDashboard() {
                     type="button"
                     disabled={currentPage <= 1}
                     onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
                   >
-                    ‹ Prev
+                    ‹ Sebelumnya
                   </button>
                   <span className="px-2 text-slate-300">
                     Hal {Math.min(currentPage, totalPages)} / {totalPages}
@@ -1153,9 +1492,9 @@ export default function UserDashboard() {
                     type="button"
                     disabled={currentPage >= totalPages}
                     onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
                   >
-                    Next ›
+                    Berikutnya ›
                   </button>
                 </div>
               )}
@@ -1185,35 +1524,6 @@ export default function UserDashboard() {
         </div>
       )}
 
-      {/* Modal Konfirmasi Batalkan Draft */}
-      {cancelDraftTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-white mb-2">Batalkan Draft Pengajuan?</h3>
-            <p className="text-sm text-slate-300 mb-6">
-              Draft <strong>{cancelDraftTarget.event_name}</strong> ({cancelDraftTarget.booking_code}) akan dihapus dan kunci jadwal sementaranya langsung dilepas.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setCancelDraftTarget(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-300"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmCancelDraft}
-                disabled={cancelingDraft}
-                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                {cancelingDraft ? 'Membatalkan...' : 'Ya, Batalkan Draft'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Modal Lengkapi / Kelola Data Vendor Eksternal */}
       {vendorModalBooking && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
@@ -1228,7 +1538,7 @@ export default function UserDashboard() {
               <button
                 type="button"
                 onClick={() => setVendorModalBooking(null)}
-                className="text-slate-400 hover:text-white p-1"
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -1241,7 +1551,7 @@ export default function UserDashboard() {
                     <button
                       type="button"
                       onClick={() => setVendorRows(vendorRows.filter((_, i) => i !== index))}
-                      className="absolute top-2.5 right-3 text-xs text-red-400 hover:text-red-300"
+                      className="absolute top-2.5 right-3 text-xs text-red-400 hover:text-red-300 cursor-pointer"
                     >
                       Hapus
                     </button>
@@ -1272,6 +1582,7 @@ export default function UserDashboard() {
                       <input
                         type="text"
                         required
+                        maxLength={120}
                         value={vendor.name}
                         onChange={(e) => {
                           const next = [...vendorRows];
@@ -1287,6 +1598,7 @@ export default function UserDashboard() {
                       <input
                         type="text"
                         required
+                        maxLength={120}
                         value={vendor.pic_name}
                         onChange={(e) => {
                           const next = [...vendorRows];
@@ -1298,10 +1610,11 @@ export default function UserDashboard() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">No. HP / WA PIC *</label>
+                      <label className="block text-xs text-slate-400 mb-1">No. HP / WA PIC (8–15 digit) *</label>
                       <input
-                        type="text"
+                        type="tel"
                         required
+                        maxLength={20}
                         value={vendor.pic_phone}
                         onChange={(e) => {
                           const next = [...vendorRows];
@@ -1318,10 +1631,11 @@ export default function UserDashboard() {
 
               <button
                 type="button"
+                disabled={vendorRows.length >= 30}
                 onClick={() =>
                   setVendorRows([...vendorRows, { category: '', name: '', pic_name: '', pic_phone: '' }])
                 }
-                className="w-full border border-dashed border-slate-600 hover:border-blue-500 text-slate-300 hover:text-blue-300 py-2.5 rounded-xl text-xs font-semibold transition-colors"
+                className="w-full border border-dashed border-slate-600 hover:border-blue-500 text-slate-300 hover:text-blue-300 py-2.5 rounded-xl text-xs font-semibold transition-colors disabled:opacity-40 cursor-pointer"
               >
                 + Tambah Baris Vendor
               </button>
@@ -1330,14 +1644,14 @@ export default function UserDashboard() {
                 <button
                   type="button"
                   onClick={() => setVendorModalBooking(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-300"
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-300 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={savingVendors}
-                  className="px-5 py-2 rounded-xl premium-gradient text-sm font-semibold text-white disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl premium-gradient text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
                 >
                   {savingVendors ? 'Menyimpan...' : 'Simpan Data Vendor'}
                 </button>
@@ -1377,13 +1691,15 @@ export default function UserDashboard() {
                 <p className="text-xs text-slate-400 mt-1">
                   {userWaModal.booking.event_name} ·{' '}
                   <span className="font-mono text-blue-400">{userWaModal.booking.booking_code}</span> · Status:{' '}
-                  <span className="uppercase font-semibold text-slate-200">{userWaModal.booking.status}</span>
+                  <span className="font-semibold text-slate-200">
+                    {getBookingStatusMeta(userWaModal.booking.status).label}
+                  </span>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setUserWaModal(null)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 ✕
               </button>
@@ -1402,7 +1718,7 @@ export default function UserDashboard() {
                 <button
                   type="button"
                   onClick={() => openUserWaHelpModal(userWaModal.booking)}
-                  className="text-xs text-blue-400 hover:text-blue-300"
+                  className="text-xs text-blue-400 hover:text-blue-300 cursor-pointer"
                 >
                   Reset Template
                 </button>
@@ -1420,11 +1736,8 @@ export default function UserDashboard() {
             <div className="p-5 border-t border-slate-700/50 bg-slate-900/70 flex flex-wrap justify-between items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(userWaModal.message);
-                  showToast('Teks pesan berhasil disalin!', 'success');
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                onClick={() => void copyTextSafe(userWaModal.message, 'Teks pesan berhasil disalin!')}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
               >
                 📋 Salin Pesan
               </button>
@@ -1432,7 +1745,7 @@ export default function UserDashboard() {
                 <button
                   type="button"
                   onClick={() => setUserWaModal(null)}
-                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800 cursor-pointer"
                 >
                   Tutup
                 </button>
@@ -1466,7 +1779,7 @@ export default function UserDashboard() {
               <button
                 type="button"
                 onClick={() => setKycModalOpen(false)}
-                className="text-slate-400 hover:text-white px-2 py-1"
+                className="text-slate-400 hover:text-white px-2 py-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -1478,6 +1791,7 @@ export default function UserDashboard() {
               </label>
               <input
                 type="text"
+                maxLength={160}
                 placeholder={roleConfig.deptPlaceholder}
                 value={kycDepartment}
                 onChange={(e) => setKycDepartment(e.target.value)}
@@ -1495,10 +1809,12 @@ export default function UserDashboard() {
                   accept=".pdf,.jpg,.jpeg,.png"
                   required
                   className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                  onChange={(e) => setKycFile(e.target.files ? e.target.files[0] : null)}
+                  onChange={handleSelectKycFile}
                 />
-                <span className="text-xs font-medium text-slate-200 block">
-                  {kycFile ? kycFile.name : 'Klik atau seret berkas pengganti'}
+                <span className="text-xs font-medium text-slate-200 block truncate">
+                  {kycFile
+                    ? `${kycFile.name} (${(kycFile.size / 1024).toFixed(1)} KB)`
+                    : 'Klik atau seret berkas pengganti'}
                 </span>
                 <span className="text-[11px] text-slate-500 mt-1 block">{roleConfig.docHint}</span>
               </div>
@@ -1508,14 +1824,14 @@ export default function UserDashboard() {
               <button
                 type="button"
                 onClick={() => setKycModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300"
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                disabled={submittingKyc}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                disabled={submittingKyc || !kycFile}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 cursor-pointer"
               >
                 {submittingKyc ? 'Mengunggah...' : 'Kirim Ulang Dokumen'}
               </button>
@@ -1562,14 +1878,14 @@ export default function UserDashboard() {
               <button
                 type="button"
                 onClick={() => setCancelBookingModal(null)}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300"
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
               >
                 Kembali
               </button>
               <button
                 type="submit"
                 disabled={cancelingBooking}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50 cursor-pointer"
               >
                 {cancelingBooking ? 'Membatalkan...' : 'Ya, Batalkan Pengajuan'}
               </button>
@@ -1589,7 +1905,8 @@ export default function UserDashboard() {
                 <span className="font-mono text-blue-300">{deleteBookingTarget.booking_code}</span>
               </p>
               <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                Status pengajuan: <strong className="uppercase text-slate-200">{deleteBookingTarget.status}</strong>.
+                Status pengajuan:{' '}
+                <strong className="text-slate-200">{getBookingStatusMeta(deleteBookingTarget.status).label}</strong>.
                 Data dan lampiran pengajuan ini akan dihapus permanen dari Ruang Kerja Anda.
               </p>
             </div>
@@ -1598,7 +1915,7 @@ export default function UserDashboard() {
               <button
                 type="button"
                 onClick={() => setDeleteBookingTarget(null)}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300"
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
               >
                 Batal
               </button>
@@ -1606,7 +1923,7 @@ export default function UserDashboard() {
                 type="button"
                 disabled={deletingBooking}
                 onClick={handleConfirmDeleteBooking}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 cursor-pointer"
               >
                 {deletingBooking ? 'Menghapus...' : 'Ya, Hapus Permanen'}
               </button>
@@ -1625,8 +1942,12 @@ export default function UserDashboard() {
                   <span className="font-mono text-xs px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
                     {detailBooking.booking_code}
                   </span>
-                  <span className="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300 uppercase font-semibold">
-                    {detailBooking.status}
+                  <span
+                    className={`text-xs px-2.5 py-0.5 rounded-full font-semibold ${
+                      getBookingStatusMeta(detailBooking.status).badgeCls
+                    }`}
+                  >
+                    {getBookingStatusMeta(detailBooking.status).label}
                   </span>
                 </div>
                 <h3 className="text-lg font-bold text-white mt-2">{detailBooking.event_name}</h3>
@@ -1637,7 +1958,7 @@ export default function UserDashboard() {
               <button
                 type="button"
                 onClick={() => setDetailBooking(null)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 ✕
               </button>
@@ -1660,7 +1981,7 @@ export default function UserDashboard() {
 
               <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800">
                 <div className="font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                  Jadwal & Status BAP ({detailBooking.schedules?.length || 0} slot)
+                  Jadwal &amp; Status BAP ({detailBooking.schedules?.length || 0} slot)
                 </div>
                 {detailBooking.schedules?.length > 0 ? (
                   <div className="space-y-1.5">
@@ -1668,11 +1989,11 @@ export default function UserDashboard() {
                       <div key={s.id} className="flex flex-wrap justify-between gap-2 p-2 rounded-lg bg-slate-950/70 border border-slate-800">
                         <div>
                           <span className="font-semibold text-white">{s.venue?.name || '-'}</span>{' '}
-                          <span className="text-slate-400">({s.usage_type})</span>
+                          <span className="text-slate-400">({getUsageTypeLabel(s.usage_type)})</span>
                         </div>
                         <div className="text-slate-300">
                           {formatWitaDate(s.start_time)} ({formatWitaTime(s.start_time)}–{formatWitaTime(s.end_time)} WITA) · BAP:{' '}
-                          <span className="font-mono text-cyan-300">{s.bap_status}</span>
+                          <span className="text-cyan-300 font-medium">{getBapStatusLabel(s.bap_status)}</span>
                         </div>
                       </div>
                     ))}
@@ -1709,9 +2030,11 @@ export default function UserDashboard() {
                     {detailBooking.vendors.map((v: any) => (
                       <div key={v.id} className="flex flex-wrap justify-between gap-2 p-2 rounded-lg bg-slate-950/70 border border-slate-800">
                         <span className="text-slate-200">
-                          <strong>{v.vendor_name}</strong> ({v.vendor_category.replace(/_/g, ' ')}) — PIC: {v.pic_name}
+                          <strong>{v.vendor_name}</strong> ({VENDOR_CATEGORY_LABELS[v.vendor_category] || v.vendor_category.replace(/_/g, ' ')}) — PIC: {v.pic_name}
                         </span>
-                        <span className="font-mono text-emerald-300">{v.check_in_status}</span>
+                        <span className="text-emerald-300 font-medium">
+                          {getVendorFieldStatusLabel(v.check_in_status)}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -1727,7 +2050,7 @@ export default function UserDashboard() {
                     {detailBooking.activityLogs.map((log: any) => (
                       <div key={log.id} className="p-2 rounded-lg bg-slate-950/70 border border-slate-800">
                         <div className="flex justify-between gap-2">
-                          <span className="font-semibold text-blue-300">{log.action_type}</span>
+                          <span className="font-semibold text-blue-300">{getActivityActionLabel(log.action_type)}</span>
                           <span className="text-slate-500">
                             {formatWitaDate(log.timestamp)} {formatWitaTime(log.timestamp)} WITA
                           </span>
@@ -1752,7 +2075,7 @@ export default function UserDashboard() {
                       setDetailBooking(null);
                       setDeleteBookingTarget(target);
                     }}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30"
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 cursor-pointer"
                   >
                     🗑️ Hapus Pengajuan
                   </button>
@@ -1761,7 +2084,7 @@ export default function UserDashboard() {
               <button
                 type="button"
                 onClick={() => setDetailBooking(null)}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white"
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
               >
                 Tutup
               </button>

@@ -1,15 +1,17 @@
 'use client';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import ReactMarkdown from 'react-markdown';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import DatePicker from 'react-datepicker';
+import DatePicker, { registerLocale } from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { differenceInCalendarDays, format } from 'date-fns';
+import { id as localeId } from 'date-fns/locale';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
-import { emitRealtimeSync } from '@/utils/realtimeSync';
+import { emitRealtimeSync, subscribeRealtimeSync } from '@/utils/realtimeSync';
+
+registerLocale('id', localeId);
 
 interface VenueItem {
   id: string;
@@ -19,10 +21,58 @@ interface VenueItem {
 
 const STEP_LABELS = [
   'Persetujuan SOP',
-  'Acara & Tanggal',
-  'Gladi & Logistik',
+  'Acara, Tanggal & Vendor',
+  'Gladi & Cek Jadwal',
   'Unggah Dokumen',
 ];
+
+function renderSopLines(raw: string): React.ReactNode[] {
+  return raw.split('\n').map((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return <div key={idx} className="h-2.5" />;
+    }
+    if (trimmed === '---' || trimmed === '***' || trimmed === '___') {
+      return <hr key={idx} className="border-slate-700 my-2.5" />;
+    }
+    if (trimmed.startsWith('# ')) {
+      return (
+        <h3 key={idx} className="text-base font-bold text-white mt-2">
+          {trimmed.slice(2).replace(/\*\*/g, '')}
+        </h3>
+      );
+    }
+    if (trimmed.startsWith('## ')) {
+      return (
+        <h4 key={idx} className="text-sm font-bold text-blue-300 mt-2">
+          {trimmed.slice(3).replace(/\*\*/g, '')}
+        </h4>
+      );
+    }
+    if (trimmed.startsWith('### ') || (trimmed.startsWith('**') && trimmed.endsWith('**') && trimmed.length > 4)) {
+      const clean = trimmed.startsWith('### ') ? trimmed.slice(4) : trimmed.slice(2, -2);
+      return (
+        <p key={idx} className="text-sm font-bold text-white mt-2">
+          {clean.replace(/\*\*/g, '')}
+        </p>
+      );
+    }
+    const parts = trimmed.split(/(\*\*[^*]+\*\*)/g);
+    return (
+      <p key={idx} className="text-sm text-slate-300 leading-relaxed">
+        {parts.map((part, pIdx) =>
+          part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+            <strong key={pIdx} className="text-white font-semibold">
+              {part.slice(2, -2)}
+            </strong>
+          ) : (
+            <React.Fragment key={pIdx}>{part}</React.Fragment>
+          )
+        )}
+      </p>
+    );
+  });
+}
 
 function toDateStr(d: Date): string {
   return format(d, 'yyyy-MM-dd');
@@ -99,10 +149,14 @@ export default function BookingPage() {
   );
 
   const [venues, setVenues] = useState<VenueItem[]>([]);
+  const [venuesError, setVenuesError] = useState('');
   const [selectedVenueId, setSelectedVenueId] = useState<string>('');
   const [availabilitySchedules, setAvailabilitySchedules] = useState<any[]>([]);
   const [sopText, setSopText] = useState<string>('Memuat SOP...');
+  const [sopError, setSopError] = useState('');
   const [loadingSop, setLoadingSop] = useState<boolean>(true);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resettingForm, setResettingForm] = useState(false);
 
   const [step, setStep] = useState(0);
   const [agreedToTOS, setAgreedToTOS] = useState(false);
@@ -165,7 +219,9 @@ export default function BookingPage() {
 
   const resetFormToFresh = useCallback(
     async (releaseServerDraft = true) => {
-      if (releaseServerDraft && bookingId) {
+      setResettingForm(true);
+      const hadLock = Boolean(releaseServerDraft && bookingId);
+      if (hadLock) {
         try {
           await fetch(apiUrl(`/api/bookings/${bookingId}/draft`), {
             method: 'DELETE',
@@ -202,17 +258,84 @@ export default function BookingPage() {
       setRecommendationFile(null);
       setShowSuccessModal(false);
       setHasRestoredLocalDraft(false);
+      setConfirmResetOpen(false);
       setTimeLeft(15 * 60);
       if (getQueryParam('draft_id')) {
         setQueryParams({ draft_id: null });
       }
+      if (hadLock) {
+        emitRealtimeSync('schedules');
+      }
+      setResettingForm(false);
     },
     [bookingId, clearLocalDraftStorage]
   );
 
+  const loadVenuesAndSop = useCallback(
+    (silentSop = false) => {
+      fetch(apiUrl('/api/venues'), { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Gagal memuat daftar fasilitas.'))))
+        .then((data) => {
+          const list: VenueItem[] = data.data || [];
+          if (list.length > 0) {
+            setVenues(list);
+            setVenuesError('');
+            setSelectedVenueId((prev) => {
+              if (prev && list.some((v) => v.id === prev)) return prev;
+              if (
+                !reschedule_id &&
+                !draft_id &&
+                !clone_id &&
+                preselectedVenueParam &&
+                list.some((v) => v.id === preselectedVenueParam)
+              ) {
+                return preselectedVenueParam;
+              }
+              return list[0].id;
+            });
+          } else {
+            return Promise.reject(new Error('Belum ada fasilitas aktif yang tersedia untuk dipesan.'));
+          }
+        })
+        .catch(() => {
+          fetch(apiUrl('/api/seed-data'), { cache: 'no-store' })
+            .then((res) => (res.ok ? res.json() : Promise.reject()))
+            .then((data) => {
+              if (data.venue) {
+                setVenues([data.venue]);
+                setVenuesError('');
+                setSelectedVenueId((prev) => prev || data.venue.id);
+              } else {
+                setVenuesError('Belum ada fasilitas aktif yang tersedia saat ini.');
+              }
+            })
+            .catch(() => {
+              setVenuesError('Gagal memuat daftar fasilitas dari server. Periksa koneksi Anda.');
+            });
+        });
+
+      if (!silentSop) setLoadingSop(true);
+      fetch(apiUrl('/api/settings/sop_text'), { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : Promise.reject()))
+        .then((data) => {
+          if (data.data?.value) {
+            setSopText(data.data.value);
+            setSopError('');
+          }
+        })
+        .catch((err) => {
+          console.error(err);
+          setSopError('Gagal memuat teks SOP terbaru dari server. Menampilkan ketentuan standar.');
+          setSopText('SOP standar penggunaan Gedung Baruga A.P. Pettarani berlaku.');
+        })
+        .finally(() => setLoadingSop(false));
+    },
+    [reschedule_id, draft_id, clone_id, preselectedVenueParam]
+  );
+
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push(buildLoginRedirectUrl('/login'));
+      router.replace(buildLoginRedirectUrl('/login'));
       return;
     }
 
@@ -220,54 +343,7 @@ export default function BookingPage() {
       return;
     }
 
-    // Load active venues (fallback to /api/seed-data)
-    fetch(apiUrl('/api/venues'), { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => {
-        const list: VenueItem[] = data.data || [];
-        if (list.length > 0) {
-          setVenues(list);
-          setSelectedVenueId((prev) => {
-            if (prev && list.some((v) => v.id === prev)) return prev;
-            if (
-              !reschedule_id &&
-              !draft_id &&
-              !clone_id &&
-              preselectedVenueParam &&
-              list.some((v) => v.id === preselectedVenueParam)
-            ) {
-              return preselectedVenueParam;
-            }
-            return list[0].id;
-          });
-        } else {
-          return Promise.reject();
-        }
-      })
-      .catch(() => {
-        fetch(apiUrl('/api/seed-data'))
-          .then((res) => res.json())
-          .then((data) => {
-            if (data.venue) {
-              setVenues([data.venue]);
-              setSelectedVenueId((prev) => prev || data.venue.id);
-            }
-          })
-          .catch((err) => console.error(err));
-      });
-
-    // Fetch SOP
-    setLoadingSop(true);
-    fetch(apiUrl('/api/settings/sop_text'))
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.data?.value) setSopText(data.data.value);
-      })
-      .catch((err) => {
-        console.error(err);
-        setSopText('SOP standar penggunaan Gedung Baruga A.P. Pettarani berlaku.');
-      })
-      .finally(() => setLoadingSop(false));
+    loadVenuesAndSop(false);
 
     // Pre-fill existing server draft, reschedule target, or cloned booking
     if (reschedule_id || draft_id || clone_id) {
@@ -559,7 +635,7 @@ export default function BookingPage() {
     };
 
     void restoreLocalDraft();
-  }, [isAuthenticated, isStaffRole, user?.role, router, reschedule_id, draft_id, clone_id, preselectedVenueParam, preselectedDateParam, draftStorageKey, showToast]);
+  }, [isAuthenticated, isStaffRole, user?.role, router, reschedule_id, draft_id, clone_id, preselectedVenueParam, preselectedDateParam, draftStorageKey, showToast, loadVenuesAndSop]);
 
   // Load availability whenever selected venue changes
   const fetchAvailability = useCallback((venueId: string) => {
@@ -573,6 +649,31 @@ export default function BookingPage() {
   useEffect(() => {
     fetchAvailability(selectedVenueId);
   }, [selectedVenueId, fetchAvailability]);
+
+  // Realtime sync across tabs for venues, SOP, and availability
+  useEffect(() => {
+    if (!isAuthenticated || isStaffRole) return;
+    const unsubscribe = subscribeRealtimeSync((topic) => {
+      if (topic === 'schedules' || topic === 'all') {
+        if (selectedVenueId) fetchAvailability(selectedVenueId);
+      }
+      if (topic === 'venues' || topic === 'all') {
+        loadVenuesAndSop(true);
+      }
+    });
+    return unsubscribe;
+  }, [isAuthenticated, isStaffRole, selectedVenueId, fetchAvailability, loadVenuesAndSop]);
+
+  useEffect(() => {
+    if (!confirmResetOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !resettingForm) {
+        setConfirmResetOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [confirmResetOpen, resettingForm]);
 
   // Role-based max booking lead time
   const maxMonthsAhead = useMemo(() => {
@@ -646,21 +747,68 @@ export default function BookingPage() {
   const isActualTimeInvalid = Boolean(
     formData.actualEventStart && formData.actualEventEnd && formData.actualEventEnd <= formData.actualEventStart
   );
-  const isWhatsappValid = formData.whatsappNumber.replace(/\D/g, '').length >= 9;
+  const waDigitsCount = formData.whatsappNumber.replace(/\D/g, '').length;
+  const isWhatsappValid = waDigitsCount >= 9 && waDigitsCount <= 15;
+
+  const daysUntilMainEvent = useMemo(() => {
+    if (!startDate) return null;
+    const today = new Date();
+    const todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const startMid = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+    return differenceInCalendarDays(startMid, todayMid);
+  }, [startDate]);
+
+  const canDeferVendor = daysUntilMainEvent === null || daysUntilMainEvent > 3;
+
+  useEffect(() => {
+    if (!canDeferVendor && vendorPending) {
+      setVendorPending(false);
+      if (useExternalVendor && vendors.length === 0) {
+        setVendors([{ category: '', name: '', pic_name: '', pic_phone: '' }]);
+      }
+    }
+  }, [canDeferVendor, vendorPending, useExternalVendor, vendors.length]);
+
+  const hasInvalidVendorPhone =
+    useExternalVendor &&
+    !vendorPending &&
+    vendors.some((v) => {
+      const digits = v.pic_phone.replace(/\D/g, '');
+      return v.pic_phone.trim().length > 0 && (digits.length < 8 || digits.length > 15);
+    });
+
   const isVendorValid =
     !useExternalVendor ||
-    vendorPending ||
-    (vendors.length > 0 && vendors.every((v) => v.category && v.name.trim() && v.pic_name.trim() && v.pic_phone.trim()));
+    (vendorPending && canDeferVendor) ||
+    (vendors.length > 0 &&
+      vendors.every((v) => {
+        const digits = v.pic_phone.replace(/\D/g, '');
+        return (
+          Boolean(v.category) &&
+          v.name.trim().length > 0 &&
+          v.pic_name.trim().length > 0 &&
+          digits.length >= 8 &&
+          digits.length <= 15
+        );
+      }));
 
   const step1MissingItems = useMemo(() => {
     const missing: string[] = [];
     if (!selectedVenueId) missing.push('Pilih fasilitas');
     if (!formData.eventName.trim()) missing.push('Nama acara');
-    if (!isWhatsappValid) missing.push('Nomor WhatsApp aktif panitia (min. 9 digit)');
+    if (!isWhatsappValid) missing.push('Nomor WhatsApp aktif panitia (9–15 digit angka)');
     if (!startDate) missing.push('Tanggal Hari H');
     if (rangeIncludesBlockedDate) missing.push('Rentang tanggal mencakup hari yang sudah terisi');
     if (isActualTimeInvalid) missing.push('Waktu selesai acara harus lebih besar dari waktu mulai');
-    if (!isVendorValid) missing.push('Lengkapi data vendor eksternal (atau centang opsi detail menyusul)');
+    if (hasInvalidVendorPhone) {
+      missing.push('Nomor HP/WA PIC vendor harus terdiri dari 8–15 digit angka');
+    } else if (!isVendorValid) {
+      missing.push(
+        canDeferVendor
+          ? 'Lengkapi data vendor eksternal (atau centang opsi detail menyusul)'
+          : 'Lengkapi data vendor eksternal sekarang (Hari H sudah ≤ H-3)'
+      );
+    }
     return missing;
   }, [
     selectedVenueId,
@@ -669,7 +817,9 @@ export default function BookingPage() {
     startDate,
     rangeIncludesBlockedDate,
     isActualTimeInvalid,
+    hasInvalidVendorPhone,
     isVendorValid,
+    canDeferVendor,
   ]);
 
   const isStep1Valid = step1MissingItems.length === 0;
@@ -793,37 +943,65 @@ export default function BookingPage() {
       )
     : true;
 
-  // Timer Effect
+  // Auto-pick first available Gladi time slot if current selection is blocked (e.g. today's past hours)
+  useEffect(() => {
+    if (!effectiveUseGladi || !formData.rehearsalDate || isRehearsalDateInvalid || isRehearsalBlockedDay) {
+      return;
+    }
+    const startBlocked = isGladiStartSlotBlocked(formData.rehearsalStartTime).blocked;
+    const endBlocked = isGladiEndSlotBlocked(formData.rehearsalEndTime, formData.rehearsalStartTime).blocked;
+    if (!startBlocked && !endBlocked) return;
+
+    const candidateStart = GLADI_TIME_SLOTS.slice(0, -1).find((slot) => !isGladiStartSlotBlocked(slot).blocked);
+    if (!candidateStart) return;
+    const candidateEnd =
+      GLADI_TIME_SLOTS.slice(1).find(
+        (slot) => slot > candidateStart && !isGladiEndSlotBlocked(slot, candidateStart).blocked
+      ) || GLADI_MAX_END;
+
+    setFormData((prev) => {
+      if (prev.rehearsalStartTime === candidateStart && prev.rehearsalEndTime === candidateEnd) return prev;
+      return {
+        ...prev,
+        rehearsalStartTime: candidateStart,
+        rehearsalEndTime: candidateEnd,
+      };
+    });
+  }, [
+    effectiveUseGladi,
+    formData.rehearsalDate,
+    formData.rehearsalStartTime,
+    formData.rehearsalEndTime,
+    isRehearsalDateInvalid,
+    isRehearsalBlockedDay,
+    isGladiStartSlotBlocked,
+    isGladiEndSlotBlocked,
+  ]);
+
+  // Timer Effect — preserve user's typed form inputs on expiration and return to Step 3 to re-lock
   useEffect(() => {
     let timer: NodeJS.Timeout;
     if (step === 3 && timeLeft > 0) {
       timer = setInterval(() => setTimeLeft((prev) => prev - 1), 1000);
     } else if (step === 3 && timeLeft === 0) {
-      setStep(0);
-      setAgreedToTOS(false);
       setBookingId('');
-      setFormData({
-        eventName: '',
-        eventDescription: '',
-        whatsappNumber: '',
-        actualEventStart: '08:00',
-        actualEventEnd: '17:00',
-        rehearsalDate: '',
-        rehearsalStartTime: '13:00',
-        rehearsalEndTime: '15:00',
-        documentUrl: '',
-        fileName: '',
-      });
+      setVendorSchedules([]);
       setFileToUpload(null);
       setRecommendationFile(null);
       setTimeLeft(15 * 60);
-      setHasRestoredLocalDraft(false);
-      clearLocalDraftStorage();
+      setStep(2);
+      if (getQueryParam('draft_id')) {
+        setQueryParams({ draft_id: null });
+      }
       fetchAvailability(selectedVenueId);
-      showToast('Sesi kunci sementara (15 menit) telah kedaluwarsa dan jadwal dibebaskan. Silakan ulangi pengajuan.', 'error');
+      emitRealtimeSync('schedules');
+      showToast(
+        'Waktu kunci sementara (15 menit) telah habis, tetapi isian form Anda tetap tersimpan. Silakan klik "Cek Ketersediaan & Kunci Sementara" kembali.',
+        'error'
+      );
     }
     return () => clearInterval(timer);
-  }, [step, timeLeft, selectedVenueId, fetchAvailability, showToast, clearLocalDraftStorage]);
+  }, [step, timeLeft, selectedVenueId, fetchAvailability, showToast]);
 
   // Auto-save local draft whenever user fills or edits the form
   useEffect(() => {
@@ -1026,6 +1204,8 @@ export default function BookingPage() {
       const data = await res.json();
       if (res.ok) {
         if (reschedule_id) {
+          clearLocalDraftStorage();
+          emitRealtimeSync('schedules');
           showToast('Jadwal pengganti berhasil diserahkan!', 'info');
           router.push('/user/dashboard');
           return;
@@ -1119,8 +1299,19 @@ export default function BookingPage() {
     if (val.startsWith('0')) {
       val = '62' + val.substring(1);
     }
-    setFormData({ ...formData, whatsappNumber: val });
+    setFormData({ ...formData, whatsappNumber: val.slice(0, 15) });
   };
+
+  if (!isAuthenticated || !user) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center px-4">
+        <div className="glass-card rounded-2xl p-8 text-center border border-slate-700/60 max-w-sm w-full">
+          <div className="w-9 h-9 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-sm font-medium text-slate-300">Memverifikasi akses pengajuan...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (isStaffRole) {
     const staffDashboardPath =
@@ -1178,20 +1369,20 @@ export default function BookingPage() {
             </svg>
           </div>
           <span className={`inline-block px-3 py-1 rounded-full text-xs font-semibold mb-4 ${isRejected ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'}`}>
-            Status KYC: {user?.kyc_status}
+            Status Verifikasi: {isRejected ? 'Ditolak' : 'Menunggu Verifikasi'}
           </span>
           <h1 className="text-2xl font-bold text-white mb-3">
-            {isRejected ? 'Verifikasi Identitas Ditolak' : 'Menunggu Verifikasi Identitas (KYC)'}
+            {isRejected ? 'Verifikasi Identitas Ditolak' : 'Menunggu Verifikasi Identitas'}
           </h1>
           <p className="text-slate-400 text-sm leading-relaxed mb-8">
             {isRejected
               ? 'Pengajuan verifikasi dokumen identitas Anda ditolak oleh Kasubdit. Silakan unggah ulang dokumen identitas perbaikan melalui Ruang Kerja Saya sebelum mengajukan pemesanan.'
-              : 'Akun Anda sedang dalam proses peninjauan dokumen identitas oleh Kasubdit. Anda baru dapat mengajukan pemesanan setelah status verifikasi menjadi VERIFIED.'}
+              : 'Akun Anda sedang dalam proses peninjauan dokumen identitas oleh Kasubdit. Anda baru dapat mengajukan pemesanan setelah status akun menjadi Terverifikasi.'}
           </p>
           <button
             type="button"
             onClick={() => router.push('/user/dashboard')}
-            className="premium-gradient px-6 py-3 rounded-xl font-semibold text-white shadow-lg shadow-blue-500/20 hover:opacity-90 transition-opacity"
+            className="premium-gradient px-6 py-3 rounded-xl font-semibold text-white shadow-lg shadow-blue-500/20 hover:opacity-90 transition-opacity cursor-pointer"
           >
             Kembali ke Ruang Kerja Saya
           </button>
@@ -1234,7 +1425,7 @@ export default function BookingPage() {
         {!useExternalVendor
           ? 'Tidak ada'
           : vendorPending
-            ? 'Detail menyusul (maks. H-14)'
+            ? 'Detail menyusul (disarankan H-14, batas akhir H-3)'
             : `${vendors.length} vendor terdaftar`}
       </div>
     </div>
@@ -1258,7 +1449,7 @@ export default function BookingPage() {
           </span>
           <button
             type="button"
-            onClick={() => void resetFormToFresh(true)}
+            onClick={() => setConfirmResetOpen(true)}
             className="px-2.5 py-1 rounded-lg bg-slate-900/70 hover:bg-slate-800 text-slate-300 border border-slate-700 font-medium transition-colors cursor-pointer"
           >
             Reset / Mulai Ulang Form
@@ -1307,12 +1498,28 @@ export default function BookingPage() {
         {step === 0 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div>
-              <h2 className="text-xl font-semibold mb-4 text-white">1. SOP & Tata Tertib Penggunaan Gedung</h2>
-              <div className="bg-slate-900/80 border border-slate-700 rounded-xl p-4 h-64 overflow-y-auto text-sm text-slate-300 shadow-inner prose prose-invert prose-sm max-w-none">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <h2 className="text-xl font-semibold text-white">1. SOP &amp; Tata Tertib Penggunaan Gedung</h2>
+                {sopError && (
+                  <button
+                    type="button"
+                    onClick={() => loadVenuesAndSop(false)}
+                    className="text-xs text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                  >
+                    Muat Ulang SOP
+                  </button>
+                )}
+              </div>
+              {sopError && (
+                <div className="mb-3 px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                  ⚠️ {sopError}
+                </div>
+              )}
+              <div className="bg-slate-900/80 border border-slate-700 rounded-xl p-5 h-72 overflow-y-auto shadow-inner space-y-1">
                 {loadingSop ? (
-                  <div className="h-full flex items-center justify-center text-slate-400">Memuat dokumen SOP...</div>
+                  <div className="h-full flex items-center justify-center text-slate-400 text-sm">Memuat dokumen SOP...</div>
                 ) : (
-                  <ReactMarkdown>{sopText}</ReactMarkdown>
+                  renderSopLines(sopText)
                 )}
               </div>
             </div>
@@ -1335,18 +1542,30 @@ export default function BookingPage() {
               type="button"
               onClick={handleNext}
               disabled={!agreedToTOS || loadingSop}
-              className="w-full premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               Setuju dan Lanjutkan ke Detail Acara
             </button>
           </div>
         )}
 
-        {/* STEP 1: DETAIL ACARA & TANGGAL */}
+        {/* STEP 1: DETAIL ACARA, TANGGAL & VENDOR */}
         {step === 1 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div>
-              <h2 className="text-xl font-semibold mb-4 text-white">2. Detail Acara, Fasilitas & Tanggal Hari H</h2>
+              <h2 className="text-xl font-semibold mb-4 text-white">2. Detail Acara, Fasilitas, Tanggal &amp; Vendor</h2>
+              {venuesError && (
+                <div className="mb-4 p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200">
+                  <span>⚠️ {venuesError}</span>
+                  <button
+                    type="button"
+                    onClick={() => loadVenuesAndSop(true)}
+                    className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold cursor-pointer"
+                  >
+                    Coba Muat Ulang
+                  </button>
+                </div>
+              )}
               <div className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-slate-300 mb-1">Fasilitas yang Diajukan *</label>
@@ -1371,6 +1590,7 @@ export default function BookingPage() {
                   <label className="block text-sm font-medium text-slate-300 mb-1">Nama Acara *</label>
                   <input
                     type="text"
+                    maxLength={200}
                     className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                     placeholder="Contoh: Seminar Nasional Kepemimpinan"
                     value={formData.eventName}
@@ -1380,7 +1600,7 @@ export default function BookingPage() {
 
                 <div>
                   <label className="block text-sm font-medium text-slate-300 mb-1">
-                    Keterangan Singkat & Estimasi Peserta (Opsional)
+                    Keterangan Singkat &amp; Estimasi Peserta (Opsional)
                   </label>
                   <textarea
                     rows={2}
@@ -1395,7 +1615,9 @@ export default function BookingPage() {
                 <div>
                   <label className="block text-sm font-medium text-slate-300 mb-1">Nomor WhatsApp Aktif Panitia *</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={15}
                     className="w-full bg-slate-900/50 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                     placeholder="Contoh: 08123456789 (otomatis menjadi 628...)"
                     value={formData.whatsappNumber}
@@ -1411,6 +1633,7 @@ export default function BookingPage() {
                     </span>
                   </div>
                   <DatePicker
+                    locale="id"
                     selectsRange={true}
                     startDate={startDate || undefined}
                     endDate={endDate || undefined}
@@ -1494,11 +1717,18 @@ export default function BookingPage() {
               </label>
 
               {useExternalVendor && (
-                <div className="mt-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-4">
-                  <label className="flex items-start gap-3 cursor-pointer">
+                <div
+                  className={`mt-4 rounded-xl p-4 border ${
+                    canDeferVendor
+                      ? 'bg-yellow-500/10 border-yellow-500/30'
+                      : 'bg-amber-500/10 border-amber-500/35'
+                  }`}
+                >
+                  <label className={`flex items-start gap-3 ${canDeferVendor ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}>
                     <input
                       type="checkbox"
-                      checked={vendorPending}
+                      disabled={!canDeferVendor}
+                      checked={vendorPending && canDeferVendor}
                       onChange={(e) => {
                         const checked = e.target.checked;
                         setVendorPending(checked);
@@ -1506,11 +1736,21 @@ export default function BookingPage() {
                           setVendors([{ category: '', name: '', pic_name: '', pic_phone: '' }]);
                         }
                       }}
-                      className="mt-0.5 w-5 h-5 rounded border-yellow-700 text-yellow-500 focus:ring-yellow-500 bg-yellow-900/50"
+                      className="mt-0.5 w-5 h-5 rounded border-yellow-700 text-yellow-500 focus:ring-yellow-500 bg-yellow-900/50 disabled:opacity-50"
                     />
                     <div className="text-sm text-yellow-200">
-                      <span className="font-bold block text-yellow-400">Detail vendor belum tersedia (Akan diisi maksimal H-14 acara)</span>
-                      Jika belum menyewa vendor hari ini, centang opsi ini agar dapat disusulkan lewat dashboard. Batas akhir pengisian H-3.
+                      <span className="font-bold block text-yellow-400">
+                        Detail vendor menyusul (disarankan H-14, batas akhir H-3)
+                      </span>
+                      {canDeferVendor ? (
+                        <span>
+                          Jika belum menyewa vendor hari ini, centang opsi ini agar dapat dilengkapi melalui Ruang Kerja Saya maksimal H-3 sebelum acara.
+                        </span>
+                      ) : (
+                        <span className="text-amber-300 font-medium">
+                          Hari H kurang dari atau sama dengan 3 hari (H-3) — detail vendor wajib diisi sekarang agar Gatepass Vendor langsung terbit.
+                        </span>
+                      )}
                     </div>
                   </label>
                 </div>
@@ -1524,7 +1764,7 @@ export default function BookingPage() {
                         <button
                           type="button"
                           onClick={() => setVendors(vendors.filter((_, i) => i !== index))}
-                          className="absolute top-2 right-2 text-red-400 hover:text-red-300"
+                          className="absolute top-2 right-2 text-red-400 hover:text-red-300 cursor-pointer"
                           aria-label="Hapus vendor"
                         >
                           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1560,6 +1800,7 @@ export default function BookingPage() {
                           <label className="block text-xs font-medium text-slate-400 mb-1">Nama Perusahaan / Vendor *</label>
                           <input
                             type="text"
+                            maxLength={120}
                             value={vendor.name}
                             onChange={(e) => {
                               const newVendors = [...vendors];
@@ -1574,6 +1815,7 @@ export default function BookingPage() {
                           <label className="block text-xs font-medium text-slate-400 mb-1">Nama PIC *</label>
                           <input
                             type="text"
+                            maxLength={120}
                             value={vendor.pic_name}
                             onChange={(e) => {
                               const newVendors = [...vendors];
@@ -1585,9 +1827,10 @@ export default function BookingPage() {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-medium text-slate-400 mb-1">No. HP/WA PIC *</label>
+                          <label className="block text-xs font-medium text-slate-400 mb-1">No. HP/WA PIC (8–15 digit) *</label>
                           <input
-                            type="text"
+                            type="tel"
+                            maxLength={20}
                             value={vendor.pic_phone}
                             onChange={(e) => {
                               const newVendors = [...vendors];
@@ -1603,8 +1846,9 @@ export default function BookingPage() {
                   ))}
                   <button
                     type="button"
+                    disabled={vendors.length >= 30}
                     onClick={() => setVendors([...vendors, { category: '', name: '', pic_name: '', pic_phone: '' }])}
-                    className="w-full border border-dashed border-slate-600 hover:border-blue-500 hover:bg-blue-500/10 text-slate-400 hover:text-blue-400 py-3 rounded-xl flex items-center justify-center gap-2 transition-all text-sm font-medium"
+                    className="w-full border border-dashed border-slate-600 hover:border-blue-500 hover:bg-blue-500/10 text-slate-400 hover:text-blue-400 py-3 rounded-xl flex items-center justify-center gap-2 transition-all text-sm font-medium disabled:opacity-40 cursor-pointer"
                   >
                     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -1630,7 +1874,7 @@ export default function BookingPage() {
               <button
                 type="button"
                 onClick={() => setStep(0)}
-                className="w-1/3 bg-slate-800 hover:bg-slate-700 px-4 py-3 rounded-xl font-medium text-white transition-colors"
+                className="w-1/3 bg-slate-800 hover:bg-slate-700 px-4 py-3 rounded-xl font-medium text-white transition-colors cursor-pointer"
               >
                 Kembali ke SOP
               </button>
@@ -1638,9 +1882,9 @@ export default function BookingPage() {
                 type="button"
                 onClick={handleNext}
                 disabled={!isStep1Valid}
-                className="w-2/3 premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-2/3 premium-gradient px-4 py-3 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
-                Lanjutkan ke Gladi & Logistik
+                Lanjutkan ke Gladi &amp; Cek Jadwal
               </button>
             </div>
           </div>
@@ -1911,6 +2155,8 @@ export default function BookingPage() {
                   onClear: () => {
                     setFileToUpload(null);
                     setFormData((prev) => ({ ...prev, fileName: '' }));
+                    const el = document.getElementById('file-upload-proposal') as HTMLInputElement | null;
+                    if (el) el.value = '';
                   },
                 },
                 {
@@ -1923,17 +2169,21 @@ export default function BookingPage() {
                     ? 'Wajib untuk akun Mahasiswa/Organisasi — klik untuk memilih file (.pdf)'
                     : 'Opsional — klik untuk melampirkan surat rekomendasi/izin pendukung (.pdf)',
                   selectedFile: recommendationFile,
-                  onClear: () => setRecommendationFile(null),
+                  onClear: () => {
+                    setRecommendationFile(null);
+                    const el = document.getElementById('file-upload-recommendation') as HTMLInputElement | null;
+                    if (el) el.value = '';
+                  },
                 },
               ].map((docBox) => (
                 <div key={docBox.kind}>
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label className="block text-sm font-medium text-slate-300">{docBox.label}</label>
-                    {docBox.selectedFile && docBox.kind === 'recommendation' && (
+                    {docBox.selectedFile && (
                       <button
                         type="button"
                         onClick={docBox.onClear}
-                        className="text-xs text-red-400 hover:text-red-300"
+                        className="text-xs text-red-400 hover:text-red-300 cursor-pointer shrink-0"
                       >
                         Hapus file
                       </button>
@@ -2041,6 +2291,39 @@ export default function BookingPage() {
         )}
       </div>
 
+      {/* Modal Konfirmasi Reset / Mulai Ulang Form */}
+      {confirmResetOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="glass-card max-w-md w-full rounded-2xl p-6 border border-amber-500/40 shadow-2xl space-y-4">
+            <h3 className="text-lg font-bold text-white">Reset &amp; Mulai Ulang Form?</h3>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Seluruh isian draft pengajuan Anda akan dikosongkan.
+              {bookingId
+                ? ' Kunci jadwal sementara (15 menit) yang sedang aktif juga akan langsung dilepas di kalender.'
+                : ''}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={resettingForm}
+                onClick={() => setConfirmResetOpen(false)}
+                className="px-4 py-2 rounded-xl text-sm text-slate-300 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={resettingForm}
+                onClick={() => void resetFormToFresh(true)}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {resettingForm ? 'Mereset...' : 'Ya, Reset Form'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Success Modal Overlay */}
       {showSuccessModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-300">
@@ -2059,19 +2342,22 @@ export default function BookingPage() {
             </p>
 
             <div className="bg-slate-900/50 border border-slate-700/50 rounded-xl p-4 mb-6">
-              <p className="text-xs text-slate-500 mb-1 uppercase tracking-wider font-semibold">Unified Booking ID</p>
+              <p className="text-xs text-slate-500 mb-1 uppercase tracking-wider font-semibold">Kode Tiket Pengajuan</p>
               <div className="flex items-center justify-center gap-3">
                 <p className="text-xl font-mono font-bold text-blue-400 tracking-wide">{bookingCode}</p>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (typeof navigator !== 'undefined' && navigator.clipboard && bookingCode) {
-                      navigator.clipboard.writeText(bookingCode);
+                  onClick={async () => {
+                    if (!bookingCode) return;
+                    try {
+                      await navigator.clipboard.writeText(bookingCode);
                       setCopiedBookingCode(true);
                       setTimeout(() => setCopiedBookingCode(false), 2000);
+                    } catch {
+                      showToast('Gagal menyalin kode tiket ke clipboard.', 'error');
                     }
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-200 transition-colors"
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
                 >
                   {copiedBookingCode ? 'Tersalin ✓' : 'Salin Kode'}
                 </button>

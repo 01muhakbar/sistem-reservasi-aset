@@ -1,4 +1,4 @@
-import { PrismaClient, UsageType } from '@prisma/client';
+import { FieldStatus, PrismaClient, UsageType, VendorCategory } from '@prisma/client';
 import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -19,10 +19,13 @@ import {
   releaseLetterNumberToPool,
 } from '../services/letterNumber.service';
 import {
+  computeDaysUntilWitaDate,
+  computeLeadMonthsWita,
   computeVendorSchedulesAndBuffers,
   enumerateDateStrings,
   extractWitaDateStr,
   extractWitaTimeStr,
+  getCurrentWitaTimeStr,
   getTodayWitaDateStr,
   isValidDateStr,
   isValidTimeStr,
@@ -390,6 +393,10 @@ export const cancelDraftBooking = async (req: Request, res: Response): Promise<v
     }
 
     await prisma.bookings.delete({ where: { id } });
+    await deleteUnreferencedProposalDocs(prisma, [
+      existing.document_url,
+      existing.recommendation_letter_url,
+    ]);
     res.status(200).json({ message: 'Kunci sementara berhasil dibatalkan dan slot telah dilepas.' });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal membatalkan draft pengajuan.' });
@@ -1289,6 +1296,67 @@ function evaluateClientCancelPolicy(booking: {
   };
 }
 
+const VALID_VENDOR_CATEGORIES = new Set<string>(Object.values(VendorCategory));
+
+function evaluateVendorEditPolicy(booking: {
+  status: string;
+  external_logistics_status?: string | null;
+  event_start_date?: Date | string | null;
+  schedules?: Array<{ usage_type?: string; start_time: Date | string }>;
+  vendors?: Array<{ check_in_status?: string | null }>;
+}): { can_edit_vendors: boolean; vendor_edit_block_reason: string | null } {
+  if (!['pending', 'pending_reschedule', 'approved'].includes(booking.status)) {
+    return {
+      can_edit_vendors: false,
+      vendor_edit_block_reason: 'Data vendor hanya dapat dikelola pada pengajuan aktif (Menunggu/Disetujui).',
+    };
+  }
+  if (booking.external_logistics_status === 'rejected') {
+    return {
+      can_edit_vendors: false,
+      vendor_edit_block_reason: 'Batas waktu pengisian logistik (H-3) telah lewat dan izin vendor ditangguhkan.',
+    };
+  }
+  const hasFieldCheckedIn = (booking.vendors || []).some(
+    (v) => v.check_in_status === FieldStatus.DI_LOKASI || v.check_in_status === FieldStatus.SELESAI
+  );
+  if (hasFieldCheckedIn) {
+    return {
+      can_edit_vendors: false,
+      vendor_edit_block_reason: 'Manifes vendor terkunci karena vendor sudah masuk / selesai check-in di lapangan.',
+    };
+  }
+
+  const mainSchedules = (booking.schedules || []).filter(
+    (s) => s.usage_type === UsageType.main_event_fullday || s.usage_type === UsageType.main_event_halfday
+  );
+  const earliestMainMs =
+    mainSchedules.length > 0
+      ? Math.min(...mainSchedules.map((s) => new Date(s.start_time).getTime()))
+      : booking.event_start_date
+        ? new Date(booking.event_start_date).getTime()
+        : null;
+
+  if (earliestMainMs !== null && Number.isFinite(earliestMainMs)) {
+    const nowMs = Date.now();
+    if (earliestMainMs <= nowMs) {
+      return {
+        can_edit_vendors: false,
+        vendor_edit_block_reason: 'Jadwal acara sudah berlangsung atau berakhir sehingga manifes vendor terkunci.',
+      };
+    }
+    const daysUntilMain = (earliestMainMs - nowMs) / (1000 * 3600 * 24);
+    if (booking.status === 'approved' && daysUntilMain <= 3) {
+      return {
+        can_edit_vendors: false,
+        vendor_edit_block_reason: 'Batas pengisian/perubahan manifes vendor (maks. H-3 acara) telah terlewati.',
+      };
+    }
+  }
+
+  return { can_edit_vendors: true, vendor_edit_block_reason: null };
+}
+
 // GET My Bookings (For User Dashboard)
 export const getMyBookings = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -1341,7 +1409,8 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
     const enriched = bookings.map((b) => {
       const mapped = mapBookingDocumentUrls(b);
       const cancelPolicy = evaluateClientCancelPolicy(b);
-      const deletePolicy = evaluateBookingDeletePolicy(b, { allowRevokedWithBap: true });
+      const deletePolicy = evaluateBookingDeletePolicy(b);
+      const vendorPolicy = evaluateVendorEditPolicy(b);
       const safeSchedules = mapped.schedules.map((s) => ({
         ...s,
         bap_token:
@@ -1354,6 +1423,8 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
         cancel_block_reason: cancelPolicy.cancel_block_reason,
         can_delete: deletePolicy.can_delete,
         delete_block_reason: deletePolicy.delete_block_reason,
+        can_edit_vendors: vendorPolicy.can_edit_vendors,
+        vendor_edit_block_reason: vendorPolicy.vendor_edit_block_reason,
       };
     });
 
@@ -1374,28 +1445,47 @@ export const updateMyBookingVendors = async (req: Request, res: Response): Promi
       res.status(400).json({ error: 'Minimal satu data vendor eksternal wajib diisi.' });
       return;
     }
+    if (rawVendors.length > 30) {
+      res.status(400).json({ error: 'Maksimal 30 baris vendor eksternal per pengajuan.' });
+      return;
+    }
 
     const sanitizedVendors = rawVendors.map((v: any) => ({
-      category: typeof v?.category === 'string' ? v.category.trim() : '',
+      category: typeof v?.category === 'string' ? v.category.trim().toUpperCase() : '',
       name: typeof v?.name === 'string' ? v.name.trim() : '',
       pic_name: typeof v?.pic_name === 'string' ? v.pic_name.trim() : '',
       pic_phone: typeof v?.pic_phone === 'string' ? v.pic_phone.trim() : '',
     }));
 
-    const invalidVendor = sanitizedVendors.find(
-      (v) => !v.category || !v.name || !v.pic_name || !v.pic_phone
-    );
-    if (invalidVendor) {
-      res.status(400).json({
-        error: 'Lengkapi seluruh data vendor (kategori, nama perusahaan, nama PIC, dan no. HP/WA).',
-      });
-      return;
+    for (const v of sanitizedVendors) {
+      if (!v.category || !v.name || !v.pic_name || !v.pic_phone) {
+        res.status(400).json({
+          error: 'Lengkapi seluruh data vendor (kategori, nama perusahaan, nama PIC, dan no. HP/WA).',
+        });
+        return;
+      }
+      if (!VALID_VENDOR_CATEGORIES.has(v.category)) {
+        res.status(400).json({ error: `Kategori vendor "${v.category}" tidak valid.` });
+        return;
+      }
+      if (v.name.length > 120 || v.pic_name.length > 120) {
+        res.status(400).json({ error: 'Nama perusahaan dan nama PIC maksimal 120 karakter.' });
+        return;
+      }
+      const phoneDigits = v.pic_phone.replace(/\D/g, '');
+      if (phoneDigits.length < 8 || phoneDigits.length > 15) {
+        res.status(400).json({
+          error: `Nomor HP/WA PIC "${v.pic_phone}" tidak valid (harus 8–15 digit angka).`,
+        });
+        return;
+      }
     }
 
     const existingBooking = await prisma.bookings.findUnique({
       where: { id },
       include: {
         schedules: { orderBy: { start_time: 'asc' } },
+        vendors: true,
       },
     });
 
@@ -1407,16 +1497,18 @@ export const updateMyBookingVendors = async (req: Request, res: Response): Promi
       res.status(403).json({ error: 'Anda tidak memiliki izin mengubah logistik pengajuan ini.' });
       return;
     }
-    if (!['pending', 'pending_reschedule', 'approved'].includes(existingBooking.status)) {
-      res.status(400).json({ error: 'Data vendor hanya dapat dilengkapi pada pengajuan aktif (Pending/Approved).' });
-      return;
-    }
-    if (existingBooking.external_logistics_status === 'rejected') {
-      res.status(400).json({ error: 'Batas waktu pengisian logistik (H-3) telah lewat dan izin vendor ditangguhkan.' });
+
+    const vendorPolicy = evaluateVendorEditPolicy(existingBooking);
+    if (!vendorPolicy.can_edit_vendors) {
+      res.status(400).json({
+        error: vendorPolicy.vendor_edit_block_reason || 'Manifes vendor tidak dapat diubah saat ini.',
+      });
       return;
     }
 
-    const mainSchedules = existingBooking.schedules.filter((s) => s.usage_type === UsageType.main_event_fullday);
+    const mainSchedules = existingBooking.schedules.filter(
+      (s) => s.usage_type === UsageType.main_event_fullday || s.usage_type === UsageType.main_event_halfday
+    );
     const gladiSchedule = existingBooking.schedules.find((s) => s.usage_type === UsageType.gladi_timeslot);
 
     const mainStartDateStr = extractWitaDateStr(existingBooking.event_start_date || mainSchedules[0]?.start_time);
@@ -1444,6 +1536,8 @@ export const updateMyBookingVendors = async (req: Request, res: Response): Promi
       teardownReferenceEndObj: actualEventEndObj,
     });
 
+    const hadPreviousVendors = existingBooking.vendors.length > 0;
+
     const updated = await prisma.$transaction(async (tx) => {
       await tx.bookingVendors.deleteMany({ where: { booking_id: id } });
       await tx.bookingVendors.createMany({
@@ -1463,9 +1557,28 @@ export const updateMyBookingVendors = async (req: Request, res: Response): Promi
         data: {
           booking_id: id,
           actor_id: actorId,
-          action_type: 'CREATED',
-          details: `Pemohon melengkapi manifes ${vendorSchedules.length} vendor logistik eksternal melalui Ruang Kerja Saya.`,
+          action_type: 'VENDORS_UPDATED',
+          details: hadPreviousVendors
+            ? `Pemohon memperbarui manifes menjadi ${vendorSchedules.length} vendor logistik eksternal melalui Ruang Kerja Saya.`
+            : `Pemohon melengkapi manifes ${vendorSchedules.length} vendor logistik eksternal melalui Ruang Kerja Saya.`,
         },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'UPDATE_BOOKING_VENDORS',
+        targetEntity: 'Booking',
+        targetId: id,
+        oldValue: {
+          external_logistics_status: existingBooking.external_logistics_status,
+          vendor_count: existingBooking.vendors.length,
+        },
+        newValue: {
+          external_logistics_status: 'submitted',
+          vendor_count: vendorSchedules.length,
+          vendors: sanitizedVendors.map((v) => ({ category: v.category, name: v.name })),
+        },
+        req,
       });
 
       return booking;
@@ -1473,8 +1586,8 @@ export const updateMyBookingVendors = async (req: Request, res: Response): Promi
 
     await createNotification({
       role_target: 'PENGELOLA',
-      title: 'Manifes Vendor Dilengkapi',
-      message: `Pemohon ${existingBooking.event_name} (${existingBooking.booking_code}) telah melengkapi ${vendorSchedules.length} data vendor.`,
+      title: hadPreviousVendors ? 'Manifes Vendor Diperbarui' : 'Manifes Vendor Dilengkapi',
+      message: `Pemohon ${existingBooking.event_name} (${existingBooking.booking_code}) telah ${hadPreviousVendors ? 'memperbarui' : 'melengkapi'} ${vendorSchedules.length} data vendor.`,
       action_url: '/pengelola/dashboard',
       urgency: 'MEDIUM',
     });
@@ -2160,7 +2273,8 @@ export const trackBooking = async (req: Request, res: Response): Promise<void> =
 export const rescheduleBooking = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
-    const actorId = (req as any).user?.id;
+    const authUser = (req as any).user;
+    const actorId = authUser?.id;
     const {
       main_event_venue_id,
       main_event_start,
@@ -2175,7 +2289,11 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       rehearsal_end_time,
       actual_event_start,
       actual_event_end,
-      vendors
+      vendors,
+      pending_vendor_submission,
+      event_name,
+      event_description,
+      whatsapp_number,
     } = req.body;
 
     const existingBooking = await prisma.bookings.findUnique({ where: { id } });
@@ -2185,6 +2303,27 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
     }
     if (existingBooking.user_id !== actorId) {
       res.status(403).json({ error: 'Anda tidak memiliki izin mengubah jadwal pengajuan ini.' });
+      return;
+    }
+    if (existingBooking.status !== 'revoked') {
+      res.status(400).json({ error: 'Jadwal pengganti (Reschedule) hanya dapat diajukan untuk pengajuan berstatus Dicabut (Force Majeure).' });
+      return;
+    }
+
+    if (!main_event_venue_id) {
+      res.status(400).json({ error: 'Fasilitas pengganti wajib dipilih.' });
+      return;
+    }
+    const activeVenue = await prisma.venues.findUnique({
+      where: { id: String(main_event_venue_id) },
+      select: { id: true, status: true, name: true },
+    });
+    if (!activeVenue) {
+      res.status(404).json({ error: 'Fasilitas yang dipilih tidak ditemukan.' });
+      return;
+    }
+    if (activeVenue.status !== 'active') {
+      res.status(400).json({ error: `Fasilitas "${activeVenue.name}" sedang dalam status pemeliharaan dan tidak dapat dipesan.` });
       return;
     }
 
@@ -2199,7 +2338,36 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       return;
     }
 
+    const monthsAhead = computeLeadMonthsWita(mainStartDateStr);
+    if (authUser?.role === 'kasubdit') {
+      if (monthsAhead > 12) {
+        res.status(403).json({ error: 'Batas maksimal pemesanan institusi adalah 12 bulan ke depan.' });
+        return;
+      }
+    } else if (['fakultas', 'internal_institusi', 'umum_komersial'].includes(authUser?.role || '')) {
+      if (monthsAhead > 6) {
+        res.status(403).json({ error: 'Batas maksimal pemesanan untuk kategori Anda adalah 6 bulan ke depan.' });
+        return;
+      }
+    } else if (monthsAhead > 3) {
+      res.status(403).json({ error: 'Batas maksimal pemesanan mahasiswa adalah 3 bulan ke depan.' });
+      return;
+    }
+
+    const isPendingVendorRequested = Boolean(pending_vendor_submission);
+    if (isPendingVendorRequested && computeDaysUntilWitaDate(mainStartDateStr) <= 3) {
+      res.status(400).json({
+        error: 'Hari H pengganti kurang dari atau sama dengan 3 hari (H-3). Detail vendor eksternal wajib diisi sekarang.',
+      });
+      return;
+    }
+
     const mainDateStrings = enumerateDateStrings(mainStartDateStr, mainEndDateStr);
+    if (mainDateStrings.length === 0 || mainDateStrings.length > 30) {
+      res.status(400).json({ error: 'Durasi pengajuan maksimal 30 hari per transaksi.' });
+      return;
+    }
+
     const actualStartStr = isValidTimeStr(String(actual_event_start || '').trim())
       ? String(actual_event_start).trim()
       : '08:00';
@@ -2211,8 +2379,59 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       return;
     }
 
+    const nextEventName =
+      typeof event_name === 'string' && event_name.trim()
+        ? event_name.trim().slice(0, 200)
+        : existingBooking.event_name;
+    const nextEventDesc =
+      typeof event_description === 'string'
+        ? event_description.trim().slice(0, 1000) || null
+        : existingBooking.event_description;
+    const cleanWhatsapp =
+      typeof whatsapp_number === 'string' && whatsapp_number.trim()
+        ? whatsapp_number.replace(/\D/g, '')
+        : existingBooking.whatsapp_number || '';
+    if (cleanWhatsapp && (cleanWhatsapp.length < 9 || cleanWhatsapp.length > 15)) {
+      res.status(400).json({ error: 'Nomor WhatsApp aktif panitia harus terdiri dari 9–15 digit angka.' });
+      return;
+    }
+
+    const sanitizedVendors =
+      !isPendingVendorRequested && Array.isArray(vendors)
+        ? vendors.map((v: any) => ({
+            category: typeof v?.category === 'string' ? v.category.trim().toUpperCase() : '',
+            name: typeof v?.name === 'string' ? v.name.trim() : '',
+            pic_name: typeof v?.pic_name === 'string' ? v.pic_name.trim() : '',
+            pic_phone: typeof v?.pic_phone === 'string' ? v.pic_phone.trim() : '',
+          }))
+        : [];
+    if (sanitizedVendors.length > 30) {
+      res.status(400).json({ error: 'Maksimal 30 baris vendor eksternal per pengajuan.' });
+      return;
+    }
+    for (const v of sanitizedVendors) {
+      if (!v.category || !v.name || !v.pic_name || !v.pic_phone) {
+        res.status(400).json({ error: 'Lengkapi seluruh data vendor eksternal (kategori, nama perusahaan, PIC, dan no. HP).' });
+        return;
+      }
+      if (!VALID_VENDOR_CATEGORIES.has(v.category)) {
+        res.status(400).json({ error: `Kategori vendor "${v.category}" tidak valid.` });
+        return;
+      }
+      if (v.name.length > 120 || v.pic_name.length > 120) {
+        res.status(400).json({ error: 'Nama perusahaan dan nama PIC vendor maksimal 120 karakter.' });
+        return;
+      }
+      const phoneDigits = v.pic_phone.replace(/\D/g, '');
+      if (phoneDigits.length < 8 || phoneDigits.length > 15) {
+        res.status(400).json({ error: `Nomor HP/WA PIC vendor "${v.pic_phone}" tidak valid (8–15 digit angka).` });
+        return;
+      }
+    }
+
     const mainEventAbsoluteStart = toWitaDate(mainStartDateStr, '00:01');
     const mainEventAbsoluteEnd = toWitaDate(mainEndDateStr, '23:59');
+    const actualEventStartObj = toWitaDate(mainStartDateStr, actualStartStr);
     const actualEventEndObj = toWitaDate(mainEndDateStr, actualEndStr);
 
     let gladiStartObj: Date | null = null;
@@ -2228,9 +2447,18 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
         res.status(400).json({ error: 'Format tanggal Gladi Resik pengganti tidak valid.' });
         return;
       }
+      const todayWita = getTodayWitaDateStr();
+      if (rDateStr < todayWita) {
+        res.status(400).json({ error: 'Tanggal Gladi Resik pengganti tidak boleh di masa lalu.' });
+        return;
+      }
       const gladiTimeErr = validateGladiTimeWindow(rStartTime, rEndTime);
       if (gladiTimeErr) {
         res.status(400).json({ error: gladiTimeErr });
+        return;
+      }
+      if (rDateStr === todayWita && rStartTime <= getCurrentWitaTimeStr()) {
+        res.status(400).json({ error: 'Jam mulai Gladi Resik untuk hari ini sudah terlewat (waktu WITA).' });
         return;
       }
       gladiStartObj = toWitaDate(rDateStr, rStartTime);
@@ -2243,56 +2471,86 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       rehearsalVenueId = null;
     }
 
-    const { vendorSchedules, finalGladiSetupBuffer, finalMainTeardownBuffer } = computeVendorSchedulesAndBuffers({
-      vendors: Array.isArray(vendors) ? vendors : [],
+    const {
+      vendorSchedules,
+      finalGladiSetupBuffer,
+      finalGladiTeardownBuffer,
+      finalMainTeardownBuffer,
+    } = computeVendorSchedulesAndBuffers({
+      vendors: sanitizedVendors,
       gladiStartObj,
+      loadingReferenceStartObj: gladiStartObj || actualEventStartObj,
       actualEventEndObj,
-      teardownReferenceEndObj: actualEventEndObj,
+      teardownReferenceEndObj: mainEventAbsoluteEnd,
     });
 
     const mainEventAbsoluteEndWithBuffer = new Date(mainEventAbsoluteEnd.getTime() + finalMainTeardownBuffer * 60000);
     const gladiAbsoluteStart = gladiStartObj
       ? new Date(gladiStartObj.getTime() - finalGladiSetupBuffer * 60000)
       : null;
+    const gladiAbsoluteEnd = gladiEndObj
+      ? new Date(gladiEndObj.getTime() + finalGladiTeardownBuffer * 60000)
+      : null;
 
     const result = await prisma.$transaction(async (tx) => {
+      const now = new Date();
       const mainEventConflict = await tx.$queryRaw`
         SELECT COUNT(*) as count
         FROM Schedules
         WHERE venue_id = ${main_event_venue_id}
-          AND status IN ('locked', 'confirmed', 'locked_temporary')
+          AND (
+            status IN ('locked', 'confirmed')
+            OR (status = 'locked_temporary' AND (expires_at IS NULL OR expires_at > ${now}))
+          )
           AND booking_id != ${id}
           AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${mainEventAbsoluteEndWithBuffer})
           AND (DATE_ADD(end_time, INTERVAL teardown_buffer_minutes MINUTE) > ${mainEventAbsoluteStart})
       `;
 
       if (Number((mainEventConflict as any)[0].count) > 0) {
-        throw new Error('Jadwal Hari H tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
+        const err: any = new Error('Jadwal Hari H tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
+        err.statusCode = 409;
+        throw err;
       }
 
-      if (gladiStartObj && gladiEndObj && gladiAbsoluteStart && rehearsalVenueId) {
+      if (gladiStartObj && gladiEndObj && gladiAbsoluteStart && gladiAbsoluteEnd && rehearsalVenueId) {
         const rehearsalConflict = await tx.$queryRaw`
           SELECT COUNT(*) as count
           FROM Schedules
           WHERE venue_id = ${rehearsalVenueId}
-            AND status IN ('locked', 'confirmed', 'locked_temporary')
+            AND (
+              status IN ('locked', 'confirmed')
+              OR (status = 'locked_temporary' AND (expires_at IS NULL OR expires_at > ${now}))
+            )
             AND booking_id != ${id}
-            AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${gladiEndObj})
+            AND (DATE_SUB(start_time, INTERVAL setup_buffer_minutes MINUTE) < ${gladiAbsoluteEnd})
             AND (DATE_ADD(end_time, INTERVAL teardown_buffer_minutes MINUTE) > ${gladiAbsoluteStart})
         `;
 
         if (Number((rehearsalConflict as any)[0].count) > 0) {
-          throw new Error('Jadwal Gladi Resik tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
+          const err: any = new Error('Jadwal Gladi Resik tidak tersedia atau berbenturan dengan waktu logistik acara lain.');
+          err.statusCode = 409;
+          throw err;
         }
       }
+
+      const nextLogisticsStatus = isPendingVendorRequested
+        ? 'pending'
+        : sanitizedVendors.length > 0
+          ? 'submitted'
+          : 'not_required';
 
       const booking = await tx.bookings.update({
         where: { id },
         data: {
+          event_name: nextEventName,
+          event_description: nextEventDesc,
+          ...(cleanWhatsapp ? { whatsapp_number: cleanWhatsapp } : {}),
           event_start_date: mainEventAbsoluteStart,
           event_end_date: mainEventAbsoluteEnd,
           actual_event_start: actualStartStr,
           actual_event_end: actualEndStr,
+          external_logistics_status: nextLogisticsStatus,
           status: 'pending_reschedule',
         },
       });
@@ -2300,15 +2558,15 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       await tx.bookingVendors.deleteMany({ where: { booking_id: id } });
       await tx.schedules.deleteMany({ where: { booking_id: id } });
 
-      const schedulesData: any[] = mainDateStrings.map((dStr) => ({
+      const schedulesData: any[] = mainDateStrings.map((dStr, idx) => ({
         booking_id: booking.id,
         venue_id: main_event_venue_id,
         usage_type: UsageType.main_event_fullday,
         start_time: toWitaDate(dStr, '00:01'),
         end_time: toWitaDate(dStr, '23:59'),
         setup_buffer_minutes: 0,
-        teardown_buffer_minutes: 0,
-        status: 'locked_temporary',
+        teardown_buffer_minutes: idx === mainDateStrings.length - 1 ? finalMainTeardownBuffer : 0,
+        status: 'locked',
         expires_at: null,
       }));
 
@@ -2320,8 +2578,8 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
           start_time: gladiStartObj,
           end_time: gladiEndObj,
           setup_buffer_minutes: finalGladiSetupBuffer,
-          teardown_buffer_minutes: 0,
-          status: 'locked_temporary',
+          teardown_buffer_minutes: finalGladiTeardownBuffer,
+          status: 'locked',
           expires_at: null,
         });
       }
@@ -2336,6 +2594,35 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
           })),
         });
       }
+
+      await tx.activityLogs.create({
+        data: {
+          booking_id: id,
+          actor_id: actorId,
+          action_type: 'RESCHEDULED',
+          details: `Pemohon mengajukan jadwal pengganti (${mainStartDateStr}${mainEndDateStr !== mainStartDateStr ? ` s.d. ${mainEndDateStr}` : ''}) di ${activeVenue.name}.`,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorId,
+        action: 'RESCHEDULE_BOOKING',
+        targetEntity: 'Booking',
+        targetId: id,
+        oldValue: {
+          status: existingBooking.status,
+          event_start_date: existingBooking.event_start_date,
+          event_end_date: existingBooking.event_end_date,
+        },
+        newValue: {
+          status: 'pending_reschedule',
+          venue_id: activeVenue.id,
+          main_start_date: mainStartDateStr,
+          main_end_date: mainEndDateStr,
+          vendor_count: vendorSchedules.length,
+        },
+        req,
+      });
 
       return { booking, vendorSchedules };
     });
@@ -2361,7 +2648,7 @@ export const rescheduleBooking = async (req: Request, res: Response): Promise<vo
       data: result
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(error.statusCode || 500).json({ error: error.message });
   }
 };
 

@@ -1,5 +1,5 @@
 'use client';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { apiUrl } from '@/utils/api';
 import type { PdfViewerStatus } from './PDFViewer';
@@ -47,6 +47,17 @@ export default function BookingDocReviewModal({
   const [tabSelection, setTabSelection] = useState<{ bookingId: string; tab: ReviewDocTab } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [viewerStatusState, setViewerStatusState] = useState<{ key: string; status: PdfViewerStatus } | null>(null);
+
+  useEffect(() => {
+    if (!booking) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !downloading) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [booking, downloading, onClose]);
 
   if (!booking) return null;
 

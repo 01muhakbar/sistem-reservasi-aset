@@ -38,6 +38,17 @@ export default function PermitPreviewModal({
     setActiveTab(initialTab);
   }, [booking?.id, initialTab]);
 
+  useEffect(() => {
+    if (!booking) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !downloading) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [booking, downloading, onClose]);
+
   if (!booking) return null;
 
   const hasBap = Boolean(completedBapScheduleId);

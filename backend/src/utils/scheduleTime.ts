@@ -75,6 +75,22 @@ export function getTodayWitaDateStr(): string {
   return formatDateAsWitaDateStr(new Date());
 }
 
+export function getCurrentWitaTimeStr(): string {
+  const wita = new Date(Date.now() + WITA_OFFSET_MS);
+  const hh = String(wita.getUTCHours()).padStart(2, '0');
+  const mm = String(wita.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function computeDaysUntilWitaDate(targetDateStr: string): number {
+  const todayStr = getTodayWitaDateStr();
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const [sy, sm, sd] = targetDateStr.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(sy, sm - 1, sd);
+  return Math.round((targetUtc - todayUtc) / (24 * 60 * 60 * 1000));
+}
+
 export function enumerateDateStrings(startStr: string, endStr: string): string[] {
   const [sy, sm, sd] = startStr.split('-').map(Number);
   const [ey, em, ed] = endStr.split('-').map(Number);
@@ -109,6 +125,7 @@ const HEAVY_VENDOR_CATEGORIES = new Set([
 export function computeVendorSchedulesAndBuffers(params: {
   vendors: any[];
   gladiStartObj: Date | null;
+  loadingReferenceStartObj?: Date | null;
   actualEventEndObj: Date;
   teardownReferenceEndObj: Date;
   baseSetupBuffer?: number;
@@ -119,12 +136,13 @@ export function computeVendorSchedulesAndBuffers(params: {
   let maxSetupBuffer = 0;
   let maxTeardownBuffer = 0;
   const vendorSchedules: any[] = [];
+  const effectiveLoadingRef = params.gladiStartObj || params.loadingReferenceStartObj || null;
 
-  if (params.gladiStartObj && Array.isArray(params.vendors) && params.vendors.length > 0) {
+  if (effectiveLoadingRef && Array.isArray(params.vendors) && params.vendors.length > 0) {
     for (const v of params.vendors) {
       const hoursMargin = HEAVY_VENDOR_CATEGORIES.has(v.category) ? 6 : 3;
-      const l_start = new Date(params.gladiStartObj.getTime() - hoursMargin * 60 * 60000);
-      const l_end = params.gladiStartObj;
+      const l_start = new Date(effectiveLoadingRef.getTime() - hoursMargin * 60 * 60000);
+      const l_end = effectiveLoadingRef;
       const u_start = new Date(params.actualEventEndObj.getTime());
       const u_end = new Date(params.actualEventEndObj.getTime() + hoursMargin * 60 * 60000);
 
@@ -139,8 +157,10 @@ export function computeVendorSchedulesAndBuffers(params: {
         unloading_end: u_end,
       });
 
-      const setupDiff = (params.gladiStartObj.getTime() - l_start.getTime()) / 60000;
-      if (setupDiff > maxSetupBuffer) maxSetupBuffer = setupDiff;
+      if (params.gladiStartObj) {
+        const setupDiff = (params.gladiStartObj.getTime() - l_start.getTime()) / 60000;
+        if (setupDiff > maxSetupBuffer) maxSetupBuffer = setupDiff;
+      }
 
       const teardownDiff = (u_end.getTime() - params.teardownReferenceEndObj.getTime()) / 60000;
       if (teardownDiff > maxTeardownBuffer) maxTeardownBuffer = teardownDiff;
@@ -150,6 +170,7 @@ export function computeVendorSchedulesAndBuffers(params: {
   return {
     vendorSchedules,
     finalGladiSetupBuffer: params.gladiStartObj ? Math.max(baseSetup, maxSetupBuffer) : 0,
-    finalMainTeardownBuffer: params.gladiStartObj ? Math.max(baseTeardown, maxTeardownBuffer) : baseTeardown,
+    finalGladiTeardownBuffer: params.gladiStartObj ? baseTeardown : 0,
+    finalMainTeardownBuffer: Math.max(baseTeardown, Math.ceil(maxTeardownBuffer)),
   };
 }

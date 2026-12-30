@@ -182,11 +182,15 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
         res.status(400).json({ error: 'Nama lengkap / organisasi tidak boleh kosong.' });
         return;
       }
+      if (normalizedName.length > 120) {
+        res.status(400).json({ error: 'Panjang nama maksimal 120 karakter.' });
+        return;
+      }
     }
 
     const normalizedDept =
       department_or_faculty !== undefined
-        ? String(department_or_faculty).trim() || null
+        ? String(department_or_faculty).trim().slice(0, 160) || null
         : undefined;
 
     if (role !== undefined && !Object.values(Role).includes(role as Role)) {
@@ -204,6 +208,12 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    const effectiveRole = (role !== undefined ? (role as Role) : existing.role);
+    const isTargetStaff = STAFF_ROLES.includes(effectiveRole);
+    const effectiveKycStatus: KycStatus | undefined = isTargetStaff
+      ? (existing.kyc_status !== KycStatus.NONE || kyc_status !== undefined ? KycStatus.NONE : undefined)
+      : (kyc_status !== undefined ? (kyc_status as KycStatus) : undefined);
+
     const updatedUser = await prisma.$transaction(async (tx) => {
       const updated = await tx.users.update({
         where: { id: targetId },
@@ -212,7 +222,7 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
           ...(role !== undefined ? { role: role as Role } : {}),
           ...(typeof is_active === 'boolean' ? { is_active } : {}),
           ...(normalizedDept !== undefined ? { department_or_faculty: normalizedDept } : {}),
-          ...(kyc_status !== undefined ? { kyc_status: kyc_status as KycStatus } : {}),
+          ...(effectiveKycStatus !== undefined ? { kyc_status: effectiveKycStatus } : {}),
           ...(reputation_flag !== undefined ? { reputation_flag: reputation_flag as ReputationFlag } : {}),
         },
         select: {
@@ -530,6 +540,17 @@ export const updateVenueAdmin = async (req: Request, res: Response): Promise<voi
     if (status !== undefined && !Object.values(VenueStatus).includes(status as VenueStatus)) {
       res.status(400).json({ error: 'Status fasilitas tidak valid.' });
       return;
+    }
+
+    if (nextName !== undefined) {
+      const otherVenues = await prisma.venues.findMany({
+        where: { id: { not: targetId } },
+        select: { name: true },
+      });
+      if (otherVenues.some((v) => v.name.trim().toLowerCase() === nextName.toLowerCase())) {
+        res.status(400).json({ error: `Nama fasilitas "${nextName}" sudah terdaftar.` });
+        return;
+      }
     }
 
     const updated = await prisma.$transaction(async (tx) => {

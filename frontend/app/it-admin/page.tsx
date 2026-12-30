@@ -29,9 +29,17 @@ const STAFF_ROLE_LABELS: Record<string, string> = {
 const isApplicantRole = (role: string) =>
   APPLICANT_ROLES.some((r) => r.key === role);
 
+const isStaffRole = (role: string) => Boolean(STAFF_ROLE_LABELS[role]);
+
 const getUserRoleDisplayLabel = (role: string) => {
   if (STAFF_ROLE_LABELS[role]) return `${STAFF_ROLE_LABELS[role]} (${role})`;
   if (isApplicantRole(role)) return `${getApplicantRoleConfig(role).label} (${role})`;
+  return role;
+};
+
+const getUserRoleBadgeText = (role: string) => {
+  if (STAFF_ROLE_LABELS[role]) return STAFF_ROLE_LABELS[role];
+  if (isApplicantRole(role)) return getApplicantRoleConfig(role).label;
   return role;
 };
 
@@ -41,18 +49,81 @@ const getUserNameDisplayLabel = (role: string) =>
 const getUserDeptDisplayLabel = (role: string) =>
   isApplicantRole(role) ? getApplicantRoleConfig(role).deptLabel : 'Unit Kerja / Bagian';
 
+const getUserDeptShortLabel = (role: string) =>
+  isApplicantRole(role) ? getApplicantRoleConfig(role).deptShortLabel : 'Unit Kerja';
+
 const getKycBadgeStyle = (kycStatus: string) => {
   switch (kycStatus) {
     case 'VERIFIED':
-      return { label: 'VERIFIED', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
+      return { label: 'Terverifikasi', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
     case 'PENDING':
-      return { label: 'PENDING', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' };
+      return { label: 'Menunggu', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' };
     case 'REJECTED':
-      return { label: 'REJECTED', cls: 'bg-red-500/15 text-red-300 border-red-500/30' };
+      return { label: 'Ditolak', cls: 'bg-red-500/15 text-red-300 border-red-500/30' };
     default:
-      return { label: 'NONE', cls: 'bg-slate-800 text-slate-400 border-slate-700' };
+      return { label: 'Non-KYC', cls: 'bg-slate-800 text-slate-400 border-slate-700' };
   }
 };
+
+const REPUTATION_OPTIONS: { value: string; label: string }[] = [
+  { value: 'clear', label: 'Baik' },
+  { value: 'warning', label: 'Peringatan' },
+  { value: 'blacklisted', label: 'Daftar Hitam' },
+];
+
+const AUDIT_ACTION_OPTIONS: { code: string; label: string }[] = [
+  { code: 'STAFF_LOGIN', label: 'Login Staf' },
+  { code: 'APPROVE_BOOKING', label: 'Setujui Pemesanan' },
+  { code: 'REJECT_BOOKING', label: 'Tolak Pemesanan' },
+  { code: 'REVOKE_BOOKING', label: 'Cabut Izin Pemesanan' },
+  { code: 'RESCHEDULE_BOOKING', label: 'Ajukan Jadwal Pengganti' },
+  { code: 'UPDATE_BOOKING_ADMIN', label: 'Ubah Pemesanan (Admin)' },
+  { code: 'DELETE_BOOKING', label: 'Hapus Pemesanan (Admin)' },
+  { code: 'CANCEL_BOOKING_BY_USER', label: 'Pembatalan oleh Pemohon' },
+  { code: 'DELETE_BOOKING_BY_USER', label: 'Hapus Pemesanan oleh Pemohon' },
+  { code: 'QUICK_BLOCK_SCHEDULE', label: 'Blokir Jadwal Cepat' },
+  { code: 'UPDATE_QUICK_BLOCK', label: 'Ubah Blokir Jadwal' },
+  { code: 'UNBLOCK_QUICK_BLOCK', label: 'Buka Blokir Jadwal' },
+  { code: 'OVERRIDE_BY_QUICK_BLOCK', label: 'Pengalihan via Blokir Jadwal' },
+  { code: 'APPROVE_KYC', label: 'Setujui KYC' },
+  { code: 'REJECT_KYC', label: 'Tolak KYC' },
+  { code: 'RESUBMIT_KYC', label: 'Ajukan Ulang KYC' },
+  { code: 'INIT_BAP', label: 'Inisiasi BAP' },
+  { code: 'SIGN_BAP', label: 'Tanda Tangan BAP' },
+  { code: 'ALLOCATE_INVENTORY', label: 'Alokasi Inventaris' },
+  { code: 'REPORT_INVENTORY_CONDITION', label: 'Laporan Kondisi Inventaris' },
+  { code: 'UPDATE_VENDOR_STATUS', label: 'Ubah Status Vendor' },
+  { code: 'UPDATE_BOOKING_VENDORS', label: 'Lengkapi / Ubah Manifes Vendor' },
+  { code: 'UPDATE_LETTER_NUMBER_STATUS', label: 'Ubah Status Nomor Surat' },
+  { code: 'CREATE_STAFF_ACCOUNT', label: 'Buat Akun Staf' },
+  { code: 'UPDATE_USER_ACCESS', label: 'Ubah Akses Pengguna' },
+  { code: 'RESET_USER_PASSWORD', label: 'Reset Kata Sandi' },
+  { code: 'CREATE_VENUE', label: 'Tambah Fasilitas' },
+  { code: 'UPDATE_VENUE', label: 'Ubah Fasilitas' },
+  { code: 'CREATE_INVENTORY', label: 'Tambah Inventaris' },
+  { code: 'UPDATE_INVENTORY', label: 'Ubah Inventaris' },
+  { code: 'DELETE_INVENTORY', label: 'Hapus Inventaris' },
+  { code: 'UPDATE_SYSTEM_CONFIG', label: 'Ubah Konfigurasi Sistem' },
+  { code: 'UPDATE_SMTP_CONFIG', label: 'Ubah Konfigurasi SMTP' },
+  { code: 'TEST_SMTP', label: 'Uji Kirim Email SMTP' },
+];
+
+const AUDIT_ACTION_LABEL_MAP: Record<string, string> = Object.fromEntries(
+  AUDIT_ACTION_OPTIONS.map((item) => [item.code, item.label])
+);
+
+function escapeCsvCell(value: unknown): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function formatWitaDateTime(iso: string): string {
+  return `${new Date(iso).toLocaleString('id-ID', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+    timeZone: 'Asia/Makassar',
+  })} WITA`;
+}
 
 const ROLE_OPTIONS = [
   'mahasiswa',
@@ -238,14 +309,16 @@ export default function ItAdminPage() {
   const [venuesList, setVenuesList] = useState<any[]>([]);
   const [inventoriesList, setInventoriesList] = useState<any[]>([]);
   const [loadingAssets, setLoadingAssets] = useState(false);
-  const [newVenue, setNewVenue] = useState({ name: '', capacity: 500, status: 'active' });
+  const [assetsError, setAssetsError] = useState('');
+  const [newVenue, setNewVenue] = useState({ name: '', capacity: '500', status: 'active' });
   const [creatingVenue, setCreatingVenue] = useState(false);
+  const [savingVenueId, setSavingVenueId] = useState<string | null>(null);
   const [newInventory, setNewInventory] = useState({
     item_name: '',
     category: 'MEBEL',
     unit: 'unit',
     venue_id: '',
-    total_quantity: 10,
+    total_quantity: '10',
     status: 'available',
     maintenance_notes: '',
   });
@@ -258,7 +331,7 @@ export default function ItAdminPage() {
         category: string;
         unit: string;
         venue_id: string;
-        total_quantity: number;
+        total_quantity: string;
         status: string;
         maintenance_notes: string;
       }
@@ -268,10 +341,12 @@ export default function ItAdminPage() {
   const [invCategoryFilter, setInvCategoryFilter] = useState('ALL');
   const [savingInvId, setSavingInvId] = useState<string | null>(null);
   const [deletingInvId, setDeletingInvId] = useState<string | null>(null);
+  const [confirmDeleteInv, setConfirmDeleteInv] = useState<any | null>(null);
 
   // User management states
   const [usersList, setUsersList] = useState<any[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [usersError, setUsersError] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('all');
   const [userKycFilter, setUserKycFilter] = useState<'all' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'NONE'>('all');
@@ -290,7 +365,10 @@ export default function ItAdminPage() {
   } | null>(null);
   const [savingUserEdit, setSavingUserEdit] = useState(false);
   const [resetPwdModal, setResetPwdModal] = useState<{ user: any; newPassword: string } | null>(null);
+  const [showResetPassword, setShowResetPassword] = useState(false);
   const [resettingPwd, setResettingPwd] = useState(false);
+  const [confirmToggleUser, setConfirmToggleUser] = useState<any | null>(null);
+  const [togglingUserStatus, setTogglingUserStatus] = useState(false);
   const [newStaff, setNewStaff] = useState({
     name: '',
     email: '',
@@ -298,15 +376,18 @@ export default function ItAdminPage() {
     role: 'pengelola',
     department_or_faculty: '',
   });
+  const [showNewStaffPassword, setShowNewStaffPassword] = useState(false);
   const [creatingStaff, setCreatingStaff] = useState(false);
 
   // Audit log states
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [auditError, setAuditError] = useState('');
   const [auditSearch, setAuditSearch] = useState('');
   const [debouncedAuditSearch, setDebouncedAuditSearch] = useState('');
   const [auditActionFilter, setAuditActionFilter] = useState('');
   const [selectedAuditLog, setSelectedAuditLog] = useState<any | null>(null);
+  const [copiedAuditDiff, setCopiedAuditDiff] = useState(false);
 
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
     setToast({ show: true, message, type });
@@ -324,15 +405,57 @@ export default function ItAdminPage() {
   }, [isAuthenticated, user, router]);
 
   useEffect(() => {
-    if (!confirmResetLogoOpen) return;
+    const hasOpenModal =
+      confirmResetLogoOpen ||
+      Boolean(confirmDeleteInv) ||
+      Boolean(confirmToggleUser) ||
+      Boolean(rejectKycModal) ||
+      Boolean(kycPreviewUser) ||
+      Boolean(editUserModal) ||
+      Boolean(resetPwdModal) ||
+      Boolean(selectedAuditLog);
+    if (!hasOpenModal) return;
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !resettingBrandingLogo) {
+      if (e.key !== 'Escape') return;
+      if (confirmResetLogoOpen && !resettingBrandingLogo) {
         setConfirmResetLogoOpen(false);
+      } else if (confirmDeleteInv && !deletingInvId) {
+        setConfirmDeleteInv(null);
+      } else if (confirmToggleUser && !togglingUserStatus) {
+        setConfirmToggleUser(null);
+      } else if (rejectKycModal && !processingKycAction) {
+        setRejectKycModal(null);
+      } else if (kycPreviewUser && !processingKycAction) {
+        setKycPreviewUser(null);
+      } else if (editUserModal && !savingUserEdit) {
+        setEditUserModal(null);
+      } else if (resetPwdModal && !resettingPwd) {
+        setResetPwdModal(null);
+        setShowResetPassword(false);
+      } else if (selectedAuditLog) {
+        setSelectedAuditLog(null);
+        setCopiedAuditDiff(false);
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [confirmResetLogoOpen, resettingBrandingLogo]);
+  }, [
+    confirmResetLogoOpen,
+    resettingBrandingLogo,
+    confirmDeleteInv,
+    deletingInvId,
+    confirmToggleUser,
+    togglingUserStatus,
+    rejectKycModal,
+    kycPreviewUser,
+    processingKycAction,
+    editUserModal,
+    savingUserEdit,
+    resetPwdModal,
+    resettingPwd,
+    selectedAuditLog,
+  ]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedAuditSearch(auditSearch), 300);
@@ -430,8 +553,9 @@ export default function ItAdminPage() {
       ]);
       const vData = await vRes.json().catch(() => ({}));
       const iData = await iRes.json().catch(() => ({}));
+      const errMsgs: string[] = [];
       if (vRes.ok) setVenuesList(vData.data || []);
-      else showToast(vData.error || 'Gagal memuat daftar fasilitas.', 'error');
+      else errMsgs.push(vData.error || 'Gagal memuat daftar fasilitas.');
       if (iRes.ok) {
         const items = iData.data || [];
         setInventoriesList(items);
@@ -442,7 +566,7 @@ export default function ItAdminPage() {
             category: string;
             unit: string;
             venue_id: string;
-            total_quantity: number;
+            total_quantity: string;
             status: string;
             maintenance_notes: string;
           }
@@ -453,15 +577,22 @@ export default function ItAdminPage() {
             category: inv.category || 'LAINNYA',
             unit: inv.unit || 'unit',
             venue_id: inv.venue_id || '',
-            total_quantity: Number(inv.total_quantity ?? 0),
+            total_quantity: String(inv.total_quantity ?? 0),
             status: inv.status || 'available',
             maintenance_notes: inv.maintenance_notes || '',
           };
         }
         setInvDrafts(draftMap);
-      } else showToast(iData.error || 'Gagal memuat daftar inventaris.', 'error');
+      } else {
+        errMsgs.push(iData.error || 'Gagal memuat daftar inventaris.');
+      }
+      if (errMsgs.length > 0) {
+        setAssetsError(errMsgs.join(' '));
+      } else {
+        setAssetsError('');
+      }
     } catch {
-      showToast('Terjadi kesalahan jaringan saat memuat aset.', 'error');
+      setAssetsError('Terjadi kesalahan jaringan saat memuat data aset & inventaris.');
     }
     setLoadingAssets(false);
   };
@@ -471,10 +602,14 @@ export default function ItAdminPage() {
     try {
       const res = await fetch(apiUrl('/api/it-admin/users'), { credentials: 'include', cache: 'no-store' });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) setUsersList(data.data || []);
-      else showToast(data.error || 'Gagal memuat daftar pengguna.', 'error');
+      if (res.ok) {
+        setUsersList(data.data || []);
+        setUsersError('');
+      } else {
+        setUsersError(data.error || 'Gagal memuat daftar pengguna.');
+      }
     } catch {
-      showToast('Terjadi kesalahan jaringan saat memuat pengguna.', 'error');
+      setUsersError('Terjadi kesalahan jaringan saat memuat daftar pengguna.');
     }
     setLoadingUsers(false);
   };
@@ -490,10 +625,14 @@ export default function ItAdminPage() {
         cache: 'no-store',
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) setAuditLogs(data.data || []);
-      else showToast(data.error || 'Gagal memuat audit log.', 'error');
+      if (res.ok) {
+        setAuditLogs(data.data || []);
+        setAuditError('');
+      } else {
+        setAuditError(data.error || 'Gagal memuat audit log.');
+      }
     } catch {
-      showToast('Terjadi kesalahan jaringan saat memuat audit log.', 'error');
+      setAuditError('Terjadi kesalahan jaringan saat memuat audit log.');
     }
     setLoadingLogs(false);
   };
@@ -841,12 +980,19 @@ export default function ItAdminPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(newStaff),
+        body: JSON.stringify({
+          ...newStaff,
+          name: newStaff.name.trim(),
+          email: newStaff.email.trim(),
+          department_or_faculty: newStaff.department_or_faculty.trim(),
+        }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast('Akun staf berhasil dibuat.');
         setNewStaff({ name: '', email: '', password: '', role: 'pengelola', department_or_faculty: '' });
+        setShowNewStaffPassword(false);
+        emitRealtimeSync('all');
         fetchUsers();
       } else {
         showToast(data.error || 'Gagal membuat akun staf.', 'error');
@@ -876,9 +1022,10 @@ export default function ItAdminPage() {
         credentials: 'include',
         body: JSON.stringify(patch),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(data.message || 'Akses pengguna diperbarui.');
+        emitRealtimeSync('all');
         fetchUsers();
         return true;
       } else {
@@ -891,16 +1038,28 @@ export default function ItAdminPage() {
     }
   };
 
+  const handleConfirmToggleUser = async () => {
+    if (!confirmToggleUser) return;
+    setTogglingUserStatus(true);
+    const ok = await handleUpdateUser(confirmToggleUser.id, {
+      is_active: !confirmToggleUser.is_active,
+    });
+    setTogglingUserStatus(false);
+    if (ok) setConfirmToggleUser(null);
+  };
+
   const handleSaveUserDetailEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editUserModal) return;
     setSavingUserEdit(true);
     const isSelf = editUserModal.user.id === user?.id;
+    const effectiveRole = isSelf ? editUserModal.user.role : editUserModal.role;
+    const effectiveKyc = isStaffRole(effectiveRole) ? 'NONE' : editUserModal.kyc_status;
     const ok = await handleUpdateUser(editUserModal.user.id, {
-      name: editUserModal.name,
-      department_or_faculty: editUserModal.department_or_faculty,
+      name: editUserModal.name.trim(),
+      department_or_faculty: editUserModal.department_or_faculty.trim(),
       ...(!isSelf ? { role: editUserModal.role, is_active: editUserModal.is_active } : {}),
-      kyc_status: editUserModal.kyc_status,
+      kyc_status: effectiveKyc,
       reputation_flag: editUserModal.reputation_flag,
     });
     setSavingUserEdit(false);
@@ -941,6 +1100,7 @@ export default function ItAdminPage() {
       if (res.ok) {
         showToast(data.message || 'Kata sandi pengguna berhasil direset.');
         setResetPwdModal(null);
+        setShowResetPassword(false);
       } else {
         showToast(data.error || 'Gagal mereset kata sandi.', 'error');
       }
@@ -952,18 +1112,28 @@ export default function ItAdminPage() {
 
   const handleCreateVenue = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedCap = Number.parseInt(newVenue.capacity, 10);
+    if (!Number.isInteger(parsedCap) || parsedCap < 1) {
+      showToast('Kapasitas fasilitas harus berupa angka minimal 1 orang.', 'error');
+      return;
+    }
     setCreatingVenue(true);
     try {
       const res = await fetch(apiUrl('/api/it-admin/venues'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(newVenue),
+        body: JSON.stringify({
+          name: newVenue.name.trim(),
+          capacity: parsedCap,
+          status: newVenue.status,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(data.message || 'Fasilitas baru berhasil ditambahkan.');
-        setNewVenue({ name: '', capacity: 500, status: 'active' });
+        setNewVenue({ name: '', capacity: '500', status: 'active' });
+        emitRealtimeSync('venues');
         fetchAssets();
       } else {
         showToast(data.error || 'Gagal menambah fasilitas.', 'error');
@@ -978,6 +1148,11 @@ export default function ItAdminPage() {
     id: string,
     patch: { name?: string; capacity?: number; status?: string }
   ) => {
+    if (patch.capacity !== undefined && (!Number.isInteger(patch.capacity) || patch.capacity < 1)) {
+      showToast('Kapasitas fasilitas harus berupa angka minimal 1 orang.', 'error');
+      return;
+    }
+    setSavingVenueId(id);
     try {
       const res = await fetch(apiUrl(`/api/it-admin/venues/${id}`), {
         method: 'PATCH',
@@ -988,21 +1163,30 @@ export default function ItAdminPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast('Data fasilitas diperbarui.');
-        fetchAssets();
+        emitRealtimeSync('venues');
+        await fetchAssets();
       } else {
         showToast(data.error || 'Gagal memperbarui fasilitas.', 'error');
       }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
     }
+    setSavingVenueId(null);
   };
 
   const handleCreateInventory = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedQty = Number.parseInt(newInventory.total_quantity, 10);
+    if (!Number.isInteger(parsedQty) || parsedQty < 0) {
+      showToast('Stok total inventaris harus berupa angka 0 atau lebih.', 'error');
+      return;
+    }
     setCreatingInventory(true);
     try {
       const payload = {
         ...newInventory,
+        item_name: newInventory.item_name.trim(),
+        total_quantity: parsedQty,
         venue_id: newInventory.venue_id || null,
       };
       const res = await fetch(apiUrl('/api/it-admin/inventories'), {
@@ -1019,10 +1203,11 @@ export default function ItAdminPage() {
           category: 'MEBEL',
           unit: 'unit',
           venue_id: '',
-          total_quantity: 10,
+          total_quantity: '10',
           status: 'available',
           maintenance_notes: '',
         });
+        emitRealtimeSync('all');
         fetchAssets();
       } else {
         showToast(data.error || 'Gagal menambah inventaris.', 'error');
@@ -1045,6 +1230,10 @@ export default function ItAdminPage() {
       maintenance_notes?: string | null;
     }
   ) => {
+    if (patch.total_quantity !== undefined && (!Number.isInteger(patch.total_quantity) || patch.total_quantity < 0)) {
+      showToast('Stok total harus berupa angka bulat 0 atau lebih.', 'error');
+      return;
+    }
     setSavingInvId(id);
     try {
       const res = await fetch(apiUrl(`/api/it-admin/inventories/${id}`), {
@@ -1056,6 +1245,7 @@ export default function ItAdminPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast('Data inventaris diperbarui.');
+        emitRealtimeSync('all');
         await fetchAssets();
       } else {
         showToast(data.error || 'Gagal memperbarui inventaris.', 'error');
@@ -1066,17 +1256,19 @@ export default function ItAdminPage() {
     setSavingInvId(null);
   };
 
-  const handleDeleteInventory = async (inv: any) => {
-    if (!window.confirm(`Hapus barang "${inv.item_name}" dari katalog inventaris?`)) return;
-    setDeletingInvId(inv.id);
+  const handleConfirmDeleteInventory = async () => {
+    if (!confirmDeleteInv) return;
+    setDeletingInvId(confirmDeleteInv.id);
     try {
-      const res = await fetch(apiUrl(`/api/it-admin/inventories/${inv.id}`), {
+      const res = await fetch(apiUrl(`/api/it-admin/inventories/${confirmDeleteInv.id}`), {
         method: 'DELETE',
         credentials: 'include',
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(data.message || 'Barang inventaris berhasil dihapus.');
+        setConfirmDeleteInv(null);
+        emitRealtimeSync('all');
         await fetchAssets();
       } else {
         showToast(data.error || 'Gagal menghapus inventaris.', 'error');
@@ -1086,6 +1278,98 @@ export default function ItAdminPage() {
     }
     setDeletingInvId(null);
   };
+
+  const handleExportAuditCsv = () => {
+    if (auditLogs.length === 0) return;
+    const headers = [
+      'Waktu (WITA)',
+      'Nama Aktor',
+      'Email Aktor',
+      'Peran Aktor',
+      'Kode Aksi',
+      'Deskripsi Aksi',
+      'Entitas Target',
+      'ID Target',
+      'Alamat IP',
+      'Nilai Sebelumnya (JSON)',
+      'Nilai Baru (JSON)',
+    ];
+    const rows = auditLogs.map((log) => [
+      formatWitaDateTime(log.created_at),
+      log.actor?.name || '-',
+      log.actor?.email || '-',
+      log.actor?.role || '-',
+      log.action || '-',
+      AUDIT_ACTION_LABEL_MAP[log.action] || log.action || '-',
+      log.target_entity || '-',
+      log.target_id || '-',
+      log.ip_address || '-',
+      log.old_value ? JSON.stringify(log.old_value) : '',
+      log.new_value ? JSON.stringify(log.new_value) : '',
+    ]);
+    const csvLines = [
+      headers.map(escapeCsvCell).join(','),
+      ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `audit-log-tata-kelola-${stamp}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`Berhasil mengekspor ${auditLogs.length} baris audit log ke CSV.`);
+  };
+
+  const handleCopyAuditDiff = async () => {
+    if (!selectedAuditLog) return;
+    const payload = {
+      id: selectedAuditLog.id,
+      waktu_wita: formatWitaDateTime(selectedAuditLog.created_at),
+      aktor: {
+        name: selectedAuditLog.actor?.name || null,
+        email: selectedAuditLog.actor?.email || null,
+        role: selectedAuditLog.actor?.role || null,
+      },
+      action: selectedAuditLog.action,
+      target_entity: selectedAuditLog.target_entity,
+      target_id: selectedAuditLog.target_id,
+      ip_address: selectedAuditLog.ip_address || null,
+      old_value: selectedAuditLog.old_value ?? null,
+      new_value: selectedAuditLog.new_value ?? null,
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setCopiedAuditDiff(true);
+      showToast('Detail JSON audit berhasil disalin.');
+      setTimeout(() => setCopiedAuditDiff(false), 2000);
+    } catch {
+      showToast('Gagal menyalin JSON ke clipboard.', 'error');
+    }
+  };
+
+  const filteredInventories = inventoriesList.filter((inv) => {
+    const q = invSearch.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      String(inv.item_name || '').toLowerCase().includes(q) ||
+      String(inv.maintenance_notes || '').toLowerCase().includes(q);
+    const matchCat = invCategoryFilter === 'ALL' || (inv.category || 'LAINNYA') === invCategoryFilter;
+    return matchSearch && matchCat;
+  });
+
+  const hasActiveInvFilter = Boolean(invSearch.trim()) || invCategoryFilter !== 'ALL';
+  const hasActiveUserFilter =
+    Boolean(userSearch.trim()) ||
+    userRoleFilter !== 'all' ||
+    userKycFilter !== 'all' ||
+    userStatusFilter !== 'all';
+  const hasActiveAuditFilter = Boolean(auditSearch.trim()) || Boolean(auditActionFilter);
 
   const userKycCounts = {
     pending: usersList.filter((u) => u.kyc_status === 'PENDING').length,
@@ -1834,40 +2118,73 @@ export default function ItAdminPage() {
 
       {tab === 'assets' && (
         <div className="space-y-8">
+          {assetsError && !loadingAssets && (
+            <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-red-300">Gagal Memuat Sebagian / Seluruh Data Aset</p>
+                <p className="text-xs text-slate-300 mt-0.5">{assetsError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchAssets()}
+                className="self-start sm:self-center px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                Coba Muat Ulang
+              </button>
+            </div>
+          )}
+
           {/* Manajemen Fasilitas / Gedung */}
           <div className="glass-card rounded-2xl p-6 space-y-5">
             <div>
-              <h2 className="text-lg font-bold text-white">Manajemen Fasilitas & Gedung (Venues)</h2>
+              <h2 className="text-lg font-bold text-white">Manajemen Fasilitas &amp; Gedung (Venues)</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Kelola ruangan/gedung yang dapat dipesan pengguna dan status pemeliharaannya.
+                Kelola ruangan/gedung yang dapat dipesan pengguna dan status pemeliharaannya. Perubahan langsung tersinkronisasi ke kalender publik.
               </p>
             </div>
 
-            <form onSubmit={handleCreateVenue} className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <input
-                type="text"
-                required
-                placeholder="Nama Fasilitas / Gedung"
-                value={newVenue.name}
-                onChange={(e) => setNewVenue({ ...newVenue, name: e.target.value })}
-                className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <input
-                type="number"
-                required
-                min={1}
-                placeholder="Kapasitas"
-                value={newVenue.capacity}
-                onChange={(e) => setNewVenue({ ...newVenue, capacity: Number(e.target.value || 1) })}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <button
-                type="submit"
-                disabled={creatingVenue}
-                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
-              >
-                {creatingVenue ? 'Menyimpan...' : '+ Tambah Fasilitas'}
-              </button>
+            <form
+              onSubmit={handleCreateVenue}
+              className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-xl bg-slate-900/50 border border-slate-800"
+            >
+              <div className="md:col-span-6">
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Nama Fasilitas / Gedung
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Mis. Auditorium Prof. Amiruddin"
+                  value={newVenue.name}
+                  onChange={(e) => setNewVenue({ ...newVenue, name: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white text-sm"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Kapasitas (Orang)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  placeholder="500"
+                  value={newVenue.capacity}
+                  onChange={(e) =>
+                    setNewVenue({ ...newVenue, capacity: e.target.value.replace(/\D/g, '').slice(0, 6) })
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white text-sm font-mono"
+                />
+              </div>
+              <div className="md:col-span-3 flex items-end">
+                <button
+                  type="submit"
+                  disabled={creatingVenue || !newVenue.name.trim() || !newVenue.capacity.trim()}
+                  className="w-full bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {creatingVenue ? 'Menyimpan...' : '+ Tambah Fasilitas'}
+                </button>
+              </div>
             </form>
 
             <div className="overflow-x-auto border border-slate-800 rounded-xl">
@@ -1875,7 +2192,7 @@ export default function ItAdminPage() {
                 <thead>
                   <tr className="bg-slate-800/60 border-b border-slate-700">
                     <th className="p-3.5 text-slate-300">Nama Fasilitas</th>
-                    <th className="p-3.5 text-slate-300">Kapasitas</th>
+                    <th className="p-3.5 text-slate-300">Kapasitas (Orang)</th>
                     <th className="p-3.5 text-slate-300">Status</th>
                     <th className="p-3.5 text-slate-300">Riwayat Jadwal</th>
                     <th className="p-3.5 text-slate-300 text-right">Simpan Perubahan</th>
@@ -1886,17 +2203,20 @@ export default function ItAdminPage() {
                     <tr><td colSpan={5} className="p-6 text-center text-slate-400">Memuat data fasilitas...</td></tr>
                   ) : venuesList.length === 0 ? (
                     <tr><td colSpan={5} className="p-6 text-center text-slate-500">Belum ada fasilitas terdaftar.</td></tr>
-                  ) : venuesList.map((v) => (
+                  ) : venuesList.map((v) => {
+                    const isSavingRow = savingVenueId === v.id;
+                    return (
                     <tr key={`${v.id}-${v.name}-${v.capacity}-${v.status}`} className="hover:bg-slate-800/30">
-                      <td className="p-3.5">
+                      <td className="p-3.5 min-w-[240px]">
                         <form
                           id={`venue-form-${v.id}`}
                           onSubmit={(e) => {
                             e.preventDefault();
                             const fd = new FormData(e.currentTarget);
+                            const parsedCap = Number.parseInt(String(fd.get('capacity') || ''), 10);
                             handleUpdateVenue(v.id, {
-                              name: String(fd.get('name') || v.name),
-                              capacity: Number(fd.get('capacity') || v.capacity),
+                              name: String(fd.get('name') || v.name).trim(),
+                              capacity: parsedCap,
                             });
                           }}
                         >
@@ -1917,14 +2237,15 @@ export default function ItAdminPage() {
                           min={1}
                           required
                           defaultValue={v.capacity}
-                          className="w-28 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                          className="w-28 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm font-mono"
                         />
                       </td>
                       <td className="p-3.5">
                         <select
                           value={v.status}
+                          disabled={isSavingRow}
                           onChange={(e) => handleUpdateVenue(v.id, { status: e.target.value })}
-                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border ${
+                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border disabled:opacity-50 ${
                             v.status === 'active'
                               ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
                               : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
@@ -1934,20 +2255,22 @@ export default function ItAdminPage() {
                           <option value="under_maintenance">Pemeliharaan</option>
                         </select>
                       </td>
-                      <td className="p-3.5 text-xs text-slate-400">
+                      <td className="p-3.5 text-xs text-slate-400 whitespace-nowrap">
                         {v._count?.schedules ?? 0} slot jadwal
                       </td>
                       <td className="p-3.5 text-right">
                         <button
                           type="submit"
                           form={`venue-form-${v.id}`}
-                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-blue-600 text-xs font-medium text-white border border-slate-700 transition-colors"
+                          disabled={isSavingRow}
+                          className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-blue-600 text-xs font-medium text-white border border-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          Simpan
+                          {isSavingRow ? 'Menyimpan...' : 'Simpan'}
                         </button>
                       </td>
                     </tr>
-                  ))}
+                  );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1962,13 +2285,13 @@ export default function ItAdminPage() {
                   Atur katalog barang, kategori, satuan, lokasi gedung, serta pantau stok yang sedang dialokasikan Pengelola Lapangan.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
-                  placeholder="Cari nama barang..."
+                  placeholder="Cari nama barang / catatan..."
                   value={invSearch}
                   onChange={(e) => setInvSearch(e.target.value)}
-                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-blue-500 outline-none"
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-blue-500 outline-none w-52"
                 />
                 <select
                   value={invCategoryFilter}
@@ -1982,6 +2305,18 @@ export default function ItAdminPage() {
                     </option>
                   ))}
                 </select>
+                {hasActiveInvFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInvSearch('');
+                      setInvCategoryFilter('ALL');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1989,7 +2324,7 @@ export default function ItAdminPage() {
               onSubmit={handleCreateInventory}
               className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-xl bg-slate-900/50 border border-slate-800"
             >
-              <div className="md:col-span-4">
+              <div className="md:col-span-3">
                 <label className="block text-[11px] font-medium text-slate-400 mb-1">Nama Barang</label>
                 <input
                   type="text"
@@ -2014,14 +2349,14 @@ export default function ItAdminPage() {
                   ))}
                 </select>
               </div>
-              <div className="md:col-span-2">
+              <div className="md:col-span-3">
                 <label className="block text-[11px] font-medium text-slate-400 mb-1">Lokasi Gedung</label>
                 <select
                   value={newInventory.venue_id}
                   onChange={(e) => setNewInventory({ ...newInventory, venue_id: e.target.value })}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm"
                 >
-                  <option value="">Gudang Pusat (Semua)</option>
+                  <option value="">Semua Gedung (Pusat)</option>
                   {venuesList.map((v) => (
                     <option key={v.id} value={v.id}>
                       {v.name}
@@ -2034,7 +2369,7 @@ export default function ItAdminPage() {
                 <select
                   value={newInventory.unit}
                   onChange={(e) => setNewInventory({ ...newInventory, unit: e.target.value })}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white text-sm"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2 py-2 text-white text-sm"
                 >
                   {INVENTORY_UNIT_OPTIONS.map((u) => (
                     <option key={u} value={u}>
@@ -2046,21 +2381,25 @@ export default function ItAdminPage() {
               <div className="md:col-span-1">
                 <label className="block text-[11px] font-medium text-slate-400 mb-1">Stok Total</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   required
-                  min={0}
+                  placeholder="10"
                   value={newInventory.total_quantity}
                   onChange={(e) =>
-                    setNewInventory({ ...newInventory, total_quantity: Math.max(0, Number(e.target.value) || 0) })
+                    setNewInventory({
+                      ...newInventory,
+                      total_quantity: e.target.value.replace(/\D/g, '').slice(0, 6),
+                    })
                   }
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm font-mono"
                 />
               </div>
               <div className="md:col-span-2 flex items-end">
                 <button
                   type="submit"
-                  disabled={creatingInventory}
-                  className="w-full bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50 transition-colors"
+                  disabled={creatingInventory || !newInventory.item_name.trim() || !newInventory.total_quantity.trim()}
+                  className="w-full bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   {creatingInventory ? 'Menyimpan...' : '+ Tambah Barang'}
                 </button>
@@ -2084,30 +2423,41 @@ export default function ItAdminPage() {
                     <tr><td colSpan={6} className="p-6 text-center text-slate-400">Memuat data inventaris...</td></tr>
                   ) : inventoriesList.length === 0 ? (
                     <tr><td colSpan={6} className="p-6 text-center text-slate-500">Belum ada inventaris terdaftar.</td></tr>
+                  ) : filteredInventories.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center">
+                        <p className="text-sm text-slate-400">Tidak ada barang inventaris yang sesuai pencarian atau filter kategori.</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInvSearch('');
+                            setInvCategoryFilter('ALL');
+                          }}
+                          className="mt-3 px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white cursor-pointer"
+                        >
+                          Reset Filter Inventaris
+                        </button>
+                      </td>
+                    </tr>
                   ) : (
-                    inventoriesList
-                      .filter((inv) => {
-                        const q = invSearch.trim().toLowerCase();
-                        const matchSearch = !q || inv.item_name.toLowerCase().includes(q);
-                        const matchCat = invCategoryFilter === 'ALL' || (inv.category || 'LAINNYA') === invCategoryFilter;
-                        return matchSearch && matchCat;
-                      })
-                      .map((inv) => {
+                    filteredInventories.map((inv) => {
                         const draft = invDrafts[inv.id] || {
                           item_name: inv.item_name || '',
                           category: inv.category || 'LAINNYA',
                           unit: inv.unit || 'unit',
                           venue_id: inv.venue_id || '',
-                          total_quantity: Number(inv.total_quantity ?? 0),
+                          total_quantity: String(inv.total_quantity ?? 0),
                           status: inv.status || 'available',
                           maintenance_notes: inv.maintenance_notes || '',
                         };
+                        const parsedDraftQty = Number.parseInt(draft.total_quantity, 10);
+                        const isQtyValid = Number.isInteger(parsedDraftQty) && parsedDraftQty >= 0;
                         const isDirty =
                           draft.item_name !== (inv.item_name || '') ||
                           draft.category !== (inv.category || 'LAINNYA') ||
                           draft.unit !== (inv.unit || 'unit') ||
                           draft.venue_id !== (inv.venue_id || '') ||
-                          draft.total_quantity !== Number(inv.total_quantity ?? 0) ||
+                          draft.total_quantity !== String(inv.total_quantity ?? 0) ||
                           draft.status !== (inv.status || 'available') ||
                           draft.maintenance_notes !== (inv.maintenance_notes || '');
                         const activeAllocated = Number(inv.active_allocated ?? 0);
@@ -2115,7 +2465,7 @@ export default function ItAdminPage() {
 
                         return (
                           <tr key={inv.id} className="hover:bg-slate-800/30 align-top">
-                            <td className="p-3.5 space-y-1.5 min-w-[210px]">
+                            <td className="p-3.5 space-y-1.5 min-w-[240px]">
                               <input
                                 type="text"
                                 required
@@ -2130,7 +2480,7 @@ export default function ItAdminPage() {
                               />
                               <input
                                 type="text"
-                                placeholder="Catatan kondisi / pemeliharaan (opsional)..."
+                                placeholder="Catatan kondisi / pemeliharaan (opsional)"
                                 value={draft.maintenance_notes}
                                 onChange={(e) =>
                                   setInvDrafts((prev) => ({
@@ -2141,7 +2491,7 @@ export default function ItAdminPage() {
                                 className="w-full bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-300 placeholder:text-slate-600"
                               />
                             </td>
-                            <td className="p-3.5 space-y-1.5 min-w-[165px]">
+                            <td className="p-3.5 space-y-1.5 min-w-[180px]">
                               <select
                                 value={draft.category}
                                 onChange={(e) =>
@@ -2175,7 +2525,7 @@ export default function ItAdminPage() {
                                 ))}
                               </select>
                             </td>
-                            <td className="p-3.5 min-w-[170px]">
+                            <td className="p-3.5 min-w-[200px]">
                               <select
                                 value={draft.venue_id}
                                 onChange={(e) =>
@@ -2186,7 +2536,7 @@ export default function ItAdminPage() {
                                 }
                                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
                               >
-                                <option value="">Gudang Pusat (Semua)</option>
+                                <option value="">Semua Gedung (Pusat)</option>
                                 {venuesList.map((v) => (
                                   <option key={v.id} value={v.id}>
                                     {v.name}
@@ -2194,10 +2544,10 @@ export default function ItAdminPage() {
                                 ))}
                               </select>
                             </td>
-                            <td className="p-3.5 min-w-[160px]">
+                            <td className="p-3.5 min-w-[165px]">
                               <input
-                                type="number"
-                                min={activeAllocated}
+                                type="text"
+                                inputMode="numeric"
                                 required
                                 value={draft.total_quantity}
                                 onChange={(e) =>
@@ -2205,11 +2555,11 @@ export default function ItAdminPage() {
                                     ...prev,
                                     [inv.id]: {
                                       ...draft,
-                                      total_quantity: Math.max(0, Number(e.target.value) || 0),
+                                      total_quantity: e.target.value.replace(/\D/g, '').slice(0, 6),
                                     },
                                   }))
                                 }
-                                className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm"
+                                className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-sm font-mono"
                               />
                               <p className="text-[11px] text-slate-400 mt-1">
                                 Dipakai aktif:{' '}
@@ -2238,7 +2588,7 @@ export default function ItAdminPage() {
                                 <option value="maintenance">Pemeliharaan</option>
                               </select>
                             </td>
-                            <td className="p-3.5 text-right space-y-1.5 min-w-[130px]">
+                            <td className="p-3.5 text-right space-y-1.5 min-w-[140px]">
                               {isDirty && (
                                 <span className="block text-[10px] text-amber-300 font-medium">
                                   • Belum disimpan
@@ -2247,19 +2597,19 @@ export default function ItAdminPage() {
                               <div className="flex justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={savingInvId === inv.id}
+                                  disabled={savingInvId === inv.id || !draft.item_name.trim() || !isQtyValid}
                                   onClick={() =>
                                     handleUpdateInventory(inv.id, {
-                                      item_name: draft.item_name,
+                                      item_name: draft.item_name.trim(),
                                       category: draft.category,
                                       unit: draft.unit,
                                       venue_id: draft.venue_id || null,
-                                      total_quantity: draft.total_quantity,
+                                      total_quantity: parsedDraftQty,
                                       status: draft.status,
-                                      maintenance_notes: draft.maintenance_notes || null,
+                                      maintenance_notes: draft.maintenance_notes.trim() || null,
                                     })
                                   }
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-medium text-white border transition-colors disabled:opacity-50 ${
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-medium text-white border transition-colors disabled:opacity-50 cursor-pointer ${
                                     isDirty
                                       ? 'bg-blue-600 hover:bg-blue-500 border-blue-500'
                                       : 'bg-slate-800 hover:bg-blue-600 border-slate-700'
@@ -2275,8 +2625,8 @@ export default function ItAdminPage() {
                                       ? 'Hapus barang dari katalog'
                                       : 'Sudah memiliki riwayat peminjaman — gunakan status Pemeliharaan'
                                   }
-                                  onClick={() => handleDeleteInventory(inv)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-xs font-medium text-red-300 border border-red-500/30 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                                  onClick={() => setConfirmDeleteInv(inv)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-xs font-medium text-red-300 border border-red-500/30 transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                                 >
                                   Hapus
                                 </button>
@@ -2295,68 +2645,135 @@ export default function ItAdminPage() {
 
       {tab === 'users' && (
         <div className="space-y-6">
-          <form onSubmit={handleCreateStaff} className="glass-card rounded-2xl p-6 space-y-4">
-            <h2 className="text-lg font-bold text-white">Tambah Akun Staf Internal</h2>
+          <form onSubmit={handleCreateStaff} autoComplete="off" className="glass-card rounded-2xl p-6 space-y-4">
+            <div>
+              <h2 className="text-lg font-bold text-white">Tambah Akun Staf Internal</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Buat akun Kasubdit, Pengelola Lapangan, IT Admin, atau Auditor SPI tanpa perlu verifikasi KYC.
+              </p>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <input
-                type="text"
-                required
-                placeholder="Nama Lengkap"
-                value={newStaff.name}
-                onChange={(e) => setNewStaff({ ...newStaff, name: e.target.value })}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <input
-                type="email"
-                required
-                placeholder="Email Staf"
-                value={newStaff.email}
-                onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <input
-                type="password"
-                required
-                minLength={8}
-                placeholder="Kata Sandi (min. 8 karakter)"
-                value={newStaff.password}
-                onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <select
-                value={newStaff.role}
-                onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value })}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              >
-                {STAFF_CREATE_ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    {getUserRoleDisplayLabel(r)}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                placeholder="Unit Kerja / Bagian"
-                value={newStaff.department_or_faculty}
-                onChange={(e) => setNewStaff({ ...newStaff, department_or_faculty: e.target.value })}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-              />
-              <button
-                type="submit"
-                disabled={creatingStaff}
-                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
-              >
-                {creatingStaff ? 'Membuat...' : '+ Tambah Staf'}
-              </button>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Nama Lengkap</label>
+                <input
+                  type="text"
+                  name="create_staff_name"
+                  autoComplete="off"
+                  required
+                  placeholder="Mis. Andi Rahmat, S.Kom."
+                  value={newStaff.name}
+                  onChange={(e) => setNewStaff({ ...newStaff, name: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Email Staf</label>
+                <input
+                  type="email"
+                  name="create_staff_email"
+                  autoComplete="off"
+                  required
+                  placeholder="staf@unhas.ac.id"
+                  value={newStaff.email}
+                  onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Kata Sandi Awal (min. 8 karakter)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewStaffPassword ? 'text' : 'password'}
+                    name="create_staff_password"
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    placeholder="Masukkan kata sandi awal"
+                    value={newStaff.password}
+                    onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-4 pr-11 py-2.5 text-white text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewStaffPassword((v) => !v)}
+                    aria-label={showNewStaffPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 cursor-pointer"
+                  >
+                    {showNewStaffPassword ? (
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                      </svg>
+                    ) : (
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Peran Staf</label>
+                <select
+                  value={newStaff.role}
+                  onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                >
+                  {STAFF_CREATE_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {getUserRoleDisplayLabel(r)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Unit Kerja / Bagian</label>
+                <input
+                  type="text"
+                  name="create_staff_dept"
+                  autoComplete="off"
+                  placeholder="Mis. Subdit Pengelolaan Aset"
+                  value={newStaff.department_or_faculty}
+                  onChange={(e) => setNewStaff({ ...newStaff, department_or_faculty: e.target.value })}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={creatingStaff || !newStaff.name.trim() || !newStaff.email.trim() || newStaff.password.length < 8}
+                  className="w-full bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {creatingStaff ? 'Membuat...' : '+ Tambah Staf'}
+                </button>
+              </div>
             </div>
           </form>
+
+          {usersError && !loadingUsers && (
+            <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-red-300">Gagal Memuat Daftar Pengguna</p>
+                <p className="text-xs text-slate-300 mt-0.5">{usersError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchUsers()}
+                className="self-start sm:self-center px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                Coba Muat Ulang
+              </button>
+            </div>
+          )}
 
           {/* Ringkasan KYC & Sinkronisasi Pendaftar */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             {[
               { key: 'all' as const, label: 'Semua Akun', count: usersList.length, tone: 'border-slate-700 text-slate-200 bg-slate-900/70' },
               { key: 'PENDING' as const, label: 'Menunggu KYC', count: userKycCounts.pending, tone: 'border-amber-500/30 text-amber-300 bg-amber-500/10' },
-              { key: 'VERIFIED' as const, label: 'KYC Verified', count: userKycCounts.verified, tone: 'border-emerald-500/30 text-emerald-300 bg-emerald-500/10' },
+              { key: 'VERIFIED' as const, label: 'KYC Terverifikasi', count: userKycCounts.verified, tone: 'border-emerald-500/30 text-emerald-300 bg-emerald-500/10' },
               { key: 'REJECTED' as const, label: 'KYC Ditolak', count: userKycCounts.rejected, tone: 'border-red-500/30 text-red-300 bg-red-500/10' },
               { key: 'NONE' as const, label: 'Staf / Non-KYC', count: userKycCounts.none, tone: 'border-slate-700 text-slate-400 bg-slate-900/40' },
             ].map((chip) => {
@@ -2366,7 +2783,7 @@ export default function ItAdminPage() {
                   key={chip.key}
                   type="button"
                   onClick={() => setUserKycFilter(chip.key)}
-                  className={`rounded-xl border px-3.5 py-2.5 text-left transition-all ${chip.tone} ${
+                  className={`rounded-xl border px-3.5 py-2.5 text-left transition-all cursor-pointer ${chip.tone} ${
                     active ? 'ring-2 ring-blue-500/70 shadow-lg shadow-blue-950/30' : 'opacity-85 hover:opacity-100'
                   }`}
                 >
@@ -2382,13 +2799,13 @@ export default function ItAdminPage() {
             <div className="p-4 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-semibold text-white">
-                  Daftar Akun Pemohon & Staf ({filteredUsers.length} dari {usersList.length})
+                  Daftar Akun Pemohon &amp; Staf ({filteredUsers.length} dari {usersList.length})
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Tersinkronisasi dengan pendaftaran publik (`/register-public`) dan hasil verifikasi Kasubdit (`/admin?view=kyc`).
+                  Tersinkronisasi otomatis dengan pendaftaran publik dan hasil verifikasi KYC Kasubdit.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
                   placeholder="Cari nama, email, organisasi/unit..."
@@ -2401,7 +2818,7 @@ export default function ItAdminPage() {
                   onChange={(e) => setUserRoleFilter(e.target.value)}
                   className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
                 >
-                  <option value="all">Semua Role</option>
+                  <option value="all">Semua Peran</option>
                   {ROLE_OPTIONS.map((r) => (
                     <option key={r} value={r}>{getUserRoleDisplayLabel(r)}</option>
                   ))}
@@ -2412,10 +2829,10 @@ export default function ItAdminPage() {
                   className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
                 >
                   <option value="all">Semua Status KYC</option>
-                  <option value="PENDING">Menunggu KYC (PENDING)</option>
-                  <option value="VERIFIED">Terverifikasi (VERIFIED)</option>
-                  <option value="REJECTED">Ditolak (REJECTED)</option>
-                  <option value="NONE">Tanpa KYC (NONE)</option>
+                  <option value="PENDING">Menunggu Verifikasi</option>
+                  <option value="VERIFIED">Terverifikasi</option>
+                  <option value="REJECTED">Ditolak</option>
+                  <option value="NONE">Non-KYC / Staf</option>
                 </select>
                 <select
                   value={userStatusFilter}
@@ -2426,6 +2843,20 @@ export default function ItAdminPage() {
                   <option value="active">Aktif</option>
                   <option value="inactive">Nonaktif</option>
                 </select>
+                {hasActiveUserFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserSearch('');
+                      setUserRoleFilter('all');
+                      setUserKycFilter('all');
+                      setUserStatusFilter('all');
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2433,10 +2864,10 @@ export default function ItAdminPage() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-slate-800/50 border-b border-slate-700">
-                    <th className="p-4 text-slate-300">Identitas & Organisasi / Unit</th>
-                    <th className="p-4 text-slate-300">Email & Daftar</th>
-                    <th className="p-4 text-slate-300">Role</th>
-                    <th className="p-4 text-slate-300">KYC & Berkas</th>
+                    <th className="p-4 text-slate-300">Identitas &amp; Organisasi / Unit</th>
+                    <th className="p-4 text-slate-300">Email &amp; Daftar</th>
+                    <th className="p-4 text-slate-300">Peran</th>
+                    <th className="p-4 text-slate-300">KYC &amp; Berkas</th>
                     <th className="p-4 text-slate-300">Reputasi</th>
                     <th className="p-4 text-slate-300">Status</th>
                     <th className="p-4 text-slate-300">Aksi</th>
@@ -2445,29 +2876,43 @@ export default function ItAdminPage() {
                 <tbody className="divide-y divide-slate-800/60">
                   {loadingUsers ? (
                     <tr><td colSpan={7} className="p-6 text-center text-slate-400">Memuat data pengguna...</td></tr>
+                  ) : usersList.length === 0 ? (
+                    <tr><td colSpan={7} className="p-6 text-center text-slate-500">Belum ada akun pengguna terdaftar.</td></tr>
                   ) : filteredUsers.length === 0 ? (
-                    <tr><td colSpan={7} className="p-6 text-center text-slate-500">Tidak ada pengguna yang sesuai filter.</td></tr>
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center">
+                        <p className="text-sm text-slate-400">Tidak ada pengguna yang sesuai dengan kriteria filter saat ini.</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserSearch('');
+                            setUserRoleFilter('all');
+                            setUserKycFilter('all');
+                            setUserStatusFilter('all');
+                          }}
+                          className="mt-3 px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white cursor-pointer"
+                        >
+                          Reset Semua Filter
+                        </button>
+                      </td>
+                    </tr>
                   ) : filteredUsers.map((u) => {
                     const kycBadge = getKycBadgeStyle(u.kyc_status);
                     const applicant = isApplicantRole(u.role);
-                    const roleCfg = applicant ? getApplicantRoleConfig(u.role) : null;
+                    const isSelf = u.id === user.id;
                     return (
                     <tr key={u.id} className="hover:bg-slate-800/30 align-top">
-                      <td className="p-4">
+                      <td className="p-4 min-w-[230px]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-white">{u.name}</span>
-                          {roleCfg ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                              {roleCfg.shortLabel}
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                              {STAFF_ROLE_LABELS[u.role] || u.role}
+                          {isSelf && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              Akun Anda
                             </span>
                           )}
                         </div>
                         <div className="text-xs text-slate-400 mt-1">
-                          <span className="text-slate-500">{getUserDeptDisplayLabel(u.role)}: </span>
+                          <span className="text-slate-500">{getUserDeptShortLabel(u.role)}: </span>
                           {u.department_or_faculty ? (
                             <span className="text-slate-300">{u.department_or_faculty}</span>
                           ) : (
@@ -2475,25 +2920,34 @@ export default function ItAdminPage() {
                           )}
                         </div>
                       </td>
-                      <td className="p-4 text-slate-400 text-xs">
-                        <div className="text-slate-300">{u.email}</div>
+                      <td className="p-4 text-slate-400 text-xs whitespace-nowrap">
+                        <div className="text-slate-200">{u.email}</div>
                         {u.created_at && (
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            Daftar: {new Date(u.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
+                            Daftar:{' '}
+                            {new Date(u.created_at).toLocaleDateString('id-ID', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                              timeZone: 'Asia/Makassar',
+                            })}
                           </div>
                         )}
                       </td>
-                      <td className="p-4">
-                        <select
-                          value={u.role}
-                          disabled={u.id === user.id}
-                          onChange={(e) => handleUpdateUser(u.id, { role: e.target.value })}
-                          className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white disabled:opacity-50 max-w-[180px]"
+                      <td className="p-4 whitespace-nowrap">
+                        <span
+                          title={isSelf ? 'Peran akun Anda sendiri tidak dapat diubah' : 'Ubah peran secara aman melalui tombol Kelola'}
+                          className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+                            applicant
+                              ? 'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                              : 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                          }`}
                         >
-                          {ROLE_OPTIONS.map((r) => (
-                            <option key={r} value={r}>{getUserRoleDisplayLabel(r)}</option>
-                          ))}
-                        </select>
+                          {getUserRoleBadgeText(u.role)}
+                        </span>
+                        <div className="text-[10px] text-slate-500 mt-1">
+                          {isSelf ? 'Terkunci' : 'Ubah via Kelola'}
+                        </div>
                       </td>
                       <td className="p-4 text-xs">
                         <div className="flex flex-col items-start gap-1.5">
@@ -2504,9 +2958,9 @@ export default function ItAdminPage() {
                             <button
                               type="button"
                               onClick={() => setKycPreviewUser(u)}
-                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-medium whitespace-nowrap"
+                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-medium whitespace-nowrap cursor-pointer"
                             >
-                              Tinjau Dokumen ({u.identity_doc_type === 'pdf' ? 'PDF' : 'Img'})
+                              Tinjau Dokumen ({u.identity_doc_type === 'pdf' ? 'PDF' : 'Gambar'})
                             </button>
                           ) : applicant ? (
                             <span className="text-[11px] text-slate-500 italic">Belum ada dokumen</span>
@@ -2517,7 +2971,7 @@ export default function ItAdminPage() {
                         <select
                           value={u.reputation_flag || 'clear'}
                           onChange={(e) => handleUpdateUser(u.id, { reputation_flag: e.target.value })}
-                          className={`border rounded-lg px-2 py-1 text-xs font-medium ${
+                          className={`border rounded-lg px-2.5 py-1 text-xs font-medium ${
                             u.reputation_flag === 'blacklisted'
                               ? 'bg-red-950/60 border-red-500/40 text-red-300'
                               : u.reputation_flag === 'warning'
@@ -2525,12 +2979,14 @@ export default function ItAdminPage() {
                                 : 'bg-slate-900 border-slate-700 text-slate-300'
                           }`}
                         >
-                          <option value="clear">clear</option>
-                          <option value="warning">warning</option>
-                          <option value="blacklisted">blacklisted</option>
+                          {REPUTATION_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </td>
-                      <td className="p-4">
+                      <td className="p-4 whitespace-nowrap">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${u.is_active ? 'bg-green-500/15 text-green-400' : 'bg-red-500/15 text-red-400'}`}>
                           {u.is_active ? 'Aktif' : 'Nonaktif'}
                         </span>
@@ -2545,27 +3001,31 @@ export default function ItAdminPage() {
                                 name: u.name || '',
                                 department_or_faculty: u.department_or_faculty || '',
                                 role: u.role || 'umum_komersial',
-                                kyc_status: u.kyc_status || 'NONE',
+                                kyc_status: isStaffRole(u.role) ? 'NONE' : (u.kyc_status || 'NONE'),
                                 reputation_flag: u.reputation_flag || 'clear',
                                 is_active: Boolean(u.is_active),
                               })
                             }
-                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30"
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 cursor-pointer"
                           >
                             Kelola
                           </button>
                           <button
                             type="button"
-                            disabled={u.id === user.id}
-                            onClick={() => handleUpdateUser(u.id, { is_active: !u.is_active })}
-                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                            disabled={isSelf}
+                            title={isSelf ? 'Anda tidak dapat menonaktifkan akun sendiri' : undefined}
+                            onClick={() => setConfirmToggleUser(u)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                           >
                             {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => setResetPwdModal({ user: u, newPassword: '' })}
-                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/25"
+                            onClick={() => {
+                              setShowResetPassword(false);
+                              setResetPwdModal({ user: u, newPassword: '' });
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/25 cursor-pointer"
                           >
                             Reset Sandi
                           </button>
@@ -2582,100 +3042,232 @@ export default function ItAdminPage() {
       )}
 
       {tab === 'audit' && (
-        <div className="glass-card rounded-2xl overflow-hidden">
-          <div className="p-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <h2 className="text-base font-bold text-white">Log Aktivitas Tata Kelola (100 Terbaru)</h2>
-            <div className="flex flex-wrap gap-2">
-              <select
-                value={auditActionFilter}
-                onChange={(e) => setAuditActionFilter(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+        <div className="space-y-4">
+          {auditError && !loadingLogs && (
+            <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-red-300">Gagal Memuat Audit Log Tata Kelola</p>
+                <p className="text-xs text-slate-300 mt-0.5">{auditError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchAuditLogs()}
+                className="self-start sm:self-center px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
               >
-                <option value="">Semua Aksi</option>
-                {[
-                  'APPROVE_BOOKING',
-                  'REJECT_BOOKING',
-                  'REVOKE_BOOKING',
-                  'UPDATE_BOOKING_ADMIN',
-                  'DELETE_BOOKING',
-                  'CANCEL_BOOKING_BY_USER',
-                  'DELETE_BOOKING_BY_USER',
-                  'APPROVE_KYC',
-                  'REJECT_KYC',
-                  'RESUBMIT_KYC',
-                  'INIT_BAP',
-                  'SIGN_BAP',
-                  'CREATE_STAFF_ACCOUNT',
-                  'UPDATE_USER_ACCESS',
-                  'RESET_USER_PASSWORD',
-                  'CREATE_VENUE',
-                  'UPDATE_VENUE',
-                  'CREATE_INVENTORY',
-                  'UPDATE_INVENTORY',
-                  'DELETE_INVENTORY',
-                  'REPORT_INVENTORY_CONDITION',
-                  'UPDATE_SMTP_CONFIG',
-                  'TEST_SMTP',
-                ].map((act) => (
-                  <option key={act} value={act}>{act}</option>
-                ))}
-              </select>
-              <input
-                type="text"
-                placeholder="Cari aktor, entitas, ID, IP..."
-                value={auditSearch}
-                onChange={(e) => setAuditSearch(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white w-56"
-              />
+                Coba Muat Ulang
+              </button>
+            </div>
+          )}
+
+          <div className="glass-card rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Log Aktivitas Tata Kelola ({auditLogs.length} Ditampilkan, Maks. 100 Terbaru)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Rekaman seluruh aksi administratif &amp; perubahan data lintas modul untuk keperluan pemantauan dan audit SPI.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={auditActionFilter}
+                  onChange={(e) => setAuditActionFilter(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white max-w-[260px]"
+                >
+                  <option value="">Semua Aksi</option>
+                  {AUDIT_ACTION_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.label} ({opt.code})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="Cari aktor, entitas, ID, IP..."
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white w-56"
+                />
+                {hasActiveAuditFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuditSearch('');
+                      setAuditActionFilter('');
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={loadingLogs || auditLogs.length === 0}
+                  onClick={handleExportAuditCsv}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-semibold text-emerald-300 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  📥 Export CSV
+                </button>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-800/50 border-b border-slate-700">
+                    <th className="p-4 text-slate-300">Waktu (WITA)</th>
+                    <th className="p-4 text-slate-300">Aktor</th>
+                    <th className="p-4 text-slate-300">Aksi</th>
+                    <th className="p-4 text-slate-300">Target</th>
+                    <th className="p-4 text-slate-300">IP</th>
+                    <th className="p-4 text-slate-300 text-right">Detail</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {loadingLogs ? (
+                    <tr><td colSpan={6} className="p-6 text-center text-slate-400">Memuat audit log...</td></tr>
+                  ) : auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center">
+                        <p className="text-sm text-slate-400">
+                          {hasActiveAuditFilter
+                            ? 'Tidak ada catatan audit log yang cocok dengan filter atau kata kunci pencarian.'
+                            : 'Belum ada catatan audit log.'}
+                        </p>
+                        {hasActiveAuditFilter && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuditSearch('');
+                              setAuditActionFilter('');
+                            }}
+                            className="mt-3 px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white cursor-pointer"
+                          >
+                            Reset Filter Audit
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ) : auditLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-800/30">
+                      <td className="p-4 text-slate-400 whitespace-nowrap text-xs">
+                        {formatWitaDateTime(log.created_at)}
+                      </td>
+                      <td className="p-4 text-white">
+                        <div className="font-medium">{log.actor?.name || 'Sistem'}</div>
+                        <div className="text-xs text-slate-400">
+                          {log.actor?.email || '-'} {log.actor?.role ? `(${log.actor.role})` : ''}
+                        </div>
+                      </td>
+                      <td className="p-4">
+                        <div className="font-mono text-xs text-blue-300">{log.action}</div>
+                        {AUDIT_ACTION_LABEL_MAP[log.action] && (
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {AUDIT_ACTION_LABEL_MAP[log.action]}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-4 text-slate-300 text-xs font-mono">{log.target_entity}: {log.target_id}</td>
+                      <td className="p-4 text-slate-400 text-xs font-mono">{log.ip_address || '-'}</td>
+                      <td className="p-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCopiedAuditDiff(false);
+                            setSelectedAuditLog(log);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 cursor-pointer"
+                        >
+                          Lihat Diff
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="bg-slate-800/50 border-b border-slate-700">
-                  <th className="p-4 text-slate-300">Waktu (WITA)</th>
-                  <th className="p-4 text-slate-300">Aktor</th>
-                  <th className="p-4 text-slate-300">Aksi</th>
-                  <th className="p-4 text-slate-300">Target</th>
-                  <th className="p-4 text-slate-300">IP</th>
-                  <th className="p-4 text-slate-300 text-right">Detail</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {loadingLogs ? (
-                  <tr><td colSpan={6} className="p-6 text-center text-slate-400">Memuat audit log...</td></tr>
-                ) : auditLogs.length === 0 ? (
-                  <tr><td colSpan={6} className="p-6 text-center text-slate-500">Belum ada catatan audit log.</td></tr>
-                ) : auditLogs.map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-800/30">
-                    <td className="p-4 text-slate-400 whitespace-nowrap text-xs">
-                      {new Date(log.created_at).toLocaleString('id-ID', {
-                        dateStyle: 'short',
-                        timeStyle: 'short',
-                        timeZone: 'Asia/Makassar',
-                      })}{' '}
-                      WITA
-                    </td>
-                    <td className="p-4 text-white">
-                      <div>{log.actor?.name}</div>
-                      <div className="text-xs text-slate-400">{log.actor?.email} ({log.actor?.role})</div>
-                    </td>
-                    <td className="p-4 font-mono text-xs text-blue-300">{log.action}</td>
-                    <td className="p-4 text-slate-300 text-xs font-mono">{log.target_entity}: {log.target_id}</td>
-                    <td className="p-4 text-slate-400 text-xs">{log.ip_address || '-'}</td>
-                    <td className="p-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedAuditLog(log)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700"
-                      >
-                        Lihat Diff
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Inventaris */}
+      {confirmDeleteInv && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="glass-card max-w-md w-full rounded-2xl p-6 border border-red-500/40 shadow-2xl space-y-4">
+            <h3 className="text-lg font-bold text-white">Hapus Barang Inventaris?</h3>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Barang <strong className="text-white">&quot;{confirmDeleteInv.item_name}&quot;</strong> akan dihapus permanen dari katalog inventaris master. Tindakan ini tidak dapat dibatalkan.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={Boolean(deletingInvId)}
+                onClick={() => setConfirmDeleteInv(null)}
+                className="px-4 py-2 rounded-xl text-sm text-slate-300 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingInvId)}
+                onClick={() => void handleConfirmDeleteInventory()}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {deletingInvId ? 'Menghapus...' : 'Ya, Hapus Barang'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Nonaktifkan / Aktifkan Akun */}
+      {confirmToggleUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div
+            className={`glass-card max-w-md w-full rounded-2xl p-6 border shadow-2xl space-y-4 ${
+              confirmToggleUser.is_active ? 'border-red-500/40' : 'border-emerald-500/40'
+            }`}
+          >
+            <h3 className="text-lg font-bold text-white">
+              {confirmToggleUser.is_active ? 'Nonaktifkan Akun Pengguna?' : 'Aktifkan Kembali Akun Pengguna?'}
+            </h3>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              {confirmToggleUser.is_active ? (
+                <>
+                  Akun <strong className="text-white">{confirmToggleUser.name}</strong> ({confirmToggleUser.email}) akan diblokir dan tidak dapat masuk ke sistem sampai diaktifkan kembali.
+                </>
+              ) : (
+                <>
+                  Akun <strong className="text-white">{confirmToggleUser.name}</strong> ({confirmToggleUser.email}) akan diaktifkan kembali sehingga dapat masuk ke sistem.
+                </>
+              )}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={togglingUserStatus}
+                onClick={() => setConfirmToggleUser(null)}
+                className="px-4 py-2 rounded-xl text-sm text-slate-300 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={togglingUserStatus}
+                onClick={() => void handleConfirmToggleUser()}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer ${
+                  confirmToggleUser.is_active
+                    ? 'bg-red-600 hover:bg-red-500'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
+              >
+                {togglingUserStatus
+                  ? 'Memproses...'
+                  : confirmToggleUser.is_active
+                    ? 'Ya, Nonaktifkan'
+                    : 'Ya, Aktifkan'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2684,41 +3276,77 @@ export default function ItAdminPage() {
       {resetPwdModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="glass-card max-w-md w-full rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
-            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80">
-              <h3 className="text-lg font-bold text-white">Reset Kata Sandi Pengguna</h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {resetPwdModal.user.name} ({resetPwdModal.user.email})
-              </p>
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">Reset Kata Sandi Pengguna</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {resetPwdModal.user.name} ({resetPwdModal.user.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetPwdModal(null);
+                  setShowResetPassword(false);
+                }}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
             </div>
-            <form onSubmit={handleResetUserPassword} className="p-5 space-y-4">
+            <form onSubmit={handleResetUserPassword} autoComplete="off" className="p-5 space-y-4">
               <div>
                 <label className="block text-sm font-medium text-slate-300 mb-1.5">
                   Kata Sandi Baru (min. 8 karakter)
                 </label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={resetPwdModal.newPassword}
-                  onChange={(e) =>
-                    setResetPwdModal((prev) => (prev ? { ...prev, newPassword: e.target.value } : null))
-                  }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white"
-                  placeholder="Masukkan kata sandi baru..."
-                />
+                <div className="relative">
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    name="reset_user_new_password"
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={resetPwdModal.newPassword}
+                    onChange={(e) =>
+                      setResetPwdModal((prev) => (prev ? { ...prev, newPassword: e.target.value } : null))
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-4 pr-11 py-2.5 text-sm text-white"
+                    placeholder="Masukkan kata sandi baru..."
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPassword((v) => !v)}
+                    aria-label={showResetPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 cursor-pointer"
+                  >
+                    {showResetPassword ? (
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                      </svg>
+                    ) : (
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
               </div>
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setResetPwdModal(null)}
-                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                  onClick={() => {
+                    setResetPwdModal(null);
+                    setShowResetPassword(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={resettingPwd || resetPwdModal.newPassword.length < 8}
-                  className="bg-blue-600 hover:bg-blue-500 px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
+                  className="bg-blue-600 hover:bg-blue-500 px-5 py-2 rounded-xl text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
                 >
                   {resettingPwd ? 'Menyimpan...' : 'Simpan Kata Sandi'}
                 </button>
@@ -2732,40 +3360,63 @@ export default function ItAdminPage() {
       {selectedAuditLog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="glass-card max-w-2xl w-full rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
-            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex justify-between items-center">
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex justify-between items-start gap-3">
               <div>
                 <h3 className="text-lg font-bold text-white">Detail Perubahan Audit</h3>
                 <p className="text-xs font-mono text-blue-300 mt-0.5">
                   {selectedAuditLog.action} · {selectedAuditLog.target_entity}: {selectedAuditLog.target_id}
                 </p>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400 mt-1.5">
+                  <span>
+                    Aktor: <strong className="text-slate-200">{selectedAuditLog.actor?.name || 'Sistem'}</strong>
+                    {selectedAuditLog.actor?.email ? ` (${selectedAuditLog.actor.email})` : ''}
+                  </span>
+                  <span>•</span>
+                  <span>{formatWitaDateTime(selectedAuditLog.created_at)}</span>
+                  <span>•</span>
+                  <span className="font-mono">IP: {selectedAuditLog.ip_address || '-'}</span>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedAuditLog(null)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                onClick={() => {
+                  setSelectedAuditLog(null);
+                  setCopiedAuditDiff(false);
+                }}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 ✕
               </button>
             </div>
-            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[70vh] overflow-y-auto text-xs">
+            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[65vh] overflow-y-auto text-xs">
               <div>
-                <span className="block font-semibold text-slate-400 mb-1.5">Nilai Sebelumnya (`old_value`)</span>
-                <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 overflow-x-auto">
+                <span className="block font-semibold text-slate-400 mb-1.5">Nilai Sebelumnya</span>
+                <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 overflow-x-auto whitespace-pre-wrap break-words">
                   {selectedAuditLog.old_value ? JSON.stringify(selectedAuditLog.old_value, null, 2) : '—'}
                 </pre>
               </div>
               <div>
-                <span className="block font-semibold text-emerald-400 mb-1.5">Nilai Baru (`new_value`)</span>
-                <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-emerald-200 overflow-x-auto">
+                <span className="block font-semibold text-emerald-400 mb-1.5">Nilai Baru</span>
+                <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-emerald-200 overflow-x-auto whitespace-pre-wrap break-words">
                   {selectedAuditLog.new_value ? JSON.stringify(selectedAuditLog.new_value, null, 2) : '—'}
                 </pre>
               </div>
             </div>
-            <div className="p-4 border-t border-slate-700/50 bg-slate-900/60 flex justify-end">
+            <div className="p-4 border-t border-slate-700/50 bg-slate-900/60 flex justify-between items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedAuditLog(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-white"
+                onClick={() => void handleCopyAuditDiff()}
+                className="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-xs font-semibold text-blue-300 transition-colors cursor-pointer"
+              >
+                {copiedAuditDiff ? '✓ JSON Disalin' : '📋 Salin JSON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAuditLog(null);
+                  setCopiedAuditDiff(false);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-white cursor-pointer"
               >
                 Tutup
               </button>
@@ -2780,13 +3431,13 @@ export default function ItAdminPage() {
           <div className="glass-card max-w-xl w-full rounded-2xl overflow-hidden border border-slate-700 shadow-2xl">
             <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-lg font-bold text-white">Kelola Detail Pengguna & KYC</h3>
+                <h3 className="text-lg font-bold text-white">Kelola Detail Pengguna &amp; KYC</h3>
                 <p className="text-xs text-slate-400 mt-0.5">{editUserModal.user.email}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditUserModal(null)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 ✕
               </button>
@@ -2799,6 +3450,7 @@ export default function ItAdminPage() {
                 <input
                   type="text"
                   required
+                  maxLength={120}
                   value={editUserModal.name}
                   onChange={(e) =>
                     setEditUserModal((prev) => (prev ? { ...prev, name: e.target.value } : null))
@@ -2813,6 +3465,7 @@ export default function ItAdminPage() {
                 </label>
                 <input
                   type="text"
+                  maxLength={160}
                   value={editUserModal.department_or_faculty}
                   onChange={(e) =>
                     setEditUserModal((prev) =>
@@ -2830,13 +3483,22 @@ export default function ItAdminPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Role Akun</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Peran Akun</label>
                   <select
                     value={editUserModal.role}
                     disabled={editUserModal.user.id === user.id}
-                    onChange={(e) =>
-                      setEditUserModal((prev) => (prev ? { ...prev, role: e.target.value } : null))
-                    }
+                    onChange={(e) => {
+                      const nextRole = e.target.value;
+                      setEditUserModal((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              role: nextRole,
+                              kyc_status: isStaffRole(nextRole) ? 'NONE' : prev.kyc_status,
+                            }
+                          : null
+                      );
+                    }}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white disabled:opacity-50"
                   >
                     {ROLE_OPTIONS.map((r) => (
@@ -2850,21 +3512,27 @@ export default function ItAdminPage() {
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">Status Verifikasi KYC</label>
                   <select
-                    value={editUserModal.kyc_status}
+                    value={isStaffRole(editUserModal.role) ? 'NONE' : editUserModal.kyc_status}
+                    disabled={isStaffRole(editUserModal.role)}
                     onChange={(e) =>
                       setEditUserModal((prev) => (prev ? { ...prev, kyc_status: e.target.value } : null))
                     }
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white disabled:opacity-50"
                   >
-                    <option value="NONE">NONE (Tanpa KYC)</option>
-                    <option value="PENDING">PENDING (Menunggu Verifikasi)</option>
-                    <option value="VERIFIED">VERIFIED (Disetujui)</option>
-                    <option value="REJECTED">REJECTED (Ditolak)</option>
+                    <option value="NONE">Non-KYC (Tanpa KYC)</option>
+                    <option value="PENDING">Menunggu Verifikasi</option>
+                    <option value="VERIFIED">Terverifikasi</option>
+                    <option value="REJECTED">Ditolak</option>
                   </select>
+                  {isStaffRole(editUserModal.role) && (
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Akun staf internal tidak memerlukan verifikasi KYC.
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Flag Reputasi</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Status Reputasi</label>
                   <select
                     value={editUserModal.reputation_flag}
                     onChange={(e) =>
@@ -2874,9 +3542,11 @@ export default function ItAdminPage() {
                     }
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
                   >
-                    <option value="clear">clear</option>
-                    <option value="warning">warning</option>
-                    <option value="blacklisted">blacklisted</option>
+                    {REPUTATION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -2904,7 +3574,7 @@ export default function ItAdminPage() {
                     <div className="font-semibold text-white">Dokumen Identitas Terlampir</div>
                     <div className="text-slate-400 mt-0.5">
                       {isApplicantRole(editUserModal.role)
-                        ? getApplicantRoleConfig(editUserModal.role).docLabel
+                        ? getApplicantRoleConfig(editUserModal.role).docShortLabel
                         : 'Dokumen Legalitas / Identitas'}
                     </div>
                   </div>
@@ -2915,7 +3585,7 @@ export default function ItAdminPage() {
                       setEditUserModal(null);
                       setKycPreviewUser(target);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-xs font-semibold shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-xs font-semibold shrink-0 cursor-pointer"
                   >
                     Tinjau Dokumen
                   </button>
@@ -2926,14 +3596,14 @@ export default function ItAdminPage() {
                 <button
                   type="button"
                   onClick={() => setEditUserModal(null)}
-                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  disabled={savingUserEdit}
-                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                  disabled={savingUserEdit || !editUserModal.name.trim()}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 cursor-pointer"
                 >
                   {savingUserEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>
@@ -2954,6 +3624,7 @@ export default function ItAdminPage() {
             setKycPreviewUser(null);
             setRejectKycModal({ user: u, reason: '' });
           }}
+          onDownloadError={(msg) => showToast(msg, 'error')}
         />
       )}
 
@@ -2961,11 +3632,20 @@ export default function ItAdminPage() {
       {rejectKycModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="glass-card max-w-md w-full rounded-2xl overflow-hidden border border-red-500/30 shadow-2xl">
-            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80">
-              <h3 className="text-lg font-bold text-red-400">Tolak Verifikasi KYC</h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {rejectKycModal.user.name} ({rejectKycModal.user.email})
-              </p>
+            <div className="p-5 border-b border-slate-700/60 bg-slate-900/80 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-red-400">Tolak Verifikasi KYC</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {rejectKycModal.user.name} ({rejectKycModal.user.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectKycModal(null)}
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
             </div>
             <form onSubmit={handleRejectKycSubmit} className="p-5 space-y-4">
               <div>
@@ -2987,14 +3667,14 @@ export default function ItAdminPage() {
                 <button
                   type="button"
                   onClick={() => setRejectKycModal(null)}
-                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800"
+                  className="px-4 py-2 rounded-xl text-sm text-slate-300 hover:bg-slate-800 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={processingKycAction || !rejectKycModal.reason.trim()}
-                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 cursor-pointer"
                 >
                   {processingKycAction ? 'Memproses...' : 'Tolak KYC'}
                 </button>
