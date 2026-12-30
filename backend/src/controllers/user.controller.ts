@@ -1,4 +1,4 @@
-import { PrismaClient, KycStatus } from '@prisma/client';
+import { PrismaClient, KycStatus, Role } from '@prisma/client';
 import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -13,6 +13,12 @@ import {
 } from '../utils/kycStorage';
 
 const prisma = new PrismaClient();
+const APPLICANT_ROLES: Role[] = [
+  Role.mahasiswa,
+  Role.fakultas,
+  Role.internal_institusi,
+  Role.umum_komersial,
+];
 
 // Get Users for KYC Review (supports ?status=PENDING|VERIFIED|REJECTED|ALL, defaults to PENDING)
 export const getPendingKycUsers = async (req: Request, res: Response): Promise<void> => {
@@ -29,7 +35,10 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
 
     const [users, pendingCount, verifiedCount, rejectedCount] = await Promise.all([
       prisma.users.findMany({
-        where: { kyc_status: statusFilter },
+        where: {
+          role: { in: APPLICANT_ROLES },
+          kyc_status: statusFilter,
+        },
         select: {
           id: true,
           name: true,
@@ -37,15 +46,16 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
           role: true,
           department_or_faculty: true,
           kyc_status: true,
+          is_active: true,
           identity_doc_url: true,
           identity_doc_mime: true,
           created_at: true,
         },
         orderBy: { created_at: 'desc' },
       }),
-      prisma.users.count({ where: { kyc_status: KycStatus.PENDING } }),
-      prisma.users.count({ where: { kyc_status: KycStatus.VERIFIED } }),
-      prisma.users.count({ where: { kyc_status: KycStatus.REJECTED } }),
+      prisma.users.count({ where: { role: { in: APPLICANT_ROLES }, kyc_status: KycStatus.PENDING } }),
+      prisma.users.count({ where: { role: { in: APPLICANT_ROLES }, kyc_status: KycStatus.VERIFIED } }),
+      prisma.users.count({ where: { role: { in: APPLICANT_ROLES }, kyc_status: KycStatus.REJECTED } }),
     ]);
 
     const sanitizedUsers = users.map((user) => {
@@ -57,6 +67,7 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
         role: user.role,
         department_or_faculty: user.department_or_faculty,
         kyc_status: user.kyc_status,
+        is_active: user.is_active,
         created_at: user.created_at,
         identity_doc_type: resolveKycDocType(user.identity_doc_url, user.identity_doc_mime),
         identity_doc_url: hasDoc ? `/api/kyc/documents/${user.id}` : null,
@@ -112,6 +123,7 @@ export const getKycDocument = async (req: Request, res: Response): Promise<void>
       const buffer = Buffer.from(user.identity_doc_data, 'base64');
 
       res.setHeader('Content-Type', safeMime);
+      res.setHeader('Content-Length', String(buffer.length));
       res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
       res.status(200).send(buffer);
       return;
@@ -162,12 +174,34 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
     const user = await prisma.$transaction(async (tx) => {
       const existing = await tx.users.findUnique({
         where: { id: id as string },
-        select: { id: true, email: true, kyc_status: true },
+        select: { id: true, email: true, role: true, kyc_status: true },
       });
+
+      if (!existing) {
+        const err: any = new Error('Akun pemohon tidak ditemukan.');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      if (!APPLICANT_ROLES.includes(existing.role)) {
+        const err: any = new Error('Akun staf tidak dikelola melalui verifikasi KYC pemohon.');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      if (existing.kyc_status === status) {
+        const err: any = new Error(
+          status === 'VERIFIED'
+            ? 'Akun pemohon ini sudah berstatus Terverifikasi.'
+            : 'Akun pemohon ini sudah berstatus Ditolak.'
+        );
+        err.statusCode = 400;
+        throw err;
+      }
 
       const updated = await tx.users.update({
         where: { id: id as string },
-        data: { kyc_status: status as KycStatus }
+        data: { kyc_status: status as KycStatus },
       });
 
       await recordAuditLog(tx, {
@@ -175,7 +209,7 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
         action: status === 'VERIFIED' ? 'APPROVE_KYC' : 'REJECT_KYC',
         targetEntity: 'User',
         targetId: updated.id,
-        oldValue: existing ? { kyc_status: existing.kyc_status, email: existing.email } : undefined,
+        oldValue: { kyc_status: existing.kyc_status, email: existing.email },
         newValue: {
           kyc_status: updated.kyc_status,
           email: updated.email,
@@ -213,28 +247,23 @@ export const verifyKyc = async (req: Request, res: Response): Promise<void> => {
       },
     });
 
-    res.status(200).json({ message: `Status KYC akun berhasil diperbarui menjadi ${status}.`, data: { id: user.id, kyc_status: user.kyc_status } });
+    res.status(200).json({
+      message:
+        status === 'VERIFIED'
+          ? 'Akun pemohon berhasil diverifikasi.'
+          : 'Verifikasi akun pemohon berhasil ditolak.',
+      data: { id: user.id, kyc_status: user.kyc_status },
+    });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memproses verifikasi KYC.' });
   }
 };
 
 // POST /api/users/kyc/resubmit (Resubmit rejected/pending KYC document by account owner)
 export const resubmitKyc = async (req: Request, res: Response): Promise<void> => {
-  const cleanupNewFile = () => {
-    if (req.file?.path && fs.existsSync(req.file.path)) {
-      try {
-        fs.unlinkSync(req.file.path);
-      } catch {
-        // ignore cleanup failure
-      }
-    }
-  };
-
   try {
     const authUser = (req as any).user;
     if (!authUser?.id) {
-      cleanupNewFile();
       res.status(401).json({ error: 'Sesi tidak ditemukan.' });
       return;
     }
@@ -259,13 +288,11 @@ export const resubmitKyc = async (req: Request, res: Response): Promise<void> =>
     });
 
     if (!existing) {
-      cleanupNewFile();
       res.status(404).json({ error: 'Akun tidak ditemukan.' });
       return;
     }
 
     if (existing.kyc_status === KycStatus.VERIFIED) {
-      cleanupNewFile();
       res.status(400).json({ error: 'Akun Anda sudah berstatus Terverifikasi.' });
       return;
     }
@@ -349,7 +376,6 @@ export const resubmitKyc = async (req: Request, res: Response): Promise<void> =>
       data: updated,
     });
   } catch (error: any) {
-    cleanupNewFile();
     res.status(500).json({ error: error.message || 'Gagal mengunggah ulang dokumen identitas.' });
   }
 };

@@ -5,6 +5,11 @@ import { FRONTEND_URL, JWT_SECRET } from '../config/env';
 
 const prisma = new PrismaClient();
 const SMTP_KEYS = ['smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_pass_enc', 'smtp_from'] as const;
+const SMTP_TRANSPORT_TIMEOUTS = {
+  connectionTimeout: 10000,
+  greetingTimeout: 10000,
+  socketTimeout: 15000,
+} as const;
 
 export interface EffectiveSmtpConfig {
   host?: string;
@@ -229,6 +234,7 @@ export async function sendPasswordResetEmail(
     port,
     secure,
     auth: { user, pass },
+    ...SMTP_TRANSPORT_TIMEOUTS,
   });
 
   await transporter.sendMail({
@@ -274,19 +280,21 @@ export async function sendSmtpTestEmail(toEmail: string): Promise<{ host: string
     throw new Error('Konfigurasi SMTP (Host, User, dan Password) belum diisi.');
   }
 
+  const brandName = await getBrandDisplayName();
   const transporter = nodemailer.createTransport({
     host,
     port,
     secure,
     auth: { user, pass },
+    ...SMTP_TRANSPORT_TIMEOUTS,
   });
 
   await transporter.verify();
   await transporter.sendMail({
     from,
     to: toEmail,
-    subject: 'Uji Koneksi SMTP - Baruga Reserve',
-    text: `Koneksi SMTP berhasil! Host: ${host}:${port} (secure=${secure}, sumber=${source}).`,
+    subject: `Uji Koneksi SMTP - ${brandName}`,
+    text: `Koneksi SMTP berhasil untuk ${brandName}! Host: ${host}:${port} (SSL/TLS=${secure ? 'Aktif' : 'Nonaktif'}, sumber=${source}).`,
   });
 
   return { host, port, secure, source };
@@ -340,9 +348,11 @@ export async function sendSystemNotificationEmail(
   );
   if (uniqueEmails.length === 0) return;
 
+  const brandName = await getBrandDisplayName();
+  const safeBrandName = escapeHtml(brandName);
   const { host, port, secure, user, pass, from } = await getEffectiveSmtpConfig();
   const actionUrl = resolveAbsoluteUrl(options.actionPath);
-  const ctaLabel = options.ctaLabel || 'Buka Portal Baruga Reserve';
+  const ctaLabel = options.ctaLabel || `Buka Portal ${brandName}`;
 
   if (!host || !user || !pass) {
     if (process.env.NODE_ENV !== 'production') {
@@ -356,6 +366,7 @@ export async function sendSystemNotificationEmail(
     port,
     secure,
     auth: { user, pass },
+    ...SMTP_TRANSPORT_TIMEOUTS,
   });
 
   const badgeColors = BADGE_PALETTE[options.badgeTone || 'blue'];
@@ -383,8 +394,8 @@ export async function sendSystemNotificationEmail(
   const html = `
     <div style="font-family: Arial, Helvetica, sans-serif; line-height: 1.6; color: #0f172a; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
       <div style="background: #0f172a; color: #ffffff; padding: 18px 24px;">
-        <div style="font-size: 16px; font-weight: bold; letter-spacing: 0.3px;">Baruga Reserve Unhas</div>
-        <div style="font-size: 12px; color: #94a3b8;">Sistem Reservasi &amp; Pengelolaan Aset Universitas Hasanuddin</div>
+        <div style="font-size: 16px; font-weight: bold; letter-spacing: 0.3px;">${safeBrandName}</div>
+        <div style="font-size: 12px; color: #94a3b8;">Sistem Reservasi &amp; Pengelolaan Aset</div>
       </div>
       <div style="padding: 24px;">
         ${
@@ -403,7 +414,7 @@ export async function sendSystemNotificationEmail(
         </p>
       </div>
       <div style="background: #f8fafc; padding: 14px 24px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b;">
-        Email ini dikirim secara otomatis oleh sistem Baruga Reserve Universitas Hasanuddin. Mohon tidak membalas email ini.
+        Email ini dikirim secara otomatis oleh sistem ${safeBrandName}. Mohon tidak membalas email ini.
       </div>
     </div>
   `;
@@ -415,7 +426,7 @@ export async function sendSystemNotificationEmail(
       await transporter.sendMail({
         from,
         to,
-        subject: `[Baruga Reserve] ${options.subject}`,
+        subject: `[${brandName}] ${options.subject}`,
         text,
         html,
       });

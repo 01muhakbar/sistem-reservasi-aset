@@ -1,7 +1,8 @@
 'use client';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import dynamic from 'next/dynamic';
 import { apiUrl } from '@/utils/api';
+import type { PdfViewerStatus } from './PDFViewer';
 
 const PDFViewer = dynamic(() => import('./PDFViewer'), {
   ssr: false,
@@ -14,8 +15,20 @@ const PDFViewer = dynamic(() => import('./PDFViewer'), {
 
 export type ReviewDocTab = 'proposal' | 'recommendation';
 
+export interface BookingDocReviewItem {
+  id: string;
+  booking_code?: string;
+  event_name?: string;
+  event_description?: string | null;
+  document_url?: string | null;
+  recommendation_letter_url?: string | null;
+  user?: {
+    role?: string | null;
+  } | null;
+}
+
 interface BookingDocReviewModalProps {
-  booking: any | null;
+  booking: BookingDocReviewItem | null;
   initialTab?: ReviewDocTab;
   onClose: () => void;
   footerHint?: string;
@@ -31,14 +44,17 @@ export default function BookingDocReviewModal({
   footerActions,
   onDownloadError,
 }: BookingDocReviewModalProps) {
-  const [activeTab, setActiveTab] = useState<ReviewDocTab>(initialTab);
+  const [tabSelection, setTabSelection] = useState<{ bookingId: string; tab: ReviewDocTab } | null>(null);
   const [downloading, setDownloading] = useState(false);
-
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [booking?.id, initialTab]);
+  const [viewerStatusState, setViewerStatusState] = useState<{ key: string; status: PdfViewerStatus } | null>(null);
 
   if (!booking) return null;
+
+  const activeTab: ReviewDocTab =
+    tabSelection && tabSelection.bookingId === booking.id ? tabSelection.tab : initialTab;
+  const activeDocKey = `${booking.id}-${activeTab}`;
+  const viewerStatus: PdfViewerStatus =
+    viewerStatusState && viewerStatusState.key === activeDocKey ? viewerStatusState.status : 'loading';
 
   const activeDocUrl =
     activeTab === 'proposal' ? booking.document_url : booking.recommendation_letter_url;
@@ -62,9 +78,10 @@ export default function BookingDocReviewModal({
         document.body.removeChild(a);
         window.URL.revokeObjectURL(blobUrl);
       }, 1000);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (onDownloadError) {
-        onDownloadError(err?.message || 'Gagal mengunduh berkas PDF.');
+        const msg = err instanceof Error ? err.message : '';
+        onDownloadError(msg || 'Gagal mengunduh berkas PDF.');
       }
     }
     setDownloading(false);
@@ -78,7 +95,7 @@ export default function BookingDocReviewModal({
           <div className="min-w-0">
             <h3 className="text-lg sm:text-xl font-bold text-white mb-1">Tinjauan Dokumen Pengajuan</h3>
             <p className="text-xs sm:text-sm text-slate-400">
-              Unified ID: <span className="font-mono text-blue-400">{booking.booking_code}</span> | Kegiatan:{' '}
+              ID Tiket: <span className="font-mono text-blue-400">{booking.booking_code}</span> | Kegiatan:{' '}
               <span className="text-slate-200">{booking.event_name}</span>
             </p>
             {booking.event_description && !booking.event_description.startsWith('[KATEGORI:') && (
@@ -101,8 +118,11 @@ export default function BookingDocReviewModal({
         <div className="px-6 pt-3 bg-slate-900/80 border-b border-slate-700/60 flex flex-wrap items-center gap-4">
           <button
             type="button"
-            onClick={() => setActiveTab('proposal')}
-            className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+            onClick={() => {
+              setTabSelection({ bookingId: booking.id, tab: 'proposal' });
+              setViewerStatusState({ key: `${booking.id}-proposal`, status: 'loading' });
+            }}
+            className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 cursor-pointer ${
               activeTab === 'proposal'
                 ? 'border-blue-400 text-blue-300'
                 : 'border-transparent text-slate-400 hover:text-white'
@@ -119,8 +139,11 @@ export default function BookingDocReviewModal({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('recommendation')}
-            className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+            onClick={() => {
+              setTabSelection({ bookingId: booking.id, tab: 'recommendation' });
+              setViewerStatusState({ key: `${booking.id}-recommendation`, status: 'loading' });
+            }}
+            className={`pb-2.5 px-1 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 cursor-pointer ${
               activeTab === 'recommendation'
                 ? 'border-blue-400 text-blue-300'
                 : 'border-transparent text-slate-400 hover:text-white'
@@ -151,25 +174,39 @@ export default function BookingDocReviewModal({
                     {activeDocLabel} ({booking.booking_code})
                   </span>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleDownloadActiveDoc}
-                      disabled={downloading}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white font-medium rounded-lg transition-colors text-xs disabled:opacity-50"
-                    >
-                      {downloading ? 'Mengunduh...' : '⬇ Unduh PDF'}
-                    </button>
-                    <a
-                      href={apiUrl(encodeURI(activeDocUrl))}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-lg transition-colors text-xs"
-                    >
-                      Buka di Tab Baru ↗
-                    </a>
+                    {viewerStatus === 'error' ? (
+                      <span className="px-2.5 py-1 rounded-lg bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-medium">
+                        Berkas Tidak Tersedia
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleDownloadActiveDoc}
+                          disabled={downloading || viewerStatus === 'loading'}
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white font-medium rounded-lg transition-colors text-xs disabled:opacity-50 cursor-pointer"
+                        >
+                          {downloading ? 'Mengunduh...' : '⬇ Unduh PDF'}
+                        </button>
+                        <a
+                          href={apiUrl(encodeURI(activeDocUrl))}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-lg transition-colors text-xs"
+                        >
+                          Buka di Tab Baru ↗
+                        </a>
+                      </>
+                    )}
                   </div>
                 </div>
-                <PDFViewer url={apiUrl(encodeURI(activeDocUrl))} />
+                <PDFViewer
+                  key={activeDocKey}
+                  url={apiUrl(encodeURI(activeDocUrl))}
+                  onStatusChange={(nextStatus) =>
+                    setViewerStatusState({ key: activeDocKey, status: nextStatus })
+                  }
+                />
               </>
             ) : (
               <div className="flex items-center justify-center h-full text-slate-400 text-sm px-6 text-center">

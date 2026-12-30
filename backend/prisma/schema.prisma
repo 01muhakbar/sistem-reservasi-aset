@@ -350,3 +350,16 @@ model PasswordResetToken {
   used_at    DateTime?
   created_at DateTime  @default(now())
 }
+
+model BookingDocuments {
+  id             String   @id @default(uuid())
+  storage_key    String   @unique
+  original_name  String
+  mime_type      String   @default("application/pdf")
+  size_bytes     Int
+  content_base64 String   @db.LongText
+  uploaded_by    String?
+  created_at     DateTime @default(now())
+
+  @@index([created_at])
+}

@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { apiUrl } from '@/utils/api';
 import { emitRealtimeSync, subscribeRealtimeSync } from '@/utils/realtimeSync';
 
@@ -57,11 +57,31 @@ interface ConflictItem {
   is_quick_block: boolean;
 }
 
+interface QuickBlockItem {
+  id: string;
+  booking_code: string;
+  nomor_surat?: string | null;
+  event_name: string;
+  category?: QuickBlockCategory;
+  category_label?: string;
+  notes?: string | null;
+  admin_notes?: string | null;
+  status: string;
+  effective_start: string;
+  effective_end: string;
+  actual_event_start?: string | null;
+  actual_event_end?: string | null;
+  setup_buffer_minutes?: number;
+  teardown_buffer_minutes?: number;
+  venues?: Array<{ id: string; name: string }>;
+}
+
 interface QuickBlockPanelProps {
   onChanged: () => void;
   showToast: (message: string, type?: 'success' | 'error') => void;
   initialEditBlockId?: string | null;
   onConsumedEditTarget?: () => void;
+  refreshTrigger?: number;
 }
 
 function getTodayWitaDateStr(): string {
@@ -93,11 +113,50 @@ function formatDateId(isoOrDate: string | Date): string {
   });
 }
 
+function formatSingleBufferUnit(minutes: number, direction: 'before' | 'after'): string {
+  if (minutes >= 1440 && minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    const tag = direction === 'before' ? `H-${days}` : `H+${days}`;
+    return `${days} Hari (${tag})`;
+  }
+  if (minutes >= 60 && minutes % 60 === 0) {
+    return `${minutes / 60} Jam`;
+  }
+  return `${minutes} Menit`;
+}
+
+function formatBufferSummary(setupMins: number, teardownMins: number): string {
+  const parts: string[] = [];
+  if (setupMins > 0) {
+    parts.push(`Sebelum ${formatSingleBufferUnit(setupMins, 'before')}`);
+  }
+  if (teardownMins > 0) {
+    parts.push(`Sesudah ${formatSingleBufferUnit(teardownMins, 'after')}`);
+  }
+  return parts.join(' · ');
+}
+
+function formatConflictStatusLabel(status?: string): string {
+  switch (status) {
+    case 'approved':
+      return 'Disetujui';
+    case 'pending':
+      return 'Menunggu';
+    case 'pending_reschedule':
+      return 'Menunggu (Reschedule)';
+    case 'draft':
+      return 'Draft';
+    default:
+      return status || '-';
+  }
+}
+
 export default function QuickBlockPanel({
   onChanged,
   showToast,
   initialEditBlockId,
   onConsumedEditTarget,
+  refreshTrigger = 0,
 }: QuickBlockPanelProps) {
   const [venues, setVenues] = useState<VenueItem[]>([]);
   const [selectedVenueIds, setSelectedVenueIds] = useState<string[]>([]);
@@ -121,18 +180,23 @@ export default function QuickBlockPanel({
   const [checkingConflict, setCheckingConflict] = useState(false);
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [conflictSummary, setConflictSummary] = useState<{ days: number; venues: number } | null>(null);
-  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [conflictApiError, setConflictApiError] = useState<string | null>(null);
   const [overrideConflicts, setOverrideConflicts] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
 
   // Saved blocks list state
-  const [blocks, setBlocks] = useState<any[]>([]);
+  const [blocks, setBlocks] = useState<QuickBlockItem[]>([]);
+  const [blockCounts, setBlockCounts] = useState<{ active: number; history: number }>({
+    active: 0,
+    history: 0,
+  });
   const [loadingBlocks, setLoadingBlocks] = useState(true);
+  const [blocksError, setBlocksError] = useState('');
   const [blockScope, setBlockScope] = useState<'active' | 'history'>('active');
   const [blockSearch, setBlockSearch] = useState('');
-  const [unblockTarget, setUnblockTarget] = useState<any | null>(null);
+  const [unblockTarget, setUnblockTarget] = useState<QuickBlockItem | null>(null);
   const [unblockReason, setUnblockReason] = useState('');
   const [unblocking, setUnblocking] = useState(false);
 
@@ -166,23 +230,40 @@ export default function QuickBlockPanel({
         credentials: 'include',
         cache: 'no-store',
       });
-      if (res.ok) {
-        const json = await res.json().catch(() => ({}));
-        setBlocks(json.data || []);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || 'Gagal memuat daftar jadwal terblokir dari server.');
       }
-    } catch (err) {
+      setBlocks(json.data || []);
+      setBlocksError('');
+      if (json.summary) {
+        setBlockCounts({
+          active: Number(json.summary.active ?? 0),
+          history: Number(json.summary.history ?? 0),
+        });
+      }
+    } catch (err: unknown) {
       console.error('Gagal memuat daftar blokir institusi:', err);
+      const msg = err instanceof Error ? err.message : '';
+      setBlocksError(msg || 'Terjadi kesalahan jaringan saat memuat daftar blokir institusi.');
+    } finally {
+      setLoadingBlocks(false);
     }
-    setLoadingBlocks(false);
   }, [blockScope]);
 
   useEffect(() => {
-    void fetchVenues();
+    const id = requestAnimationFrame(() => {
+      void fetchVenues();
+    });
+    return () => cancelAnimationFrame(id);
   }, [fetchVenues]);
 
   useEffect(() => {
-    void fetchBlocks();
-  }, [fetchBlocks]);
+    const id = requestAnimationFrame(() => {
+      void fetchBlocks();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [fetchBlocks, refreshTrigger]);
 
   useEffect(() => {
     const unsubscribe = subscribeRealtimeSync((topic) => {
@@ -194,34 +275,53 @@ export default function QuickBlockPanel({
     return unsubscribe;
   }, [fetchVenues, fetchBlocks]);
 
-  const effectiveVenuePayload = selectAllVenues ? 'ALL' : selectedVenueIds;
-
-  // Live conflict check whenever schedule inputs change
+  // Escape key closes Unblock modal safely
   useEffect(() => {
-    const hasVenue = selectAllVenues || selectedVenueIds.length > 0;
-    if (!hasVenue || !startDate || !endDate || endDate < startDate) {
-      setConflicts([]);
-      setConflictSummary(null);
-      setConflictError(null);
-      return;
-    }
-    if (timeMode === 'custom' && (!customStartTime || !customEndTime || customEndTime <= customStartTime)) {
-      setConflicts([]);
-      setConflictSummary(null);
-      setConflictError('Jam selesai harus lebih besar dari jam mulai.');
-      return;
-    }
+    if (!unblockTarget) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !unblocking) {
+        setUnblockTarget(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [unblockTarget, unblocking]);
 
+  const effectiveVenuePayload = useMemo(
+    () => (selectAllVenues ? 'ALL' : selectedVenueIds),
+    [selectAllVenues, selectedVenueIds]
+  );
+
+  const hasVenueSelected = selectAllVenues || selectedVenueIds.length > 0;
+  const dateRangeInvalid = Boolean(startDate && endDate && endDate < startDate);
+  const customTimeInvalid = Boolean(
+    timeMode === 'custom' && (!customStartTime || !customEndTime || customEndTime <= customStartTime)
+  );
+  const canCheckConflict = Boolean(
+    hasVenueSelected && startDate && endDate && !dateRangeInvalid && !customTimeInvalid
+  );
+
+  const localValidationError = dateRangeInvalid
+    ? 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.'
+    : customTimeInvalid
+      ? 'Jam selesai harus lebih besar dari jam mulai.'
+      : null;
+
+  // Live conflict check whenever schedule-affecting inputs change (intentionally excludes eventName)
+  useEffect(() => {
+    if (!canCheckConflict) return;
+
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setCheckingConflict(true);
-      setConflictError(null);
+      setConflictApiError(null);
       try {
         const res = await fetch(apiUrl('/api/schedules/quick-block/check'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
-            event_name: eventName.trim() || 'Agenda Institusi',
+            event_name: 'Pemeriksaan Konflik Jadwal',
             venue_ids: effectiveVenuePayload,
             start_date: startDate,
             end_date: endDate,
@@ -234,6 +334,7 @@ export default function QuickBlockPanel({
           }),
         });
         const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
         if (res.ok) {
           setConflicts(data.conflicts || []);
           setConflictSummary({ days: data.days_count, venues: data.venues_count });
@@ -244,18 +345,24 @@ export default function QuickBlockPanel({
         } else {
           setConflicts([]);
           setConflictSummary(null);
-          setConflictError(data.error || null);
+          setConflictApiError(data.error || null);
         }
       } catch {
-        setConflictError('Gagal memeriksa bentrokan jadwal.');
+        if (!cancelled) {
+          setConflictApiError('Gagal memeriksa bentrokan jadwal.');
+        }
+      } finally {
+        if (!cancelled) setCheckingConflict(false);
       }
-      setCheckingConflict(false);
     }, 350);
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [
-    selectAllVenues,
-    selectedVenueIds,
+    canCheckConflict,
+    effectiveVenuePayload,
     startDate,
     endDate,
     timeMode,
@@ -264,8 +371,11 @@ export default function QuickBlockPanel({
     setupBufferMinutes,
     teardownBufferMinutes,
     editingId,
-    eventName,
   ]);
+
+  const activeConflicts = canCheckConflict ? conflicts : [];
+  const activeConflictSummary = canCheckConflict ? conflictSummary : null;
+  const activeConflictError = localValidationError || (canCheckConflict ? conflictApiError : null);
 
   const resetForm = () => {
     setEditingId(null);
@@ -285,7 +395,7 @@ export default function QuickBlockPanel({
     setSelectedVenueIds(venues[0]?.id ? [venues[0].id] : []);
     setConflicts([]);
     setConflictSummary(null);
-    setConflictError(null);
+    setConflictApiError(null);
     setOverrideConflicts(false);
     setOverrideReason('');
   };
@@ -298,7 +408,7 @@ export default function QuickBlockPanel({
   };
 
   const handleEditBlock = useCallback(
-    (block: any) => {
+    (block: QuickBlockItem) => {
       setEditingId(block.id);
       setEditingCode(block.booking_code);
       setCategory((block.category as QuickBlockCategory) || 'VIP_EVENT');
@@ -314,8 +424,8 @@ export default function QuickBlockPanel({
         !(block.actual_event_start === '00:01' && block.actual_event_end === '23:59');
       if (hasCustomTime) {
         setTimeMode('custom');
-        setCustomStartTime(block.actual_event_start);
-        setCustomEndTime(block.actual_event_end);
+        setCustomStartTime(block.actual_event_start || '08:00');
+        setCustomEndTime(block.actual_event_end || '17:00');
       } else {
         setTimeMode('fullday');
         setCustomStartTime('08:00');
@@ -325,7 +435,7 @@ export default function QuickBlockPanel({
       setSetupBufferMinutes(Number(block.setup_buffer_minutes || 0));
       setTeardownBufferMinutes(Number(block.teardown_buffer_minutes || 0));
 
-      const blockVenueIds = (block.venues || []).map((v: any) => v.id);
+      const blockVenueIds = (block.venues || []).map((v) => v.id);
       if (venues.length > 0 && blockVenueIds.length >= venues.length) {
         setSelectAllVenues(true);
         setSelectedVenueIds(venues.map((v) => v.id));
@@ -363,11 +473,15 @@ export default function QuickBlockPanel({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectAllVenues && selectedVenueIds.length === 0) {
+    if (!hasVenueSelected) {
       showToast('Pilih minimal satu fasilitas.', 'error');
       return;
     }
-    if (conflicts.length > 0 && (!overrideConflicts || !overrideReason.trim())) {
+    if (localValidationError) {
+      showToast(localValidationError, 'error');
+      return;
+    }
+    if (activeConflicts.length > 0 && (!overrideConflicts || !overrideReason.trim())) {
       showToast('Terdapat jadwal bentrok. Centang Override Prioritas dan isi alasannya terlebih dahulu.', 'error');
       return;
     }
@@ -405,7 +519,7 @@ export default function QuickBlockPanel({
       if (res.ok) {
         showToast(data.message || 'Jadwal institusi berhasil disimpan.');
         resetForm();
-        fetchBlocks();
+        void fetchBlocks();
         onChanged();
         emitRealtimeSync('schedules');
       } else {
@@ -416,8 +530,9 @@ export default function QuickBlockPanel({
       }
     } catch {
       showToast('Kesalahan jaringan saat menyimpan blokir.', 'error');
+    } finally {
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   const handleConfirmUnblock = async (e: React.FormEvent) => {
@@ -442,7 +557,7 @@ export default function QuickBlockPanel({
         }
         setUnblockTarget(null);
         setUnblockReason('');
-        fetchBlocks();
+        void fetchBlocks();
         onChanged();
         emitRealtimeSync('schedules');
       } else {
@@ -450,8 +565,9 @@ export default function QuickBlockPanel({
       }
     } catch {
       showToast('Kesalahan jaringan saat membuka blokir.', 'error');
+    } finally {
+      setUnblocking(false);
     }
-    setUnblocking(false);
   };
 
   const filteredBlocks = blocks.filter((b) => {
@@ -465,19 +581,30 @@ export default function QuickBlockPanel({
     );
   });
 
-  const needsOverrideConfirm = conflicts.length > 0 && (!overrideConflicts || !overrideReason.trim());
+  const needsOverrideConfirm = activeConflicts.length > 0 && (!overrideConflicts || !overrideReason.trim());
 
   return (
     <div className="space-y-8">
-      {/* Form Buat / Edit Quick Block */}
-      <div className="glass-card rounded-2xl p-6 border border-slate-700/80">
+      {/* Form Buat / Edit Kunci Tanggal Institusi */}
+      <div
+        className={`glass-card rounded-2xl p-6 border transition-colors ${
+          editingId ? 'border-blue-500/60 shadow-lg shadow-blue-500/10' : 'border-slate-700/80'
+        }`}
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
           <div>
-            <h2 className="text-xl font-bold text-white">
-              {editingId
-                ? `Edit Blokir Institusi (${editingCode})`
-                : 'Kunci Tanggal Institusi (Quick Block)'}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-bold text-white">
+                {editingId
+                  ? `Edit Blokir Institusi (${editingCode})`
+                  : 'Kunci Tanggal Institusi'}
+              </h2>
+              {editingId && (
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/40">
+                  Mode Edit Aktif
+                </span>
+              )}
+            </div>
             <p className="text-slate-400 text-sm mt-1">
               Mengunci kalender untuk agenda resmi Rektorat, pemeliharaan fasilitas, atau sterilisasi dengan pemeriksaan konflik otomatis.
             </p>
@@ -486,7 +613,7 @@ export default function QuickBlockPanel({
             <button
               type="button"
               onClick={resetForm}
-              className="self-start px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-200"
+              className="self-start px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-200 cursor-pointer"
             >
               Batal Edit
             </button>
@@ -503,7 +630,7 @@ export default function QuickBlockPanel({
                   key={opt.value}
                   type="button"
                   onClick={() => setCategory(opt.value)}
-                  className={`text-left px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                  className={`text-left px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
                     category === opt.value
                       ? 'bg-red-600/20 border-red-500 text-white shadow-sm shadow-red-500/20'
                       : 'bg-slate-900/70 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'
@@ -527,7 +654,7 @@ export default function QuickBlockPanel({
                     setSelectAllVenues(next);
                     setSelectedVenueIds(next ? venues.map((v) => v.id) : venues[0] ? [venues[0].id] : []);
                   }}
-                  className={`text-xs px-2.5 py-1 rounded-lg border transition-colors ${
+                  className={`text-xs px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
                     selectAllVenues
                       ? 'bg-blue-600/20 border-blue-500 text-blue-300'
                       : 'bg-slate-800 border-slate-600 text-slate-300 hover:text-white'
@@ -571,6 +698,11 @@ export default function QuickBlockPanel({
                 })}
               </div>
             )}
+            {venues.length > 0 && !hasVenueSelected && (
+              <p className="text-xs text-amber-300 mt-1.5">
+                Pilih minimal satu fasilitas untuk dikunci.
+              </p>
+            )}
           </div>
 
           {/* Nama Agenda & Nomor Surat */}
@@ -610,7 +742,7 @@ export default function QuickBlockPanel({
                 required
                 type="date"
                 min={editingId ? undefined : getTodayWitaDateStr()}
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm [color-scheme:dark]"
                 value={startDate}
                 onChange={(e) => {
                   const nextStart = e.target.value;
@@ -627,7 +759,7 @@ export default function QuickBlockPanel({
                 required
                 type="date"
                 min={startDate || (editingId ? undefined : getTodayWitaDateStr())}
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm [color-scheme:dark]"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
               />
@@ -654,7 +786,7 @@ export default function QuickBlockPanel({
                   required
                   value={customStartTime}
                   onChange={(e) => setCustomStartTime(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm [color-scheme:dark]"
                 />
               </div>
               <div>
@@ -664,7 +796,7 @@ export default function QuickBlockPanel({
                   required
                   value={customEndTime}
                   onChange={(e) => setCustomEndTime(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm [color-scheme:dark]"
                 />
               </div>
             </div>
@@ -721,33 +853,33 @@ export default function QuickBlockPanel({
           </div>
 
           {/* Live Conflict Status */}
-          {(checkingConflict || conflictError || conflictSummary) && (
+          {(checkingConflict || activeConflictError || activeConflictSummary) && (
             <div
               className={`rounded-xl p-4 border text-sm ${
                 checkingConflict
                   ? 'bg-slate-900/70 border-slate-700 text-slate-300'
-                  : conflictError
+                  : activeConflictError
                     ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
-                    : conflicts.length > 0
+                    : activeConflicts.length > 0
                       ? 'bg-red-500/10 border-red-500/40 text-red-200'
                       : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
               }`}
             >
               {checkingConflict ? (
                 <span>Memeriksa ketersediaan jadwal & potensi bentrokan...</span>
-              ) : conflictError ? (
-                <span>⚠️ {conflictError}</span>
-              ) : conflicts.length === 0 ? (
+              ) : activeConflictError ? (
+                <span>⚠️ {activeConflictError}</span>
+              ) : activeConflicts.length === 0 ? (
                 <span>
-                  ✅ Jadwal bebas bentrokan dan siap dikunci ({conflictSummary?.days} hari × {conflictSummary?.venues} fasilitas).
+                  ✅ Jadwal bebas bentrokan dan siap dikunci ({activeConflictSummary?.days} hari × {activeConflictSummary?.venues} fasilitas).
                 </span>
               ) : (
                 <div className="space-y-3">
                   <div className="font-semibold text-red-300">
-                    ⚠️ Terdeteksi {conflicts.length} jadwal bentrok pada rentang tanggal & fasilitas yang dipilih:
+                    ⚠️ Terdeteksi {activeConflicts.length} jadwal bentrok pada rentang tanggal & fasilitas yang dipilih:
                   </div>
                   <ul className="space-y-1.5 text-xs">
-                    {conflicts.map((c) => (
+                    {activeConflicts.map((c) => (
                       <li
                         key={c.id}
                         className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/60 border border-red-500/20 rounded-lg px-3 py-2"
@@ -760,8 +892,8 @@ export default function QuickBlockPanel({
                             {c.requester_department ? ` • ${c.requester_department}` : ''} — {c.venue_names.join(', ')})
                           </span>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 uppercase text-[10px] font-semibold">
-                          {c.status}
+                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px] font-semibold">
+                          {formatConflictStatusLabel(c.status)}
                         </span>
                       </li>
                     ))}
@@ -798,14 +930,20 @@ export default function QuickBlockPanel({
           <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
             <button
               type="submit"
-              disabled={submitting || checkingConflict || Boolean(conflictError) || needsOverrideConfirm}
-              className="px-6 py-2.5 bg-red-600 hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl shadow-lg shadow-red-600/20 transition-all font-semibold text-sm"
+              disabled={
+                submitting ||
+                checkingConflict ||
+                !hasVenueSelected ||
+                Boolean(activeConflictError) ||
+                needsOverrideConfirm
+              }
+              className="px-6 py-2.5 bg-red-600 hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl shadow-lg shadow-red-600/20 transition-all font-semibold text-sm cursor-pointer"
             >
               {submitting
                 ? 'Menyimpan...'
                 : editingId
                   ? 'Simpan Perubahan Blokir'
-                  : conflicts.length > 0 && overrideConflicts
+                  : activeConflicts.length > 0 && overrideConflicts
                     ? 'Override & Kunci Jadwal Institusi'
                     : 'Kunci Jadwal Institusi'}
             </button>
@@ -828,43 +966,104 @@ export default function QuickBlockPanel({
               <button
                 type="button"
                 onClick={() => setBlockScope('active')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ${
                   blockScope === 'active'
                     ? 'bg-red-600 text-white'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Blokir Aktif
+                <span>Blokir Aktif</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-950/40">
+                  {blockCounts.active}
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => setBlockScope('history')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ${
                   blockScope === 'history'
                     ? 'bg-slate-700 text-white'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Riwayat Dibuka
+                <span>Riwayat Dibuka</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-950/40">
+                  {blockCounts.history}
+                </span>
               </button>
             </div>
-            <input
-              type="text"
-              placeholder="Cari nama / kode VIP..."
-              value={blockSearch}
-              onChange={(e) => setBlockSearch(e.target.value)}
-              className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white w-48"
-            />
+            <div className="relative w-full sm:w-56">
+              <svg
+                className="w-3.5 h-3.5 absolute left-3 top-2 text-slate-400"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                />
+              </svg>
+              <input
+                type="text"
+                placeholder="Cari nama / kode VIP..."
+                value={blockSearch}
+                onChange={(e) => setBlockSearch(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-8 pr-7 py-1.5 text-xs text-white focus:ring-2 focus:ring-blue-500 outline-none placeholder:text-slate-500"
+              />
+              {blockSearch && (
+                <button
+                  type="button"
+                  onClick={() => setBlockSearch('')}
+                  aria-label="Hapus pencarian blokir"
+                  className="absolute right-2 top-1.5 text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
         {loadingBlocks ? (
           <div className="py-10 text-center text-slate-400 text-sm">Memuat daftar blokir institusi...</div>
+        ) : blocksError ? (
+          <div className="py-10 text-center border border-red-500/30 bg-red-500/5 rounded-xl space-y-3">
+            <p className="text-sm font-semibold text-red-300">Gagal Memuat Daftar Blokir Institusi</p>
+            <p className="text-xs text-slate-400">{blocksError}</p>
+            <button
+              type="button"
+              onClick={() => void fetchBlocks()}
+              className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Coba Muat Ulang
+            </button>
+          </div>
         ) : filteredBlocks.length === 0 ? (
-          <div className="py-10 text-center text-slate-500 text-sm border border-dashed border-slate-700 rounded-xl">
-            {blockScope === 'active'
-              ? 'Belum ada tanggal institusi yang dikunci saat ini.'
-              : 'Belum ada riwayat blokir yang dibuka.'}
+          <div className="py-10 text-center text-slate-400 text-sm border border-dashed border-slate-700 rounded-xl space-y-2.5">
+            {blockSearch.trim() ? (
+              <>
+                <p>
+                  Tidak ada jadwal terblokir yang cocok dengan pencarian{' '}
+                  <strong className="text-slate-200">&ldquo;{blockSearch.trim()}&rdquo;</strong>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setBlockSearch('')}
+                  className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Reset Pencarian
+                </button>
+              </>
+            ) : (
+              <p className="text-slate-500">
+                {blockScope === 'active'
+                  ? 'Belum ada tanggal institusi yang dikunci saat ini.'
+                  : 'Belum ada riwayat blokir yang dibuka.'}
+              </p>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -874,10 +1073,24 @@ export default function QuickBlockPanel({
                 b.actual_event_start &&
                 b.actual_event_end &&
                 !(b.actual_event_start === '00:01' && b.actual_event_end === '23:59');
+              const startLabel = formatDateId(b.effective_start);
+              const endLabel = formatDateId(b.effective_end);
+              const dateRangeText =
+                startLabel === endLabel ? startLabel : `${startLabel} – ${endLabel}`;
+              const bufferText = formatBufferSummary(
+                Number(b.setup_buffer_minutes || 0),
+                Number(b.teardown_buffer_minutes || 0)
+              );
+              const isBeingEdited = editingId === b.id;
+
               return (
                 <div
                   key={b.id}
-                  className="p-4 rounded-xl bg-slate-900/70 border border-slate-700/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  className={`p-4 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${
+                    isBeingEdited
+                      ? 'bg-blue-500/10 border-blue-500/60'
+                      : 'bg-slate-900/70 border-slate-700/80'
+                  }`}
                 >
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -887,6 +1100,11 @@ export default function QuickBlockPanel({
                       <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${catMeta.badgeClass}`}>
                         {catMeta.label}
                       </span>
+                      {isBeingEdited && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-200 border border-blue-500/40">
+                          ✏️ Sedang Diedit
+                        </span>
+                      )}
                       {b.nomor_surat && (
                         <span className="text-[11px] text-slate-300 bg-slate-800/80 px-2 py-0.5 rounded">
                           Surat: {b.nomor_surat}
@@ -903,19 +1121,17 @@ export default function QuickBlockPanel({
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
                       <span>
-                        📅 {formatDateId(b.effective_start)} – {formatDateId(b.effective_end)} (
+                        📅 {dateRangeText} (
                         {isCustomHours
                           ? `${b.actual_event_start}–${b.actual_event_end} WITA`
                           : 'Seharian Penuh'}
                         )
                       </span>
                       <span>
-                        🏛️ {(b.venues || []).length > 0 ? b.venues.map((v: any) => v.name).join(', ') : 'Fasilitas'}
+                        🏛️ {(b.venues || []).length > 0 ? b.venues!.map((v) => v.name).join(', ') : 'Fasilitas'}
                       </span>
-                      {(b.setup_buffer_minutes > 0 || b.teardown_buffer_minutes > 0) && (
-                        <span className="text-amber-300">
-                          ⏱️ Buffer: -{b.setup_buffer_minutes}m / +{b.teardown_buffer_minutes}m
-                        </span>
+                      {bufferText && (
+                        <span className="text-amber-300">⏱️ Buffer: {bufferText}</span>
                       )}
                     </div>
 
@@ -930,9 +1146,9 @@ export default function QuickBlockPanel({
                       <button
                         type="button"
                         onClick={() => handleEditBlock(b)}
-                        className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-white transition-colors"
+                        className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-white transition-colors cursor-pointer"
                       >
-                        Edit
+                        {isBeingEdited ? 'Sedang Diedit' : 'Edit'}
                       </button>
                       <button
                         type="button"
@@ -940,9 +1156,9 @@ export default function QuickBlockPanel({
                           setUnblockTarget(b);
                           setUnblockReason('');
                         }}
-                        className="px-3.5 py-2 rounded-xl bg-red-500/10 hover:bg-red-600 border border-red-500/30 text-xs font-medium text-red-300 hover:text-white transition-colors"
+                        className="px-3.5 py-2 rounded-xl bg-red-500/10 hover:bg-red-600 border border-red-500/30 text-xs font-medium text-red-300 hover:text-white transition-colors cursor-pointer"
                       >
-                        Buka Blokir (Unblock)
+                        Buka Blokir
                       </button>
                     </div>
                   )}
@@ -953,7 +1169,7 @@ export default function QuickBlockPanel({
         )}
       </div>
 
-      {/* Modal Konfirmasi Unblock */}
+      {/* Modal Konfirmasi Buka Blokir */}
       {unblockTarget && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl">
@@ -977,15 +1193,16 @@ export default function QuickBlockPanel({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
+                  disabled={unblocking}
                   onClick={() => setUnblockTarget(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-300"
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-300 disabled:opacity-50 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={unblocking}
-                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-semibold text-white disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
                 >
                   {unblocking ? 'Membuka...' : 'Ya, Buka Blokir'}
                 </button>

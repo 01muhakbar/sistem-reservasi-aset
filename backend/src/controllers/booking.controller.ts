@@ -7,13 +7,14 @@ import QRCode from 'qrcode';
 import { format } from 'date-fns';
 import { id as localeId } from 'date-fns/locale';
 import { FRONTEND_URL, PRIVATE_PROPOSALS_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
-import { deleteUnreferencedProposalDocs } from '../utils/proposalStorage';
+import { deleteUnreferencedProposalDocs, getProposalDocFromDb } from '../utils/proposalStorage';
 
 const prisma = new PrismaClient();
 import { createNotification } from '../services/notification.service';
 import { recordAuditLog } from '../services/audit.service';
 import {
   allocateLetterNumberForApproval,
+  parseOfficialLetterNumber,
   registerActiveManualLetterNumber,
   releaseLetterNumberToPool,
 } from '../services/letterNumber.service';
@@ -1522,6 +1523,23 @@ export const getBookingDocument = async (req: Request, res: Response): Promise<v
     }
 
     const safeFilename = path.basename(rawDocRef);
+
+    // 1. Primary lookup: MySQL BookingDocuments table (persists across container redeploys)
+    const dbDoc = await getProposalDocFromDb(prisma, rawDocRef);
+    if (dbDoc) {
+      res.setHeader('Content-Type', dbDoc.mimeType || 'application/pdf');
+      res.setHeader('Content-Length', String(dbDoc.buffer.length));
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="${dbDoc.filename.replace(/"/g, '')}"`
+      );
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.send(dbDoc.buffer);
+      return;
+    }
+
+    // 2. Legacy disk fallback (local dev / pre-migration files)
     const privatePath = path.join(PRIVATE_PROPOSALS_DIR, safeFilename);
     const legacyPublicPath = path.join(PUBLIC_UPLOAD_DIR, safeFilename);
 
@@ -2442,19 +2460,48 @@ export const updateBookingByKasubdit = async (req: Request, res: Response): Prom
 
     if (nomor_surat !== undefined) {
       const cleanNomor = String(nomor_surat).trim() || null;
-      if (cleanNomor && cleanNomor !== existing.nomor_surat) {
-        const duplicate = await prisma.bookings.findFirst({
-          where: { nomor_surat: cleanNomor, NOT: { id } },
-          select: { id: true, booking_code: true },
-        });
-        if (duplicate) {
+      const existingNomor = existing.nomor_surat || null;
+      if (cleanNomor !== existingNomor) {
+        if (existing.status !== 'approved') {
           res.status(400).json({
-            error: `Nomor surat "${cleanNomor}" sudah digunakan oleh tiket ${duplicate.booking_code}.`,
+            error: 'Nomor surat resmi hanya dapat diubah pada pengajuan berstatus Disetujui agar integritas Buku Register tetap terjaga.',
           });
           return;
         }
+        if (cleanNomor) {
+          const duplicate = await prisma.bookings.findFirst({
+            where: { nomor_surat: cleanNomor, NOT: { id } },
+            select: { id: true, booking_code: true },
+          });
+          if (duplicate) {
+            res.status(400).json({
+              error: `Nomor surat "${cleanNomor}" sudah digunakan oleh tiket ${duplicate.booking_code}.`,
+            });
+            return;
+          }
+          const parsedManual = parseOfficialLetterNumber(cleanNomor);
+          if (parsedManual) {
+            const seqHolder = await prisma.letterNumberPool.findUnique({
+              where: {
+                year_sequence: { year: parsedManual.year, sequence: parsedManual.sequence },
+              },
+              select: {
+                nomor_surat: true,
+                status: true,
+                booking_id: true,
+                last_booking_code: true,
+              },
+            });
+            if (seqHolder && seqHolder.status === 'ACTIVE' && seqHolder.booking_id && seqHolder.booking_id !== id) {
+              res.status(400).json({
+                error: `Nomor urut ${String(parsedManual.sequence).padStart(3, '0')}/${parsedManual.year} (${seqHolder.nomor_surat}) sedang aktif digunakan oleh tiket ${seqHolder.last_booking_code || '-'}.`,
+              });
+              return;
+            }
+          }
+        }
+        updateData.nomor_surat = cleanNomor;
       }
-      updateData.nomor_surat = cleanNomor;
     }
 
     if (Object.keys(updateData).length === 0) {
@@ -2487,6 +2534,11 @@ export const updateBookingByKasubdit = async (req: Request, res: Response): Prom
             eventName: updateData.event_name || existing.event_name,
           });
         }
+      } else if (updateData.event_name && existing.nomor_surat) {
+        await tx.letterNumberPool.updateMany({
+          where: { booking_id: existing.id, status: 'ACTIVE' },
+          data: { last_event_name: updateData.event_name },
+        });
       }
 
       await tx.activityLogs.create({

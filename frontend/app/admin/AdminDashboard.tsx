@@ -144,6 +144,155 @@ function formatCleanlinessLabel(cleanliness?: string): string {
   }
 }
 
+function formatKycStatusLabel(status?: string): string {
+  switch (status) {
+    case 'VERIFIED':
+      return 'Terverifikasi';
+    case 'PENDING':
+      return 'Menunggu Verifikasi';
+    case 'REJECTED':
+      return 'Ditolak';
+    case 'NONE':
+      return 'Belum Ada';
+    default:
+      return status || '-';
+  }
+}
+
+function getKycBadgeClass(status?: string): string {
+  switch (status) {
+    case 'VERIFIED':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    case 'PENDING':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    case 'REJECTED':
+      return 'bg-red-500/15 text-red-300 border-red-500/30';
+    default:
+      return 'bg-slate-800 text-slate-300 border-slate-700';
+  }
+}
+
+function formatReputationLabel(flag?: string): string {
+  switch (flag) {
+    case 'clear':
+      return 'Baik';
+    case 'warning':
+      return 'Peringatan';
+    case 'blacklisted':
+      return 'Daftar Hitam';
+    default:
+      return flag || 'Baik';
+  }
+}
+
+function getReputationBadgeClass(flag?: string): string {
+  switch (flag) {
+    case 'warning':
+      return 'bg-yellow-500/15 text-yellow-300 border-yellow-500/30';
+    case 'blacklisted':
+      return 'bg-red-500/15 text-red-300 border-red-500/30';
+    default:
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+  }
+}
+
+function formatBapStatusLabel(bapStatus?: string, bookingStatus?: string): string {
+  if (bapStatus === 'COMPLETED') return 'Final / Selesai';
+  if (bapStatus === 'IN_PROGRESS') return 'Menunggu TTD Panitia';
+  if (bookingStatus && bookingStatus !== 'approved') return 'Tidak Berlaku';
+  if (bapStatus === 'LOCKED') return 'Belum Dibuka';
+  if (bapStatus === 'NONE') return 'Tidak Ada';
+  return bapStatus || '-';
+}
+
+function getBapBadgeClass(bapStatus?: string, bookingStatus?: string): string {
+  if (bapStatus === 'COMPLETED') return 'text-emerald-300';
+  if (bapStatus === 'IN_PROGRESS') return 'text-amber-300';
+  if (bookingStatus && bookingStatus !== 'approved') return 'text-slate-500';
+  return 'text-cyan-300';
+}
+
+function formatActivityActionLabel(actionType?: string): string {
+  switch (actionType) {
+    case 'CREATED':
+      return 'Pengajuan Dibuat';
+    case 'APPROVED':
+      return 'Disetujui Kasubdit';
+    case 'REJECTED':
+      return 'Ditolak Kasubdit';
+    case 'REVOKED':
+      return 'Dicabut (Force Majeure)';
+    case 'CANCELED_BY_USER':
+      return 'Dibatalkan Pemohon';
+    case 'UPDATED_BY_KASUBDIT':
+      return 'Diperbarui Kasubdit';
+    case 'RESCHEDULED':
+      return 'Ajukan Jadwal Pengganti';
+    default:
+      return actionType || '-';
+  }
+}
+
+function formatActivityActor(actor?: { name?: string | null; role?: string | null } | null): string {
+  const name = actor?.name?.trim() || '-';
+  if (!actor?.role) return name;
+  const roleLabel = getRoleDisplayLabel(actor.role);
+  if (name.toLowerCase() === actor.role.toLowerCase() || name.toLowerCase() === roleLabel.toLowerCase()) {
+    return roleLabel;
+  }
+  return `${name} (${roleLabel})`;
+}
+
+function getTodayWitaDateStr(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Makassar',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === 'year')?.value || String(new Date().getFullYear());
+  const m = parts.find((p) => p.type === 'month')?.value || '01';
+  const d = parts.find((p) => p.type === 'day')?.value || '01';
+  return `${y}-${m}-${d}`;
+}
+
+function formatDetailSlotTime(slot: any, booking: any): string {
+  const datePart = formatWitaDate(slot.start_time, 'short');
+  if (slot.usage_type === 'main_event_fullday') {
+    const actualStart = booking?.actual_event_start || '08:00';
+    const actualEnd = booking?.actual_event_end || '17:00';
+    if (actualStart === '00:01' && actualEnd === '23:59') {
+      return `${datePart} · Blokir Penuh Seharian`;
+    }
+    return `${datePart} · Blokir Penuh (Acara ${actualStart}–${actualEnd})`;
+  }
+  return `${datePart} (${formatWitaTime(slot.start_time)}–${formatWitaTime(slot.end_time)})`;
+}
+
+function getDocModalFooterHint(booking: any): string {
+  if (!booking) return '';
+  if (booking.conflicting_bookings?.length > 0 && (booking.status === 'pending' || booking.status === 'pending_reschedule')) {
+    return `Perhatian: Terdeteksi ${booking.conflicting_bookings.length} jadwal lain yang bersinggungan pada tanggal/fasilitas yang sama.`;
+  }
+  switch (booking.status) {
+    case 'pending':
+    case 'pending_reschedule':
+      return 'Setelah meninjau dokumen, Anda dapat melanjutkan ke konfirmasi persetujuan.';
+    case 'approved':
+      return 'Pengajuan ini telah disetujui. Anda dapat meninjau arsip berkas permohonan di atas.';
+    case 'rejected':
+      return 'Pengajuan ini berstatus Ditolak (arsip dokumen hanya-baca).';
+    case 'revoked':
+      return 'Pengajuan ini telah Dicabut (Force Majeure). Berkas ditampilkan untuk keperluan arsip & audit.';
+    case 'canceled':
+      return 'Pengajuan ini telah Dibatalkan oleh pemohon (arsip dokumen hanya-baca).';
+    case 'draft':
+      return 'Pengajuan ini masih berstatus Draft dan belum dikirimkan oleh pemohon.';
+    default:
+      return 'Tinjauan dokumen pengajuan.';
+  }
+}
+
 function getBookingVenueNames(booking: any): string[] {
   const names = (booking?.schedules || [])
     .map((s: any) => s?.venue?.name)
@@ -205,6 +354,7 @@ export default function AdminDashboard() {
   const [submittingReject, setSubmittingReject] = useState(false);
   const [submittingRevoke, setSubmittingRevoke] = useState(false);
   const [quickBlockEditTargetId, setQuickBlockEditTargetId] = useState<string | null>(null);
+  const [quickBlockRefreshKey, setQuickBlockRefreshKey] = useState(0);
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
     message: '',
@@ -246,6 +396,7 @@ export default function AdminDashboard() {
   const [editBookingModal, setEditBookingModal] = useState<{
     id: string;
     booking_code: string;
+    status: string;
     event_name: string;
     event_description: string;
     actual_event_start: string;
@@ -254,6 +405,7 @@ export default function AdminDashboard() {
     admin_notes: string;
   } | null>(null);
   const [savingBookingEdit, setSavingBookingEdit] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [deleteBookingModal, setDeleteBookingModal] = useState<{
     booking: any;
     reason: string;
@@ -311,36 +463,69 @@ export default function AdminDashboard() {
     return q === 'kyc' || q === 'quickblock' ? q : 'bookings';
   });
 
+  const [kycStatusFilter, setKycStatusFilter] = useState<'PENDING' | 'VERIFIED' | 'REJECTED' | 'ALL'>(() => {
+    const q = (getQueryParam('kyc_status') || '').toUpperCase();
+    return q === 'VERIFIED' || q === 'REJECTED' || q === 'ALL' ? q : 'PENDING';
+  });
+
   const handleViewModeChange = (nextView: 'bookings' | 'kyc' | 'quickblock') => {
     setViewMode(nextView);
     setQueryParams({
       view: nextView,
       status: nextView === 'bookings' ? activeTab : null,
+      kyc_status: nextView === 'kyc' && kycStatusFilter !== 'PENDING' ? kycStatusFilter : null,
     });
   };
 
   const handleStatusTabChange = (nextStatus: string) => {
     setActiveTab(nextStatus);
     setCurrentPage(1);
-    setQueryParams({ view: viewMode, status: nextStatus });
+    setQueryParams({ view: viewMode, status: nextStatus, kyc_status: null });
+  };
+
+  const handleKycStatusFilterChange = (nextStatus: 'PENDING' | 'VERIFIED' | 'REJECTED' | 'ALL') => {
+    setKycStatusFilter(nextStatus);
+    setQueryParams({
+      view: 'kyc',
+      status: null,
+      kyc_status: nextStatus === 'PENDING' ? null : nextStatus,
+    });
   };
 
   useEffect(() => {
-    const syncFromNav = (e: Event) => {
-      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
-      const queryPart = detailUrl.includes('?') ? detailUrl.split('?')[1] : detailUrl;
+    const syncFromUrl = (rawSearch: string) => {
+      const queryPart = rawSearch.includes('?') ? rawSearch.split('?')[1] : rawSearch;
       const params = new URLSearchParams(queryPart);
       const v = params.get('view');
       const s = params.get('status');
+      const ks = (params.get('kyc_status') || '').toUpperCase();
       if (v === 'kyc' || v === 'quickblock' || v === 'bookings') {
         setViewMode(v);
+      } else {
+        setViewMode('bookings');
       }
       if (s && ['all', 'pending', 'approved', 'rejected', 'revoked', 'canceled', 'draft'].includes(s)) {
         setActiveTab(s);
+      } else if (!v || v === 'bookings') {
+        setActiveTab('all');
+      }
+      if (ks === 'VERIFIED' || ks === 'REJECTED' || ks === 'ALL' || ks === 'PENDING') {
+        setKycStatusFilter(ks);
+      } else if (v === 'kyc') {
+        setKycStatusFilter('PENDING');
       }
     };
+    const syncFromNav = (e: Event) => {
+      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
+      syncFromUrl(detailUrl);
+    };
+    const handlePopState = () => syncFromUrl(window.location.search);
     window.addEventListener('notifNavigate', syncFromNav);
-    return () => window.removeEventListener('notifNavigate', syncFromNav);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('notifNavigate', syncFromNav);
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
 
   const [pendingKycUsers, setPendingKycUsers] = useState<KycUserItem[]>([]);
@@ -349,7 +534,7 @@ export default function AdminDashboard() {
     verified: 0,
     rejected: 0,
   });
-  const [kycStatusFilter, setKycStatusFilter] = useState<'PENDING' | 'VERIFIED' | 'REJECTED' | 'ALL'>('PENDING');
+  const [kycError, setKycError] = useState('');
   const [kycRoleFilter, setKycRoleFilter] = useState<'ALL' | 'mahasiswa' | 'fakultas' | 'internal_institusi' | 'umum_komersial'>('ALL');
   const [kycSearch, setKycSearch] = useState('');
   const [loadingKyc, setLoadingKyc] = useState(false);
@@ -420,45 +605,43 @@ export default function AdminDashboard() {
   };
 
   const fetchKycUsers = useCallback(async () => {
+    if (!isKasubdit) return;
     setLoadingKyc(true);
     try {
       const res = await fetch(apiUrl(`/api/users/kyc/pending?status=${kycStatusFilter}`), {
         credentials: 'include',
         cache: 'no-store',
       });
-      if (res.ok) {
-        const data = await res.json();
-        const items = data.data || [];
-        setPendingKycUsers(items);
-        if (data.summary) {
-          setKycSummary({
-            pending: data.summary.pending ?? 0,
-            verified: data.summary.verified ?? 0,
-            rejected: data.summary.rejected ?? 0,
-          });
-        } else if (kycStatusFilter === 'PENDING') {
-          setKycSummary((prev) => ({ ...prev, pending: items.length }));
-        }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memuat daftar verifikasi akun dari server.');
       }
-    } catch (err) {
+      const items = data.data || [];
+      setPendingKycUsers(items);
+      setKycError('');
+      if (data.summary) {
+        setKycSummary({
+          pending: data.summary.pending ?? 0,
+          verified: data.summary.verified ?? 0,
+          rejected: data.summary.rejected ?? 0,
+        });
+      } else if (kycStatusFilter === 'PENDING') {
+        setKycSummary((prev) => ({ ...prev, pending: items.length }));
+      }
+    } catch (err: unknown) {
       console.error(err);
+      const msg = err instanceof Error ? err.message : '';
+      setKycError(msg || 'Terjadi kesalahan jaringan saat memuat antrean KYC.');
     } finally {
       setLoadingKyc(false);
     }
-  }, [kycStatusFilter]);
+  }, [isKasubdit, kycStatusFilter]);
 
-  // Always load KYC queue count on mount so the red badge is immediately accurate
+  // Single guarded effect: loads KYC counts on mount & whenever KYC status filter or viewMode switches to KYC
   useEffect(() => {
-    if (isAuthenticated && user?.role === 'kasubdit') {
-      fetchKycUsers();
-    }
-  }, [isAuthenticated, user?.role, fetchKycUsers]);
-
-  useEffect(() => {
-    if (viewMode === 'kyc') {
-      fetchKycUsers();
-    }
-  }, [viewMode, fetchKycUsers]);
+    if (!isKasubdit) return;
+    void fetchKycUsers();
+  }, [isKasubdit, viewMode, fetchKycUsers]);
 
   const handleVerifyKyc = async (id: string, status: 'VERIFIED' | 'REJECTED', reason?: string) => {
     setKycProcessingId(id);
@@ -525,7 +708,7 @@ export default function AdminDashboard() {
   }, [isKasubdit]);
 
   const fetchBookings = useCallback(
-    (silent = false) => {
+    async (silent = false) => {
       if (!isKasubdit) return;
       if (!silent) setLoading(true);
       const query = new URLSearchParams();
@@ -540,34 +723,32 @@ export default function AdminDashboard() {
       query.append('page', String(currentPage));
       query.append('limit', pageLimit);
 
-      fetch(apiUrl(`/api/bookings?${query.toString()}`), {
-        credentials: 'include',
-        cache: 'no-store',
-      })
-        .then(async (res) => {
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            throw new Error(data.error || 'Gagal memuat daftar pengajuan dari server.');
-          }
-          setBookings(data.data || []);
-          setBookingsError('');
-          if (data.summary) {
-            setSummary({ ...EMPTY_SUMMARY, ...data.summary });
-          }
-          if (data.pagination) {
-            setPaginationMeta(data.pagination);
-          }
-        })
-        .catch((err: unknown) => {
-          console.error(err);
-          if (!silent) {
-            const msg = err instanceof Error ? err.message : '';
-            setBookingsError(msg || 'Terjadi kesalahan jaringan saat memuat daftar pengajuan.');
-          }
-        })
-        .finally(() => {
-          setLoading(false);
+      try {
+        const res = await fetch(apiUrl(`/api/bookings?${query.toString()}`), {
+          credentials: 'include',
+          cache: 'no-store',
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || 'Gagal memuat daftar pengajuan dari server.');
+        }
+        setBookings(data.data || []);
+        setBookingsError('');
+        if (data.summary) {
+          setSummary({ ...EMPTY_SUMMARY, ...data.summary });
+        }
+        if (data.pagination) {
+          setPaginationMeta(data.pagination);
+        }
+      } catch (err: unknown) {
+        console.error(err);
+        if (!silent) {
+          const msg = err instanceof Error ? err.message : '';
+          setBookingsError(msg || 'Terjadi kesalahan jaringan saat memuat daftar pengajuan.');
+        }
+      } finally {
+        setLoading(false);
+      }
     },
     [
       isKasubdit,
@@ -597,66 +778,103 @@ export default function AdminDashboard() {
     handleStatusTabChange('all');
   };
 
-  const handleExportBookingsCsv = () => {
-    if (bookings.length === 0) {
+  const handleExportBookingsCsv = async () => {
+    if (exportingCsv) return;
+    if (paginationMeta.total === 0 && bookings.length === 0) {
       showToast('Tidak ada data pada filter saat ini untuk diekspor.', 'error');
       return;
     }
-    const escapeCsv = (val: unknown) => {
-      const str = String(val ?? '').replace(/\r?\n/g, ' ');
-      return `"${str.replace(/"/g, '""')}"`;
-    };
-    const headers = [
-      'ID Tiket',
-      'Nomor Surat',
-      'Nama Kegiatan',
-      'Kategori',
-      'Pemohon',
-      'Unit / Organisasi',
-      'Email',
-      'WhatsApp',
-      'Fasilitas',
-      'Tanggal Mulai',
-      'Tanggal Selesai',
-      'Status',
-      'Status BAP',
-      'Catatan Admin',
-    ];
-    const rows = bookings.map((b) => {
-      const venueList = getBookingVenueNames(b).join('; ') || '-';
-      const catLabel = b.is_quick_block
-        ? `Blokir Institusi (${getQuickBlockCategoryLabel(b.event_description)})`
-        : getRoleDisplayLabel(b.user?.role);
-      return [
-        b.booking_code,
-        b.nomor_surat || '-',
-        b.event_name,
-        catLabel,
-        b.user?.name || '-',
-        b.user?.department_or_faculty || '-',
-        b.user?.email || '-',
-        b.whatsapp_number || '-',
-        venueList,
-        b.event_start_date ? formatWitaDate(b.event_start_date, 'short') : '-',
-        b.event_end_date ? formatWitaDate(b.event_end_date, 'short') : '-',
-        b.status,
-        b.bap_overall_status || '-',
-        b.admin_notes || '-',
-      ]
-        .map(escapeCsv)
-        .join(',');
-    });
-    const csvContent = '\uFEFF' + [headers.map(escapeCsv).join(','), ...rows].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Rekap-Jadwal-Baruga-${activeTab}-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(url);
-    showToast(`Berhasil mengekspor ${bookings.length} baris ke CSV.`);
+
+    setExportingCsv(true);
+    try {
+      let rowsToExport = bookings;
+      if (paginationMeta.total > bookings.length) {
+        const query = new URLSearchParams();
+        if (debouncedSearch) query.append('search', debouncedSearch);
+        if (activeTab !== 'all') query.append('status', activeTab);
+        if (categoryFilter !== 'all') query.append('category', categoryFilter);
+        if (venueFilter !== 'all') query.append('venue_id', venueFilter);
+        if (conditionFilter !== 'all') query.append('condition', conditionFilter);
+        if (sortBy !== 'newest') query.append('sort', sortBy);
+        if (dateFrom) query.append('date_from', dateFrom);
+        if (dateTo) query.append('date_to', dateTo);
+        query.append('limit', 'all');
+
+        const res = await fetch(apiUrl(`/api/bookings?${query.toString()}`), {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && Array.isArray(json.data)) {
+          rowsToExport = json.data;
+        }
+      }
+
+      if (rowsToExport.length === 0) {
+        showToast('Tidak ada data pada filter saat ini untuk diekspor.', 'error');
+        return;
+      }
+
+      const escapeCsv = (val: unknown) => {
+        const str = String(val ?? '').replace(/\r?\n/g, ' ');
+        return `"${str.replace(/"/g, '""')}"`;
+      };
+      const headers = [
+        'ID Tiket',
+        'Nomor Surat',
+        'Nama Kegiatan',
+        'Kategori',
+        'Pemohon',
+        'Unit / Organisasi',
+        'Email',
+        'WhatsApp',
+        'Fasilitas',
+        'Tanggal Mulai',
+        'Tanggal Selesai',
+        'Status',
+        'Status BAP',
+        'Catatan Admin',
+      ];
+      const rows = rowsToExport.map((b) => {
+        const venueList = getBookingVenueNames(b).join('; ') || '-';
+        const catLabel = b.is_quick_block
+          ? `Blokir Institusi (${getQuickBlockCategoryLabel(b.event_description)})`
+          : getRoleDisplayLabel(b.user?.role);
+        return [
+          b.booking_code,
+          b.nomor_surat || '-',
+          b.event_name,
+          catLabel,
+          b.user?.name || '-',
+          b.user?.department_or_faculty || '-',
+          b.user?.email || '-',
+          b.whatsapp_number || '-',
+          venueList,
+          b.event_start_date ? formatWitaDate(b.event_start_date, 'short') : '-',
+          b.event_end_date ? formatWitaDate(b.event_end_date, 'short') : '-',
+          formatBookingStatusLabel(b.status),
+          formatBapStatusLabel(b.bap_overall_status, b.status),
+          b.admin_notes || '-',
+        ]
+          .map(escapeCsv)
+          .join(',');
+      });
+      const csvContent = '\uFEFF' + [headers.map(escapeCsv).join(','), ...rows].join('\r\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Rekap-Jadwal-Baruga-${activeTab}-${getTodayWitaDateStr()}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      showToast(`Berhasil mengekspor ${rowsToExport.length} baris ke CSV.`);
+    } catch {
+      showToast('Terjadi kesalahan saat mengekspor data ke CSV.', 'error');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   const handleSaveBookingEdit = async (e: React.FormEvent) => {
@@ -672,25 +890,29 @@ export default function AdminDashboard() {
     }
     setSavingBookingEdit(true);
     try {
+      const payload: Record<string, string> = {
+        event_name: editBookingModal.event_name,
+        event_description: editBookingModal.event_description,
+        actual_event_start: editBookingModal.actual_event_start,
+        actual_event_end: editBookingModal.actual_event_end,
+        admin_notes: editBookingModal.admin_notes,
+      };
+      if (editBookingModal.status === 'approved') {
+        payload.nomor_surat = editBookingModal.nomor_surat;
+      }
+
       const res = await fetch(apiUrl(`/api/bookings/${editBookingModal.id}`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({
-          event_name: editBookingModal.event_name,
-          event_description: editBookingModal.event_description,
-          actual_event_start: editBookingModal.actual_event_start,
-          actual_event_end: editBookingModal.actual_event_end,
-          nomor_surat: editBookingModal.nomor_surat,
-          admin_notes: editBookingModal.admin_notes,
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(json.message || 'Detail pengajuan berhasil diperbarui.');
         setEditBookingModal(null);
-        fetchBookings();
-        fetchLetterRegistry();
+        void fetchBookings();
+        void fetchLetterRegistry();
         emitRealtimeSync('schedules');
       } else {
         showToast(json.error || 'Gagal memperbarui detail pengajuan.', 'error');
@@ -800,6 +1022,7 @@ export default function AdminDashboard() {
       else if (detailBooking) setDetailBooking(null);
       else if (waModalState) setWaModalState(null);
       else if (kycRejectModal && !kycProcessingId) setKycRejectModal(null);
+      else if (kycPreviewUser && !kycProcessingId) setKycPreviewUser(null);
       else if (adminNotesModal) setAdminNotesModal(null);
       else if (confirmApproveBooking && !approvingId) setConfirmApproveBooking(null);
       else if (revokeModalData && !submittingRevoke) {
@@ -831,6 +1054,7 @@ export default function AdminDashboard() {
     detailBooking,
     waModalState,
     kycRejectModal,
+    kycPreviewUser,
     kycProcessingId,
     adminNotesModal,
     confirmApproveBooking,
@@ -845,8 +1069,8 @@ export default function AdminDashboard() {
 
   const handleManualRefreshAll = async () => {
     setRefreshingAll(true);
-    fetchBookings(true);
-    await Promise.all([fetchKycUsers(), fetchLetterRegistry()]);
+    setQuickBlockRefreshKey((k) => k + 1);
+    await Promise.all([fetchBookings(true), fetchKycUsers(), fetchLetterRegistry()]);
     setRefreshingAll(false);
     showToast('Data dashboard diperbarui.');
   };
@@ -1151,7 +1375,7 @@ export default function AdminDashboard() {
 
       {viewMode === 'kyc' ? (
         <div className="space-y-4">
-          {/* KYC Filters (Status, Role Kategori & Search) */}
+          {/* KYC Filters (Status, Kategori Pemohon & Pencarian) */}
           <div className="glass-card rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               {[
@@ -1163,8 +1387,8 @@ export default function AdminDashboard() {
                 <button
                   key={st.key}
                   type="button"
-                  onClick={() => setKycStatusFilter(st.key)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
+                  onClick={() => handleKycStatusFilterChange(st.key)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                     kycStatusFilter === st.key
                       ? 'bg-blue-600 text-white border-blue-500'
                       : 'bg-slate-900/60 text-slate-300 border-slate-700 hover:bg-slate-800'
@@ -1184,20 +1408,47 @@ export default function AdminDashboard() {
                 onChange={(e) => setKycRoleFilter(e.target.value as any)}
                 className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:ring-2 focus:ring-blue-500 outline-none"
               >
-                <option value="ALL">Semua Kategori Role</option>
+                <option value="ALL">Semua Kategori Pemohon</option>
                 {APPLICANT_ROLES.map((r) => (
                   <option key={r.key} value={r.key}>
                     {r.label}
                   </option>
                 ))}
               </select>
-              <input
-                type="text"
-                placeholder="Cari nama, unit/organisasi, email..."
-                value={kycSearch}
-                onChange={(e) => setKycSearch(e.target.value)}
-                className="w-full sm:w-64 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-1.5 text-xs text-white focus:ring-2 focus:ring-blue-500 outline-none"
-              />
+              <div className="relative w-full sm:w-64">
+                <svg className="w-3.5 h-3.5 absolute left-3 top-2 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+                <input
+                  type="text"
+                  placeholder="Cari nama, unit/organisasi, email..."
+                  value={kycSearch}
+                  onChange={(e) => setKycSearch(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-8 pr-7 py-1.5 text-xs text-white focus:ring-2 focus:ring-blue-500 outline-none placeholder:text-slate-500"
+                />
+                {kycSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setKycSearch('')}
+                    aria-label="Hapus pencarian KYC"
+                    className="absolute right-2 top-1.5 text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              {(kycRoleFilter !== 'ALL' || kycSearch.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKycRoleFilter('ALL');
+                    setKycSearch('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                >
+                  Reset Filter
+                </button>
+              )}
             </div>
           </div>
 
@@ -1215,8 +1466,22 @@ export default function AdminDashboard() {
                 <tbody className="divide-y divide-slate-800/50">
                   {loadingKyc ? (
                     <tr>
-                      <td colSpan={4} className="p-8 text-center text-slate-400">
+                      <td colSpan={4} className="p-8 text-center text-slate-400 text-sm">
                         Memuat antrean verifikasi akun pemohon...
+                      </td>
+                    </tr>
+                  ) : kycError ? (
+                    <tr>
+                      <td colSpan={4} className="p-8 text-center text-sm space-y-3">
+                        <p className="text-red-300 font-semibold">Gagal Memuat Daftar Verifikasi Akun</p>
+                        <p className="text-xs text-slate-400">{kycError}</p>
+                        <button
+                          type="button"
+                          onClick={() => void fetchKycUsers()}
+                          className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Coba Muat Ulang
+                        </button>
                       </td>
                     </tr>
                   ) : (() => {
@@ -1232,10 +1497,64 @@ export default function AdminDashboard() {
                     });
 
                     if (filteredKyc.length === 0) {
+                      const hasLocalFilter = kycRoleFilter !== 'ALL' || kycSearch.trim() !== '';
+                      const isPendingQueueClear =
+                        kycStatusFilter === 'PENDING' &&
+                        kycSummary.pending === 0 &&
+                        !hasLocalFilter &&
+                        kycSummary.verified + kycSummary.rejected > 0;
+
                       return (
                         <tr>
-                          <td colSpan={4} className="p-8 text-center text-slate-500">
-                            Tidak ada akun pemohon yang sesuai dengan filter saat ini.
+                          <td colSpan={4} className="p-10 text-center text-slate-400 text-sm space-y-3">
+                            {isPendingQueueClear ? (
+                              <>
+                                <p className="text-emerald-300 font-semibold">
+                                  ✓ Semua antrean verifikasi akun telah selesai (0 menunggu).
+                                </p>
+                                <p className="text-xs text-slate-400">
+                                  Anda dapat meninjau akun pemohon yang sudah diverifikasi atau ditolak melalui tombol di bawah ini.
+                                </p>
+                                <div className="flex flex-wrap justify-center gap-2 pt-1">
+                                  {kycSummary.verified > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleKycStatusFilterChange('VERIFIED')}
+                                      className="px-4 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-semibold transition-colors cursor-pointer"
+                                    >
+                                      Lihat {kycSummary.verified} Akun Terverifikasi →
+                                    </button>
+                                  )}
+                                  {kycSummary.rejected > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleKycStatusFilterChange('REJECTED')}
+                                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+                                    >
+                                      Lihat {kycSummary.rejected} Akun Ditolak
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <p className="text-slate-400">
+                                  Tidak ada akun pemohon yang sesuai dengan filter saat ini.
+                                </p>
+                                {hasLocalFilter && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setKycRoleFilter('ALL');
+                                      setKycSearch('');
+                                    }}
+                                    className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors cursor-pointer"
+                                  >
+                                    Reset Filter KYC
+                                  </button>
+                                )}
+                              </>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1243,20 +1562,7 @@ export default function AdminDashboard() {
 
                     return filteredKyc.map((u) => {
                       const roleCfg = getApplicantRoleConfig(u.role);
-                      const docBadgeLabel =
-                        u.role === 'mahasiswa'
-                          ? 'KTM / SK Ormawa'
-                          : u.role === 'fakultas'
-                            ? 'Karpeg / Surat Tugas'
-                            : u.role === 'internal_institusi'
-                              ? 'Karpeg / Penugasan Unit'
-                              : 'KTP / NIB';
-                      const statusPill =
-                        u.kyc_status === 'VERIFIED'
-                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                          : u.kyc_status === 'REJECTED'
-                            ? 'bg-red-500/15 text-red-300 border-red-500/30'
-                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+                      const statusPill = getKycBadgeClass(u.kyc_status);
 
                       return (
                         <tr key={u.id} className="hover:bg-slate-800/30 transition-colors">
@@ -1266,17 +1572,22 @@ export default function AdminDashboard() {
                               <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">
                                 {roleCfg.shortLabel}
                               </span>
+                              {u.is_active === false && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-600">
+                                  Nonaktif
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-slate-400 mt-1">
-                              <span className="text-slate-500">{roleCfg.deptLabel}:</span>{' '}
+                              <span className="text-slate-500">{roleCfg.deptShortLabel}:</span>{' '}
                               {u.department_or_faculty || '-'}
                             </p>
                           </td>
                           <td className="p-4 text-slate-300 text-sm">
                             <p>{u.email}</p>
                             <div className="flex flex-wrap items-center gap-2 mt-1">
-                              <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${statusPill}`}>
-                                {u.kyc_status}
+                              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${statusPill}`}>
+                                {formatKycStatusLabel(u.kyc_status)}
                               </span>
                               {u.created_at && (
                                 <span className="text-xs text-slate-500">
@@ -1297,7 +1608,7 @@ export default function AdminDashboard() {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                 </svg>
                                 <span>
-                                  Tinjau {docBadgeLabel} ({u.identity_doc_type === 'pdf' ? 'PDF' : 'Gambar'})
+                                  Tinjau {roleCfg.docShortLabel} ({u.identity_doc_type === 'pdf' ? 'PDF' : 'Gambar'})
                                 </span>
                               </button>
                             ) : (
@@ -1311,7 +1622,7 @@ export default function AdminDashboard() {
                                   type="button"
                                   disabled={kycProcessingId === u.id}
                                   onClick={() => handleVerifyKyc(u.id, 'VERIFIED')}
-                                  className="bg-green-600 hover:bg-green-500 text-white px-3 py-1.5 rounded-lg text-sm font-medium transition-all disabled:opacity-50"
+                                  className="bg-green-600 hover:bg-green-500 text-white px-3 py-1.5 rounded-lg text-sm font-medium transition-all disabled:opacity-50 cursor-pointer"
                                 >
                                   {kycProcessingId === u.id ? 'Memproses...' : 'Verifikasi'}
                                 </button>
@@ -1321,9 +1632,9 @@ export default function AdminDashboard() {
                                   type="button"
                                   disabled={kycProcessingId === u.id}
                                   onClick={() => setKycRejectModal({ user: u, reason: '' })}
-                                  className="bg-red-500/10 hover:bg-red-500 hover:text-white text-red-400 border border-red-500/20 px-3 py-1.5 rounded-lg text-sm font-medium transition-all disabled:opacity-50"
+                                  className="bg-red-500/10 hover:bg-red-500 hover:text-white text-red-400 border border-red-500/20 px-3 py-1.5 rounded-lg text-sm font-medium transition-all disabled:opacity-50 cursor-pointer"
                                 >
-                                  Tolak
+                                  {u.kyc_status === 'VERIFIED' ? 'Cabut / Tolak' : 'Tolak'}
                                 </button>
                               )}
                             </div>
@@ -1346,6 +1657,7 @@ export default function AdminDashboard() {
           showToast={showToast}
           initialEditBlockId={quickBlockEditTargetId}
           onConsumedEditTarget={() => setQuickBlockEditTargetId(null)}
+          refreshTrigger={quickBlockRefreshKey}
         />
       ) : (
       <>
@@ -1358,9 +1670,9 @@ export default function AdminDashboard() {
             <button
               type="button"
               onClick={() => handleStatusTabChange('pending')}
-              className="text-xs font-semibold px-3 py-1 rounded-lg bg-pink-500/20 hover:bg-pink-500/30 border border-pink-500/40 text-pink-100 transition-colors"
+              className="text-xs font-semibold px-3 py-1 rounded-lg bg-pink-500/20 hover:bg-pink-500/30 border border-pink-500/40 text-pink-100 transition-colors cursor-pointer"
             >
-              Filter Pending →
+              Filter Menunggu →
             </button>
           )}
         </div>
@@ -1445,10 +1757,11 @@ export default function AdminDashboard() {
             </button>
             <button
               type="button"
-              onClick={handleExportBookingsCsv}
-              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 whitespace-nowrap transition-colors cursor-pointer"
+              disabled={exportingCsv}
+              onClick={() => void handleExportBookingsCsv()}
+              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 whitespace-nowrap transition-colors disabled:opacity-50 cursor-pointer"
             >
-              📥 Export CSV
+              {exportingCsv ? '⏳ Mengekspor...' : '📥 Export CSV'}
             </button>
           </div>
         </div>
@@ -1511,9 +1824,9 @@ export default function AdminDashboard() {
             <option value="conflict">⚠️ Terindikasi Bentrok</option>
             <option value="upcoming_7d">📅 Acara 7 Hari Ke Depan</option>
             <option value="vendor_pending">⏳ Vendor Eksternal Menyusul</option>
-            <option value="bap_pending">📝 Approved · Belum BAP Final</option>
+            <option value="bap_pending">📝 Disetujui · Belum BAP Final</option>
             <option value="bap_completed">✅ BAP Final Selesai</option>
-            <option value="expired_pending">⌛ Pending Lewat Tanggal</option>
+            <option value="expired_pending">⌛ Menunggu Lewat Tanggal</option>
           </select>
         </div>
 
@@ -1547,7 +1860,7 @@ export default function AdminDashboard() {
               setDateFrom(e.target.value);
               setCurrentPage(1);
             }}
-            className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+            className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white [color-scheme:dark]"
           />
         </div>
 
@@ -1558,11 +1871,12 @@ export default function AdminDashboard() {
           <input
             type="date"
             value={dateTo}
+            min={dateFrom || undefined}
             onChange={(e) => {
               setDateTo(e.target.value);
               setCurrentPage(1);
             }}
-            className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+            className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white [color-scheme:dark]"
           />
         </div>
 
@@ -1570,10 +1884,16 @@ export default function AdminDashboard() {
           <button
             type="button"
             onClick={handleResetFilters}
-            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
           >
             Reset Filter
           </button>
+        )}
+
+        {dateFrom && dateTo && dateTo < dateFrom && (
+          <div className="w-full mt-1 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+            ⚠️ Rentang tanggal tidak valid: <strong>Sampai Tgl</strong> lebih awal dari <strong>Dari Tgl Acara</strong>. Sesuaikan rentang tanggal agar hasil dapat ditampilkan.
+          </div>
         )}
       </div>
 
@@ -1614,14 +1934,14 @@ export default function AdminDashboard() {
               ) : bookings.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-10 text-center text-slate-500 text-sm">
-                    <p>Tidak ada pengajuan pada kategori ini.</p>
-                    {searchQuery && (
+                    <p>Tidak ada pengajuan yang sesuai dengan filter saat ini.</p>
+                    {(searchQuery || categoryFilter !== 'all' || venueFilter !== 'all' || conditionFilter !== 'all' || dateFrom || dateTo || activeTab !== 'all') && (
                       <button
                         type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="mt-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors"
+                        onClick={handleResetFilters}
+                        className="mt-2.5 px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors cursor-pointer"
                       >
-                        Reset Pencarian
+                        Reset Semua Filter
                       </button>
                     )}
                   </td>
@@ -1713,7 +2033,7 @@ export default function AdminDashboard() {
                           )}
                           {booking.is_expired_pending && (
                             <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/30 w-fit">
-                              ⌛ Pending Lewat Tanggal
+                              ⌛ Menunggu Lewat Tanggal
                             </span>
                           )}
                         </div>
@@ -1732,7 +2052,7 @@ export default function AdminDashboard() {
                               className="inline-flex items-center bg-yellow-500/10 text-yellow-400 border border-yellow-500/30 rounded-full px-2 py-0.5 text-[11px] font-bold cursor-help"
                               title="Rekam Jejak Buruk: Pernah Meninggalkan Fasilitas Kotor"
                             >
-                              ⚠️ Warning
+                              ⚠️ Peringatan
                             </span>
                           )}
                           {booking.user?.reputation_flag === 'blacklisted' && (
@@ -1740,7 +2060,7 @@ export default function AdminDashboard() {
                               className="inline-flex items-center bg-red-500/10 text-red-400 border border-red-500/30 rounded-full px-2 py-0.5 text-[11px] font-bold cursor-help"
                               title="Rekam Jejak Buruk: Pernah Merusak Fasilitas"
                             >
-                              🚨 Blacklisted
+                              🚨 Daftar Hitam
                             </span>
                           )}
                         </div>
@@ -1774,7 +2094,7 @@ export default function AdminDashboard() {
                             <p className="font-semibold">⚠️ Bentrok Jadwal Terdeteksi:</p>
                             {booking.conflicting_bookings.slice(0, 2).map((c: any) => (
                               <p key={c.id} className="truncate">
-                                • {c.booking_code} ({c.event_name} — {c.status})
+                                • {c.booking_code} ({c.event_name} — {formatBookingStatusLabel(c.status)})
                               </p>
                             ))}
                           </div>
@@ -1980,7 +2300,10 @@ export default function AdminDashboard() {
                               <button
                                 type="button"
                                 disabled={approvingId === booking.id}
-                                onClick={() => setConfirmApproveBooking(booking)}
+                                onClick={() => {
+                                  void fetchLetterRegistry();
+                                  setConfirmApproveBooking(booking);
+                                }}
                                 className="premium-gradient flex-1 px-3 py-2 rounded-lg text-sm font-medium hover:opacity-90 transition-opacity shadow-lg shadow-blue-500/20 disabled:opacity-50 cursor-pointer"
                               >
                                 {approvingId === booking.id ? 'Proses...' : 'Setujui'}
@@ -2066,6 +2389,7 @@ export default function AdminDashboard() {
                                   setEditBookingModal({
                                     id: booking.id,
                                     booking_code: booking.booking_code,
+                                    status: booking.status,
                                     event_name: booking.event_name || '',
                                     event_description: getCleanEventDescription(booking.event_description),
                                     actual_event_start: booking.actual_event_start || '',
@@ -2153,9 +2477,9 @@ export default function AdminDashboard() {
                   type="button"
                   disabled={currentPage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
                 >
-                  ‹ Prev
+                  ‹ Sebelumnya
                 </button>
                 <span className="px-2 text-slate-300">
                   Hal {paginationMeta.page} / {paginationMeta.totalPages}
@@ -2164,9 +2488,9 @@ export default function AdminDashboard() {
                   type="button"
                   disabled={currentPage >= paginationMeta.totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(paginationMeta.totalPages, p + 1))}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
                 >
-                  Next ›
+                  Berikutnya ›
                 </button>
               </div>
             )}
@@ -2180,11 +2504,7 @@ export default function AdminDashboard() {
       <BookingDocReviewModal
         booking={reviewBooking}
         onClose={() => setReviewBooking(null)}
-        footerHint={
-          reviewBooking?.conflicting_bookings?.length > 0
-            ? `Perhatian: Terdeteksi ${reviewBooking.conflicting_bookings.length} jadwal lain yang bersinggungan pada tanggal/fasilitas yang sama.`
-            : 'Setelah direview, Anda dapat langsung menyetujui pengajuan ini.'
-        }
+        footerHint={getDocModalFooterHint(reviewBooking)}
         onDownloadError={(msg) => showToast(msg, 'error')}
         footerActions={
           reviewBooking && (reviewBooking.status === 'pending' || reviewBooking.status === 'pending_reschedule') ? (
@@ -2194,6 +2514,7 @@ export default function AdminDashboard() {
               onClick={() => {
                 const target = reviewBooking;
                 setReviewBooking(null);
+                void fetchLetterRegistry();
                 setConfirmApproveBooking(target);
               }}
               className="premium-gradient px-6 py-2.5 rounded-xl font-medium text-white shadow-lg hover:opacity-90 transition-opacity flex items-center gap-2 disabled:opacity-50 cursor-pointer"
@@ -2535,7 +2856,7 @@ export default function AdminDashboard() {
                   <p className="font-semibold">⚠️ Perhatian: Ada pengajuan lain yang bersinggungan:</p>
                   {confirmApproveBooking.conflicting_bookings.map((c: any) => (
                     <p key={c.id}>
-                      • {c.booking_code} — {c.event_name} ({c.status})
+                      • {c.booking_code} — {c.event_name} ({formatBookingStatusLabel(c.status)})
                     </p>
                   ))}
                 </div>
@@ -2586,7 +2907,11 @@ export default function AdminDashboard() {
             <div className="p-5 border-b border-slate-700/50 bg-slate-900/80 flex justify-between items-start gap-3">
               <div>
                 <h3 className="text-lg font-bold text-white">
-                  {adminNotesModal.status === 'revoked' ? 'Catatan Pencabutan Jadwal' : 'Catatan Penolakan'}
+                  {adminNotesModal.status === 'revoked'
+                    ? 'Catatan Pencabutan Jadwal'
+                    : adminNotesModal.status === 'canceled'
+                      ? 'Catatan Pembatalan Pemohon'
+                      : 'Catatan Penolakan'}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   {adminNotesModal.eventName} · <span className="font-mono text-blue-400">{adminNotesModal.bookingCode}</span>
@@ -2595,7 +2920,7 @@ export default function AdminDashboard() {
               <button
                 type="button"
                 onClick={() => setAdminNotesModal(null)}
-                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white"
+                className="p-1.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
               >
                 ✕
               </button>
@@ -2605,11 +2930,21 @@ export default function AdminDashboard() {
                 {adminNotesModal.notes}
               </div>
             </div>
-            <div className="p-4 border-t border-slate-700/50 bg-slate-900/60 flex justify-end">
+            <div className="p-4 border-t border-slate-700/50 bg-slate-900/60 flex justify-between items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(adminNotesModal.notes);
+                  showToast('Catatan berhasil disalin.');
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer"
+              >
+                📋 Salin Catatan
+              </button>
               <button
                 type="button"
                 onClick={() => setAdminNotesModal(null)}
-                className="px-4 py-2 rounded-xl text-sm font-medium bg-slate-800 hover:bg-slate-700 text-white transition-colors"
+                className="px-4 py-2 rounded-xl text-sm font-medium bg-slate-800 hover:bg-slate-700 text-white transition-colors cursor-pointer"
               >
                 Tutup
               </button>
@@ -2624,6 +2959,7 @@ export default function AdminDashboard() {
         processing={kycPreviewUser ? kycProcessingId === kycPreviewUser.id : false}
         onClose={() => setKycPreviewUser(null)}
         onVerify={(id) => handleVerifyKyc(id, 'VERIFIED')}
+        onDownloadError={(msg) => showToast(msg, 'error')}
         onRequestReject={(targetUser) => {
           setKycPreviewUser(null);
           setKycRejectModal({ user: targetUser, reason: '' });
@@ -2636,16 +2972,22 @@ export default function AdminDashboard() {
           <div className="glass-card max-w-md w-full rounded-2xl overflow-hidden border border-red-500/30 shadow-2xl">
             <div className="p-6 border-b border-slate-700/50 bg-slate-900/80">
               <h3 className="text-lg font-bold text-white">
-                Tolak Verifikasi Akun ({getApplicantRoleConfig(kycRejectModal.user.role).shortLabel})
+                {kycRejectModal.user.kyc_status === 'VERIFIED' ? 'Cabut & Tolak Verifikasi Akun' : 'Tolak Verifikasi Akun'} (
+                {getApplicantRoleConfig(kycRejectModal.user.role).shortLabel})
               </h3>
               <p className="text-xs text-slate-300 mt-1">
                 {kycRejectModal.user.name} ({kycRejectModal.user.email})
               </p>
               {kycRejectModal.user.department_or_faculty && (
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {getApplicantRoleConfig(kycRejectModal.user.role).deptLabel}:{' '}
+                  {getApplicantRoleConfig(kycRejectModal.user.role).deptShortLabel}:{' '}
                   {kycRejectModal.user.department_or_faculty}
                 </p>
+              )}
+              {kycRejectModal.user.kyc_status === 'VERIFIED' && (
+                <div className="mt-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-relaxed">
+                  ⚠️ Akun ini saat ini berstatus <strong>Terverifikasi</strong>. Menolak/mencabut verifikasi akan langsung memblokir akun ini dari pengajuan baru hingga pemohon mengunggah ulang dokumen.
+                </div>
               )}
             </div>
             <form
@@ -2663,7 +3005,7 @@ export default function AdminDashboard() {
                 <div className="flex flex-wrap gap-1.5 mb-3">
                   {[
                     'Foto/scan dokumen identitas buram atau tidak terbaca',
-                    'Dokumen tidak sesuai kategori role pemohon yang dipilih',
+                    'Dokumen tidak sesuai kategori pemohon yang dipilih',
                     'Nama penanggung jawab atau asal unit/organisasi tidak sesuai dokumen',
                   ].map((preset) => (
                     <button
@@ -2672,7 +3014,7 @@ export default function AdminDashboard() {
                       onClick={() =>
                         setKycRejectModal((prev) => (prev ? { ...prev, reason: preset } : null))
                       }
-                      className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-left transition-colors"
+                      className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-left transition-colors cursor-pointer"
                     >
                       + {preset}
                     </button>
@@ -2685,7 +3027,7 @@ export default function AdminDashboard() {
                   required
                   rows={3}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-sm text-white focus:ring-2 focus:ring-red-500 outline-none"
-                  placeholder={`Misal: ${getApplicantRoleConfig(kycRejectModal.user.role).docLabel} buram atau asal unit tidak sesuai...`}
+                  placeholder={`Misal: ${getApplicantRoleConfig(kycRejectModal.user.role).docShortLabel} buram atau asal unit tidak sesuai...`}
                   value={kycRejectModal.reason}
                   onChange={(e) =>
                     setKycRejectModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))
@@ -2696,16 +3038,20 @@ export default function AdminDashboard() {
                 <button
                   type="button"
                   onClick={() => setKycRejectModal(null)}
-                  className="px-4 py-2 rounded-xl text-sm font-medium text-slate-300 hover:bg-slate-800"
+                  className="px-4 py-2 rounded-xl text-sm font-medium text-slate-300 hover:bg-slate-800 cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={!kycRejectModal.reason.trim() || kycProcessingId === kycRejectModal.user.id}
-                  className="bg-red-600 hover:bg-red-500 px-5 py-2 rounded-xl text-sm font-medium text-white disabled:opacity-50"
+                  className="bg-red-600 hover:bg-red-500 px-5 py-2 rounded-xl text-sm font-medium text-white disabled:opacity-50 cursor-pointer"
                 >
-                  {kycProcessingId === kycRejectModal.user.id ? 'Memproses...' : 'Tolak Akun'}
+                  {kycProcessingId === kycRejectModal.user.id
+                    ? 'Memproses...'
+                    : kycRejectModal.user.kyc_status === 'VERIFIED'
+                      ? 'Ya, Cabut & Tolak'
+                      : 'Tolak Akun'}
                 </button>
               </div>
             </form>
@@ -2738,10 +3084,10 @@ export default function AdminDashboard() {
             </div>
 
             <div className="p-5 space-y-4 overflow-y-auto">
-              {waModalState.booking.status === 'pending' && (
+              {(waModalState.booking.status === 'pending' || waModalState.booking.status === 'pending_reschedule') && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                    Pilih Topik Pesan (Otomatis sesuai Status Pending)
+                    Pilih Topik Pesan (Otomatis sesuai Status Menunggu)
                   </label>
                   <div className="flex flex-wrap gap-2">
                     {PENDING_WA_TOPICS.map((t) => (
@@ -2895,11 +3241,11 @@ export default function AdminDashboard() {
                   <p className="text-xs text-slate-400">Email: {detailBooking.user?.email || '-'}</p>
                   <p className="text-xs text-slate-400">WhatsApp: {detailBooking.whatsapp_number || '-'}</p>
                   <div className="flex flex-wrap gap-1.5 pt-1">
-                    <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                      KYC: {detailBooking.user?.kyc_status || 'NONE'}
+                    <span className={`text-[11px] px-2 py-0.5 rounded border font-medium ${getKycBadgeClass(detailBooking.user?.kyc_status)}`}>
+                      KYC: {formatKycStatusLabel(detailBooking.user?.kyc_status)}
                     </span>
-                    <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                      Reputasi: {detailBooking.user?.reputation_flag || 'clear'}
+                    <span className={`text-[11px] px-2 py-0.5 rounded border font-medium ${getReputationBadgeClass(detailBooking.user?.reputation_flag)}`}>
+                      Reputasi: {formatReputationLabel(detailBooking.user?.reputation_flag)}
                     </span>
                   </div>
                 </div>
@@ -2941,10 +3287,12 @@ export default function AdminDashboard() {
                             <td className="py-2 pr-3 text-white font-medium">{s.venue?.name || '-'}</td>
                             <td className="py-2 pr-3 text-slate-300">{formatUsageTypeLabel(s.usage_type)}</td>
                             <td className="py-2 pr-3 text-slate-300">
-                              {formatWitaDate(s.start_time, 'short')} ({formatWitaTime(s.start_time)}–{formatWitaTime(s.end_time)})
+                              {formatDetailSlotTime(s, detailBooking)}
                             </td>
                             <td className="py-2 pr-3 text-slate-300">{formatScheduleSlotStatusLabel(s.status)}</td>
-                            <td className="py-2 font-mono text-cyan-300">{s.bap_status}</td>
+                            <td className={`py-2 font-medium ${getBapBadgeClass(s.bap_status, detailBooking.status)}`}>
+                              {formatBapStatusLabel(s.bap_status, detailBooking.status)}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -3003,14 +3351,14 @@ export default function AdminDashboard() {
                     {detailBooking.activityLogs.map((log: any) => (
                       <div key={log.id} className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-xs flex flex-col gap-0.5">
                         <div className="flex justify-between gap-2">
-                          <span className="font-semibold text-blue-300">{log.action_type}</span>
+                          <span className="font-semibold text-blue-300">{formatActivityActionLabel(log.action_type)}</span>
                           <span className="text-slate-500">
                             {formatWitaDate(log.timestamp, 'short')} {formatWitaTime(log.timestamp)} WITA
                           </span>
                         </div>
                         <p className="text-slate-300">{log.details || '-'}</p>
                         <p className="text-[11px] text-slate-500">
-                          Aktor: {log.actor?.name || '-'} ({log.actor?.role || '-'})
+                          Aktor: {formatActivityActor(log.actor)}
                         </p>
                       </div>
                     ))}
@@ -3023,6 +3371,32 @@ export default function AdminDashboard() {
 
             <div className="p-4 border-t border-slate-700/50 bg-slate-900/70 flex flex-wrap justify-between items-center gap-2">
               <div className="flex flex-wrap gap-2">
+                {!(detailBooking.is_quick_block && !detailBooking.document_url) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailBooking;
+                      setDetailBooking(null);
+                      setReviewBooking(target);
+                    }}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  >
+                    📄 Lihat Dokumen
+                  </button>
+                )}
+                {detailBooking.whatsapp_number && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailBooking;
+                      setDetailBooking(null);
+                      openWaModal(target);
+                    }}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-green-500/15 hover:bg-green-500/25 text-green-300 border border-green-500/30 cursor-pointer"
+                  >
+                    💬 Hubungi Panitia
+                  </button>
+                )}
                 {detailBooking.can_delete && (
                   <button
                     type="button"
@@ -3035,7 +3409,7 @@ export default function AdminDashboard() {
                         recycleLetterNumber: Boolean(target.nomor_surat),
                       });
                     }}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-red-950/60 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30"
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-red-950/60 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 cursor-pointer"
                   >
                     🗑️ Hapus Arsip Ini
                   </button>
@@ -3044,7 +3418,7 @@ export default function AdminDashboard() {
               <button
                 type="button"
                 onClick={() => setDetailBooking(null)}
-                className="px-4 py-2 rounded-xl text-sm font-medium bg-slate-800 hover:bg-slate-700 text-white"
+                className="px-4 py-2 rounded-xl text-sm font-medium bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
               >
                 Tutup
               </button>
@@ -3082,14 +3456,23 @@ export default function AdminDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Nomor Surat Resmi (Opsional)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Nomor Surat Resmi {editBookingModal.status === 'approved' ? '(Opsional)' : '(Terkunci)'}
+                </label>
                 <input
                   type="text"
+                  readOnly={editBookingModal.status !== 'approved'}
+                  disabled={editBookingModal.status !== 'approved'}
                   value={editBookingModal.nomor_surat}
                   onChange={(e) => setEditBookingModal({ ...editBookingModal, nomor_surat: e.target.value })}
-                  placeholder="Kosongkan jika belum diterbitkan"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono"
+                  placeholder={editBookingModal.status === 'approved' ? 'Kosongkan jika belum diterbitkan' : 'Belum diterbitkan'}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono disabled:opacity-60 disabled:cursor-not-allowed"
                 />
+                {editBookingModal.status !== 'approved' && (
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Nomor surat hanya dapat diubah pada pengajuan berstatus Disetujui untuk menjaga konsistensi Buku Register.
+                  </p>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -3098,7 +3481,7 @@ export default function AdminDashboard() {
                     type="time"
                     value={editBookingModal.actual_event_start}
                     onChange={(e) => setEditBookingModal({ ...editBookingModal, actual_event_start: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono [color-scheme:dark]"
                   />
                 </div>
                 <div>
@@ -3107,7 +3490,7 @@ export default function AdminDashboard() {
                     type="time"
                     value={editBookingModal.actual_event_end}
                     onChange={(e) => setEditBookingModal({ ...editBookingModal, actual_event_end: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-white text-sm font-mono [color-scheme:dark]"
                   />
                 </div>
               </div>
@@ -3161,7 +3544,8 @@ export default function AdminDashboard() {
                 <span className="font-mono text-blue-300">{deleteBookingModal.booking.booking_code}</span>
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                Status saat ini: <strong className="uppercase text-slate-200">{deleteBookingModal.booking.status}</strong>.
+                Status saat ini:{' '}
+                <strong className="text-slate-200">{formatBookingStatusLabel(deleteBookingModal.booking.status)}</strong>.
                 Tindakan ini menghapus permanen pengajuan, slot jadwal, log aktivitas, dan lampiran terkait, serta mencatat snapshot ke <strong>Audit Log</strong>.
               </p>
               {(deleteBookingModal.booking.bap_overall_status === 'COMPLETED' ||
@@ -3220,9 +3604,18 @@ export default function AdminDashboard() {
                     </button>
                   ))}
                 </div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Alasan Penghapusan (Wajib min. 5 karakter)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Alasan Penghapusan (Wajib min. 5 karakter)
+                  </label>
+                  <span
+                    className={`text-[11px] font-mono ${
+                      deleteBookingModal.reason.trim().length >= 5 ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {deleteBookingModal.reason.trim().length}/5 min.
+                  </span>
+                </div>
                 <textarea
                   rows={3}
                   required
@@ -3316,10 +3709,11 @@ export default function AdminDashboard() {
                     </span>
                     <button
                       type="button"
-                      onClick={fetchLetterRegistry}
-                      className="px-2.5 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 text-blue-100 border border-blue-500/30"
+                      disabled={loadingLetterRegistry}
+                      onClick={() => void fetchLetterRegistry()}
+                      className="px-2.5 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 text-blue-100 border border-blue-500/30 disabled:opacity-50 cursor-pointer"
                     >
-                      🔄 Segarkan
+                      {loadingLetterRegistry ? '⏳ Menyegarkan...' : '🔄 Segarkan'}
                     </button>
                   </div>
 
@@ -3351,7 +3745,7 @@ export default function AdminDashboard() {
                               <td className="p-3">
                                 {entry.status === 'ACTIVE' ? (
                                   <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                                    ACTIVE
+                                    AKTIF
                                   </span>
                                 ) : entry.status === 'REUSABLE' ? (
                                   <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-500/20 text-indigo-200 border border-indigo-500/40">
@@ -3370,7 +3764,7 @@ export default function AdminDashboard() {
                                       {entry.active_booking.event_name}
                                     </p>
                                     <p className="text-[11px] font-mono text-slate-400">
-                                      {entry.active_booking.booking_code} · {entry.active_booking.status}
+                                      {entry.active_booking.booking_code} · {formatBookingStatusLabel(entry.active_booking.status)}
                                     </p>
                                   </div>
                                 ) : (

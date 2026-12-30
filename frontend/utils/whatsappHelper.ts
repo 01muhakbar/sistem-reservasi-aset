@@ -56,6 +56,14 @@ function formatVenueText(venueNames?: string[] | string | null): string {
   return 'Fasilitas Baruga Unhas';
 }
 
+function cleanRevokeReason(rawNotes?: string | null): string {
+  if (!rawNotes) return '';
+  return rawNotes
+    .trim()
+    .replace(/^Dibatalkan paksa\s*\(Force Majeure\)\.?\s*(Alasan:\s*)?/i, '')
+    .trim();
+}
+
 export function buildKasubditWaMessage(
   ctx: WaBookingContext,
   pendingTopic: WaPendingTopic = 'DEFAULT_VERIFICATION'
@@ -148,14 +156,15 @@ export function buildKasubditWaMessage(
   }
 
   if (status === 'REVOKED') {
+    const cleanReason = cleanRevokeReason(adminNotes);
     return (
       `Yth. Panitia *${eventName}*${requester},\n` +
       `Mohon maaf, pengajuan Anda yang sebelumnya disetujui:\n\n` +
       `• ID Tiket: ${bookingCode}\n` +
       `• Nomor Surat: ${nomorSurat}\n` +
       `• Fasilitas: ${venueText} (${eventDateText})\n\n` +
-      `Terpaksa kami *CABUT SEMENTARA (Force Majeure)*` +
-      `${adminNotes ? ` dengan alasan:\n"${adminNotes}"` : '.'}\n\n` +
+      `Terpaksa kami *CABUT (Force Majeure)*` +
+      `${cleanReason ? ` dengan alasan:\n"${cleanReason}"` : '.'}\n\n` +
       `Hak reservasi Anda tetap kami prioritaskan. Silakan buka *Ruang Kerja Saya* atau halaman pelacakan tiket untuk memilih *Jadwal Pengganti (Reschedule Prioritas)*. Terima kasih.`
     );
   }
@@ -264,13 +273,15 @@ export function buildUserToAdminWaMessage(ctx: WaBookingContext): string {
         `${adminNotes ? `: "${adminNotes}"` : '.'}\n\n` +
         `Mohon panduan bagian mana yang perlu kami perbaiki sebelum mengajukan permohonan ulang. Terima kasih.`
       );
-    case 'REVOKED':
+    case 'REVOKED': {
+      const cleanReason = cleanRevokeReason(adminNotes);
       return (
         `Yth. Admin/Kasubdit Baruga Reserve Unhas,\n` +
         `Kami dari panitia *${eventName}* (ID Tiket: ${bookingCode}, No. Surat: ${nomorSurat}) menerima pemberitahuan pencabutan jadwal (Force Majeure)` +
-        `${adminNotes ? ` dengan alasan: "${adminNotes}"` : '.'}\n\n` +
+        `${cleanReason ? ` dengan alasan: "${cleanReason}"` : '.'}\n\n` +
         `Mohon arahan mengenai pengajuan jadwal pengganti melalui jalur Reschedule Prioritas. Terima kasih.`
       );
+    }
     default:
       return (
         `Halo Admin Baruga Reserve Unhas,\n` +

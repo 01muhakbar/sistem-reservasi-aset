@@ -7,7 +7,14 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url
 ).toString();
 
-export default function PDFViewer({ url }: { url: string }) {
+export type PdfViewerStatus = 'loading' | 'ready' | 'error';
+
+interface PDFViewerProps {
+  url: string;
+  onStatusChange?: (status: PdfViewerStatus) => void;
+}
+
+export default function PDFViewer({ url, onStatusChange }: PDFViewerProps) {
   const [numPages, setNumPages] = useState<number>(1);
   const [pageNumber, setPageNumber] = useState<number>(() => {
     if (typeof window !== 'undefined') {
@@ -17,10 +24,15 @@ export default function PDFViewer({ url }: { url: string }) {
     return 1;
   });
   const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchError, setFetchError] = useState<{ message: string; statusCode?: number } | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [containerWidth, setContainerWidth] = useState<number>(600);
   const containerRef = useRef<HTMLDivElement>(null);
-  const fetchedUrlRef = useRef<string | null>(null);
+  const onStatusChangeRef = useRef(onStatusChange);
+
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -36,15 +48,14 @@ export default function PDFViewer({ url }: { url: string }) {
   }, []);
 
   useEffect(() => {
-    if (fetchedUrlRef.current === url) return;
     let cancelled = false;
 
     async function loadPdf() {
-      fetchedUrlRef.current = url;
+      onStatusChangeRef.current?.('loading');
       setFetchError(null);
       setPdfData(null);
       try {
-        const response = await fetch(url, { credentials: 'include' });
+        const response = await fetch(url, { credentials: 'include', cache: 'no-store' });
         if (!response.ok) {
           let serverError = `HTTP ${response.status}`;
           try {
@@ -53,28 +64,39 @@ export default function PDFViewer({ url }: { url: string }) {
           } catch {
             // keep HTTP status fallback
           }
-          throw new Error(serverError);
+          if (!cancelled) {
+            setFetchError({ message: serverError, statusCode: response.status });
+            onStatusChangeRef.current?.('error');
+          }
+          return;
         }
         const buffer = await response.arrayBuffer();
         if (buffer.byteLength === 0) {
-          throw new Error('Berkas PDF kosong (0 bytes).');
+          if (!cancelled) {
+            setFetchError({ message: 'Berkas PDF kosong (0 bytes).' });
+            onStatusChangeRef.current?.('error');
+          }
+          return;
         }
         if (!cancelled) {
           setPdfData(buffer);
           setPageNumber(1);
+          onStatusChangeRef.current?.('ready');
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (!cancelled) {
-          setFetchError(err?.message || 'Gagal mengambil dokumen PDF.');
+          const msg = err instanceof Error ? err.message : '';
+          setFetchError({ message: msg || 'Gagal mengambil dokumen PDF.' });
+          onStatusChangeRef.current?.('error');
         }
       }
     }
 
-    loadPdf();
+    void loadPdf();
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [url, reloadNonce]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -84,9 +106,13 @@ export default function PDFViewer({ url }: { url: string }) {
 
   function onDocumentLoadSuccess({ numPages: totalPages }: { numPages: number }) {
     setNumPages(totalPages);
+    onStatusChangeRef.current?.('ready');
   }
 
   if (fetchError) {
+    const isNotFound = fetchError.statusCode === 404;
+    const isAuthError = fetchError.statusCode === 401 || fetchError.statusCode === 403;
+
     return (
       <div
         ref={containerRef}
@@ -102,11 +128,22 @@ export default function PDFViewer({ url }: { url: string }) {
         </svg>
         <p className="text-base font-bold text-white mb-2">Dokumen Tidak Dapat Ditampilkan</p>
         <p className="text-xs font-mono bg-red-950/70 border border-red-500/30 px-3 py-2 rounded-lg text-red-200 max-w-md">
-          {fetchError}
+          {fetchError.message}
         </p>
         <p className="text-xs mt-4 text-slate-400 max-w-md leading-relaxed">
-          Berkas PDF mungkin telah terhapus dari penyimpanan sementara sebelum konfigurasi folder permanen aktif, atau sesi Anda perlu dimuat ulang.
+          {isNotFound
+            ? 'Berkas PDF ini berasal dari pengajuan lama sebelum penyimpanan permanen database aktif, sehingga file fisiknya sudah tidak ada di server. Pengajuan baru akan tersimpan permanen di database.'
+            : isAuthError
+              ? 'Sesi login Anda mungkin telah berakhir atau akun tidak memiliki izin melihat berkas ini. Silakan muat ulang halaman atau masuk kembali.'
+              : 'Terjadi gangguan jaringan saat mengambil berkas PDF dari server. Silakan coba muat ulang.'}
         </p>
+        <button
+          type="button"
+          onClick={() => setReloadNonce((n) => n + 1)}
+          className="mt-4 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+        >
+          🔄 Coba Muat Ulang
+        </button>
       </div>
     );
   }
@@ -120,6 +157,7 @@ export default function PDFViewer({ url }: { url: string }) {
         <Document
           file={pdfData}
           onLoadSuccess={onDocumentLoadSuccess}
+          onLoadError={() => onStatusChangeRef.current?.('error')}
           loading={
             <div className="flex items-center justify-center text-slate-300 p-8 h-64 text-sm">
               Memuat halaman PDF...

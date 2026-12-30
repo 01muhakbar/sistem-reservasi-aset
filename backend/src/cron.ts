@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { PRIVATE_PROPOSALS_DIR } from './config/env';
-import { deleteUnreferencedProposalDocs } from './utils/proposalStorage';
+import { deleteUnreferencedProposalDocs, sweepOrphanedProposalDocsInDb } from './utils/proposalStorage';
 
 const prisma = new PrismaClient();
 
@@ -63,9 +63,14 @@ export const startCronJobs = () => {
     }
   });
 
-  // Hourly sweep: clean up unreferenced PDF files older than 60 minutes in PRIVATE_PROPOSALS_DIR
+  // Hourly sweep: clean up unreferenced PDF files older than 60 minutes in MySQL and legacy PRIVATE_PROPOSALS_DIR
   cron.schedule('0 * * * *', async () => {
     try {
+      const removedDbCount = await sweepOrphanedProposalDocsInDb(prisma);
+      if (removedDbCount > 0) {
+        console.log(`[Proposal DB GC] Removed ${removedDbCount} orphaned DB PDF document(s).`);
+      }
+
       if (!fs.existsSync(PRIVATE_PROPOSALS_DIR)) return;
       const files = fs.readdirSync(PRIVATE_PROPOSALS_DIR);
       if (files.length === 0) return;

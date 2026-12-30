@@ -58,6 +58,38 @@ function isUnsafeSvg(buffer: Buffer): boolean {
   );
 }
 
+function isValidBrandingImageBuffer(buffer: Buffer, mime: string): boolean {
+  if (!buffer || buffer.length < 4) return false;
+  if (mime === 'image/png') {
+    return (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (mime === 'image/jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mime === 'image/webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    );
+  }
+  if (mime === 'image/svg+xml') {
+    const text = buffer.toString('utf8');
+    return /<svg[\s>]/i.test(text) && !isUnsafeSvg(buffer);
+  }
+  return false;
+}
+
 // Get setting by key
 export const getSettings = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -125,12 +157,51 @@ export const updateSettings = async (req: Request, res: Response): Promise<void>
       return;
     }
 
+    let normalizedValue = String(value);
+
+    if (key === 'sop_text') {
+      if (!normalizedValue.trim()) {
+        res.status(400).json({ error: 'Teks SOP tidak boleh kosong.' });
+        return;
+      }
+      normalizedValue = normalizedValue.trim();
+    } else if (key === 'kode_klasifikasi_surat') {
+      const cleanedCode = normalizedValue.trim().replace(/^\/+|\/+$/g, '');
+      if (!cleanedCode) {
+        res.status(400).json({ error: 'Kode klasifikasi institusi tidak boleh kosong.' });
+        return;
+      }
+      if (/\s/.test(cleanedCode) || cleanedCode.length > 100) {
+        res.status(400).json({
+          error: 'Kode klasifikasi tidak boleh mengandung spasi dan maksimal 100 karakter.',
+        });
+        return;
+      }
+      normalizedValue = cleanedCode;
+    } else if (key === 'admin_whatsapp_number') {
+      const trimmedWa = normalizedValue.trim();
+      if (!trimmedWa) {
+        normalizedValue = '';
+      } else {
+        let digits = trimmedWa.replace(/\D/g, '');
+        if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+        else if (digits.startsWith('8')) digits = `62${digits}`;
+        if (digits.length < 10 || digits.length > 15) {
+          res.status(400).json({
+            error: 'Nomor WhatsApp admin harus terdiri dari 10–15 digit angka yang valid (contoh: 081234567890).',
+          });
+          return;
+        }
+        normalizedValue = digits;
+      }
+    }
+
     const updatedSetting = await prisma.$transaction(async (tx) => {
       const existing = await tx.settings.findUnique({ where: { key } });
       const updated = await tx.settings.upsert({
         where: { key },
-        update: { value },
-        create: { key, value }
+        update: { value: normalizedValue },
+        create: { key, value: normalizedValue }
       });
 
       if (actorId) {
@@ -209,6 +280,7 @@ export const getBrandingLogo = async (req: Request, res: Response): Promise<void
       const buffer = Buffer.from(map['brand_logo_data'], 'base64');
 
       res.setHeader('Content-Type', safeMime);
+      res.setHeader('Content-Length', String(buffer.length));
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader(
         'Cache-Control',
@@ -238,8 +310,22 @@ export const getBrandingLogo = async (req: Request, res: Response): Promise<void
 // Update branding settings (IT Admin)
 export const updateBrandingSettings = async (req: Request, res: Response): Promise<void> => {
   try {
+    const hasPrimaryField = req.body.brand_primary !== undefined;
+    const hasSecondaryField = req.body.brand_secondary !== undefined;
     const brand_primary = typeof req.body.brand_primary === 'string' ? req.body.brand_primary.trim() : '';
     const brand_secondary = typeof req.body.brand_secondary === 'string' ? req.body.brand_secondary.trim() : '';
+    if (hasPrimaryField && !brand_primary) {
+      res.status(400).json({ error: 'Teks Jenama Utama tidak boleh kosong.' });
+      return;
+    }
+    if (hasSecondaryField && !brand_secondary) {
+      res.status(400).json({ error: 'Teks Jenama Sekunder tidak boleh kosong.' });
+      return;
+    }
+    if (brand_primary.length > 80 || brand_secondary.length > 80) {
+      res.status(400).json({ error: 'Panjang teks jenama maksimal 80 karakter.' });
+      return;
+    }
     let logoUrl: string | undefined;
     let logoDataBase64: string | undefined;
     let logoMime: string | undefined;
@@ -256,6 +342,10 @@ export const updateBrandingSettings = async (req: Request, res: Response): Promi
       }
       if (normalizedMime === 'image/svg+xml' && isUnsafeSvg(req.file.buffer)) {
         res.status(400).json({ error: 'File SVG mengandung skrip atau atribut yang tidak diizinkan.' });
+        return;
+      }
+      if (!isValidBrandingImageBuffer(req.file.buffer, normalizedMime)) {
+        res.status(400).json({ error: 'Isi file logo rusak atau tidak sesuai dengan format gambar yang dipilih.' });
         return;
       }
 

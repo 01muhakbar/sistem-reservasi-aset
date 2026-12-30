@@ -134,3 +134,29 @@ export async function ensureUserKycStorageSchema(prisma: PrismaClient): Promise<
     console.warn('[schemaSync] Could not verify Users KYC storage columns:', err?.message || err);
   }
 }
+
+/**
+ * Ensures BookingDocuments table exists on existing MySQL databases so uploaded
+ * proposal & recommendation PDFs persist safely across ephemeral container redeploys.
+ */
+export async function ensureBookingDocumentStorageSchema(prisma: PrismaClient): Promise<void> {
+  try {
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS \`BookingDocuments\` (
+        \`id\` VARCHAR(191) NOT NULL,
+        \`storage_key\` VARCHAR(191) NOT NULL,
+        \`original_name\` VARCHAR(191) NOT NULL,
+        \`mime_type\` VARCHAR(100) NOT NULL DEFAULT 'application/pdf',
+        \`size_bytes\` INT NOT NULL,
+        \`content_base64\` LONGTEXT NOT NULL,
+        \`uploaded_by\` VARCHAR(191) NULL,
+        \`created_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        UNIQUE INDEX \`BookingDocuments_storage_key_key\`(\`storage_key\`),
+        INDEX \`BookingDocuments_created_at_idx\`(\`created_at\`),
+        PRIMARY KEY (\`id\`)
+      ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+    `);
+  } catch (err: any) {
+    console.warn('[schemaSync] Could not verify BookingDocuments table:', err?.message || err);
+  }
+}

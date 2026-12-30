@@ -32,12 +32,14 @@ import {
   deleteInventoryAdmin,
 } from './controllers/itAdmin.controller';
 import {
+  ensureBookingDocumentStorageSchema,
   ensureInventoryMetadataSchema,
   ensureLetterNumberPoolSchema,
   ensureNotificationRoleTargetSchema,
   ensureUserKycStorageSchema,
 } from './services/schemaSync.service';
 import { ALLOWED_KYC_EXTENSIONS, ALLOWED_KYC_MIMES, normalizeKycMime } from './utils/kycStorage';
+import { isValidPdfBuffer, storeProposalDocInDb } from './utils/proposalStorage';
 import {
   getLetterNumberRegistry,
   updateLetterNumberStatus,
@@ -117,16 +119,8 @@ if (!fs.existsSync(PRIVATE_PROPOSALS_DIR)) {
   fs.mkdirSync(PRIVATE_PROPOSALS_DIR, { recursive: true });
 }
 
-const proposalStorage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, PRIVATE_PROPOSALS_DIR),
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, uniqueSuffix + '-' + safeName);
-  }
-});
 const proposalUpload = multer({
-  storage: proposalStorage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
@@ -209,16 +203,31 @@ const handleKycUpload: express.RequestHandler = (req, res, next) => {
   });
 };
 
-// Upload Endpoint (Authenticated for booking proposals/recommendation documents stored in isolated private dir)
-app.post('/api/upload', requireAuth, handleProposalUpload, (req, res) => {
-  if (!req.file) {
-    res.status(400).json({ error: 'File dokumen PDF wajib dilampirkan.' });
-    return;
+// Upload Endpoint (Authenticated for booking proposals/recommendation documents stored permanently in MySQL)
+app.post('/api/upload', requireAuth, handleProposalUpload, async (req, res) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      res.status(400).json({ error: 'File dokumen PDF wajib dilampirkan.' });
+      return;
+    }
+    if (!isValidPdfBuffer(req.file.buffer)) {
+      res.status(400).json({ error: 'Isi file bukan berkas PDF yang valid (header %PDF tidak ditemukan).' });
+      return;
+    }
+    const actorId = (req as any).user?.id || null;
+    const stored = await storeProposalDocInDb(prisma, {
+      buffer: req.file.buffer,
+      originalName: req.file.originalname,
+      uploadedBy: actorId,
+    });
+    res.json({
+      url: stored.storageKey,
+      filename: stored.filename,
+    });
+  } catch (err: any) {
+    console.error('[Upload Proposal Error]', err);
+    res.status(500).json({ error: 'Gagal menyimpan berkas PDF ke database server.' });
   }
-  res.json({
-    url: `private/proposals/${req.file.filename}`,
-    filename: req.file.filename,
-  });
 });
 
 // Basic health check route
@@ -362,6 +371,7 @@ async function startServer() {
   await ensureNotificationRoleTargetSchema(prisma);
   await ensureLetterNumberPoolSchema(prisma);
   await ensureUserKycStorageSchema(prisma);
+  await ensureBookingDocumentStorageSchema(prisma);
   const frontendDir = path.resolve(__dirname, '../../frontend');
   const hasFrontendBuild = fs.existsSync(path.join(frontendDir, '.next'));
   const shouldServeFrontend =

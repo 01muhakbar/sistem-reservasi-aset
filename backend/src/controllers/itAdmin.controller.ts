@@ -417,26 +417,31 @@ export const updateSmtpSettings = async (req: Request, res: Response): Promise<v
 export const testSmtpConnection = async (req: Request, res: Response): Promise<void> => {
   try {
     const actorId = (req as any).user.id;
-    const { to_email } = req.body;
+    const rawEmail = typeof req.body?.to_email === 'string' ? req.body.to_email.trim().toLowerCase() : '';
 
-    if (!to_email) {
+    if (!rawEmail) {
       res.status(400).json({ error: 'Alamat email tujuan (to_email) wajib diisi.' });
       return;
     }
 
-    const result = await sendSmtpTestEmail(String(to_email));
+    if (!EMAIL_REGEX.test(rawEmail)) {
+      res.status(400).json({ error: 'Format alamat email tujuan uji SMTP tidak valid.' });
+      return;
+    }
+
+    const result = await sendSmtpTestEmail(rawEmail);
 
     await recordAuditLog(prisma, {
       actorId,
       action: 'TEST_SMTP',
       targetEntity: 'SystemConfig',
       targetId: 'smtp',
-      newValue: { to_email, host: result.host, port: result.port },
+      newValue: { to_email: rawEmail, host: result.host, port: result.port },
       req,
     });
 
     res.status(200).json({
-      message: `Email uji berhasil dikirim ke ${to_email} via ${result.host}:${result.port}.`,
+      message: `Email uji berhasil dikirim ke ${rawEmail} via ${result.host}:${result.port}.`,
       data: result,
     });
   } catch (error: any) {

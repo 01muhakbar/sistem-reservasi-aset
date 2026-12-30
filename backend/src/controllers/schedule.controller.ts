@@ -86,6 +86,7 @@ async function findScheduleConflicts(
   params: {
     venueIds: string[];
     dayRanges: { start: Date; end: Date }[];
+    timeMode?: 'fullday' | 'custom';
     setupBufferMinutes: number;
     teardownBufferMinutes: number;
     excludeBookingId?: string;
@@ -93,11 +94,20 @@ async function findScheduleConflicts(
 ): Promise<QuickBlockConflictItem[]> {
   const conflictIds = new Set<string>();
   const venueByBooking = new Map<string, Set<string>>();
+  const isFullday = params.timeMode !== 'custom';
 
   for (const venueId of params.venueIds) {
-    for (const range of params.dayRanges) {
-      const reqStartWithBuf = new Date(range.start.getTime() - params.setupBufferMinutes * 60000);
-      const reqEndWithBuf = new Date(range.end.getTime() + params.teardownBufferMinutes * 60000);
+    for (let idx = 0; idx < params.dayRanges.length; idx++) {
+      const range = params.dayRanges[idx];
+      const daySetup = isFullday ? (idx === 0 ? params.setupBufferMinutes : 0) : params.setupBufferMinutes;
+      const dayTeardown = isFullday
+        ? idx === params.dayRanges.length - 1
+          ? params.teardownBufferMinutes
+          : 0
+        : params.teardownBufferMinutes;
+
+      const reqStartWithBuf = new Date(range.start.getTime() - daySetup * 60000);
+      const reqEndWithBuf = new Date(range.end.getTime() + dayTeardown * 60000);
 
       const rows = params.excludeBookingId
         ? await tx.$queryRaw<Array<{ booking_id: string; venue_name: string }>>`
@@ -757,6 +767,7 @@ export const checkQuickBlockConflicts = async (req: Request, res: Response): Pro
     const conflicts = await findScheduleConflicts(prisma, {
       venueIds: payload.venues.map((v) => v.id),
       dayRanges: payload.dayRanges,
+      timeMode: payload.timeMode,
       setupBufferMinutes: payload.setupBufferMinutes,
       teardownBufferMinutes: payload.teardownBufferMinutes,
       excludeBookingId: req.body.exclude_booking_id ? String(req.body.exclude_booking_id) : undefined,
@@ -788,6 +799,7 @@ export const quickBlock = async (req: Request, res: Response): Promise<void> => 
       const conflicts = await findScheduleConflicts(tx, {
         venueIds: payload.venues.map((v) => v.id),
         dayRanges: payload.dayRanges,
+        timeMode: payload.timeMode,
         setupBufferMinutes: payload.setupBufferMinutes,
         teardownBufferMinutes: payload.teardownBufferMinutes,
       });
@@ -836,15 +848,28 @@ export const quickBlock = async (req: Request, res: Response): Promise<void> => 
 
       const scheduleRows: Prisma.SchedulesCreateManyInput[] = [];
       for (const venue of payload.venues) {
-        for (const day of payload.dayRanges) {
+        for (let idx = 0; idx < payload.dayRanges.length; idx++) {
+          const day = payload.dayRanges[idx];
+          const daySetup =
+            payload.timeMode === 'fullday'
+              ? idx === 0
+                ? payload.setupBufferMinutes
+                : 0
+              : payload.setupBufferMinutes;
+          const dayTeardown =
+            payload.timeMode === 'fullday'
+              ? idx === payload.dayRanges.length - 1
+                ? payload.teardownBufferMinutes
+                : 0
+              : payload.teardownBufferMinutes;
           scheduleRows.push({
             booking_id: booking.id,
             venue_id: venue.id,
             usage_type: UsageType.main_event_fullday,
             start_time: day.start,
             end_time: day.end,
-            setup_buffer_minutes: payload.setupBufferMinutes,
-            teardown_buffer_minutes: payload.teardownBufferMinutes,
+            setup_buffer_minutes: daySetup,
+            teardown_buffer_minutes: dayTeardown,
             status: 'confirmed',
           });
         }
@@ -951,17 +976,25 @@ export const getQuickBlocks = async (req: Request, res: Response): Promise<void>
       whereClause.status = { in: ['revoked', 'rejected'] };
     }
 
-    const blocks = await prisma.bookings.findMany({
-      where: whereClause,
-      include: {
-        user: { select: { id: true, name: true, department_or_faculty: true } },
-        schedules: {
-          include: { venue: { select: { id: true, name: true } } },
-          orderBy: { start_time: 'asc' },
+    const [blocks, activeCount, historyCount] = await Promise.all([
+      prisma.bookings.findMany({
+        where: whereClause,
+        include: {
+          user: { select: { id: true, name: true, department_or_faculty: true } },
+          schedules: {
+            include: { venue: { select: { id: true, name: true } } },
+            orderBy: { start_time: 'asc' },
+          },
         },
-      },
-      orderBy: [{ event_start_date: 'asc' }, { created_at: 'desc' }],
-    });
+        orderBy: [{ event_start_date: 'asc' }, { created_at: 'desc' }],
+      }),
+      prisma.bookings.count({
+        where: { booking_code: { startsWith: 'VIP-' }, status: 'approved' },
+      }),
+      prisma.bookings.count({
+        where: { booking_code: { startsWith: 'VIP-' }, status: { in: ['revoked', 'rejected'] } },
+      }),
+    ]);
 
     const formatted = blocks.map((b) => {
       const meta = parseQuickBlockDescription(b.event_description);
@@ -983,11 +1016,18 @@ export const getQuickBlocks = async (req: Request, res: Response): Promise<void>
         effective_start: b.event_start_date || firstSchedule?.start_time || b.created_at,
         effective_end: b.event_end_date || lastSchedule?.end_time || b.created_at,
         setup_buffer_minutes: firstSchedule?.setup_buffer_minutes || 0,
-        teardown_buffer_minutes: firstSchedule?.teardown_buffer_minutes || 0,
+        teardown_buffer_minutes:
+          lastSchedule?.teardown_buffer_minutes || firstSchedule?.teardown_buffer_minutes || 0,
       };
     });
 
-    res.status(200).json({ data: formatted });
+    res.status(200).json({
+      data: formatted,
+      summary: {
+        active: activeCount,
+        history: historyCount,
+      },
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal mengambil daftar blokir institusi.' });
   }
@@ -1028,6 +1068,7 @@ export const updateQuickBlock = async (req: Request, res: Response): Promise<voi
       const conflicts = await findScheduleConflicts(tx, {
         venueIds: payload.venues.map((v) => v.id),
         dayRanges: payload.dayRanges,
+        timeMode: payload.timeMode,
         setupBufferMinutes: payload.setupBufferMinutes,
         teardownBufferMinutes: payload.teardownBufferMinutes,
         excludeBookingId: id,
@@ -1075,15 +1116,28 @@ export const updateQuickBlock = async (req: Request, res: Response): Promise<voi
 
       const scheduleRows: Prisma.SchedulesCreateManyInput[] = [];
       for (const venue of payload.venues) {
-        for (const day of payload.dayRanges) {
+        for (let idx = 0; idx < payload.dayRanges.length; idx++) {
+          const day = payload.dayRanges[idx];
+          const daySetup =
+            payload.timeMode === 'fullday'
+              ? idx === 0
+                ? payload.setupBufferMinutes
+                : 0
+              : payload.setupBufferMinutes;
+          const dayTeardown =
+            payload.timeMode === 'fullday'
+              ? idx === payload.dayRanges.length - 1
+                ? payload.teardownBufferMinutes
+                : 0
+              : payload.teardownBufferMinutes;
           scheduleRows.push({
             booking_id: id,
             venue_id: venue.id,
             usage_type: UsageType.main_event_fullday,
             start_time: day.start,
             end_time: day.end,
-            setup_buffer_minutes: payload.setupBufferMinutes,
-            teardown_buffer_minutes: payload.teardownBufferMinutes,
+            setup_buffer_minutes: daySetup,
+            teardown_buffer_minutes: dayTeardown,
             status: 'confirmed',
           });
         }

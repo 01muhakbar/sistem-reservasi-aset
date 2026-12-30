@@ -4,8 +4,14 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useBranding } from '../../contexts/BrandingContext';
 import { useRouter } from 'next/navigation';
 import { apiUrl } from '@/utils/api';
-import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
-import { normalizeWaPhone } from '../../utils/whatsappHelper';
+import {
+  buildLoginRedirectUrl,
+  getDefaultDashboardForRole,
+  getQueryParam,
+  setQueryParams,
+} from '@/utils/urlState';
+import { emitRealtimeSync } from '@/utils/realtimeSync';
+import { buildWaUrl, normalizeWaPhone } from '../../utils/whatsappHelper';
 import {
   INVENTORY_CATEGORIES,
   INVENTORY_UNIT_OPTIONS,
@@ -61,6 +67,62 @@ const ROLE_OPTIONS = [
 
 const STAFF_CREATE_ROLES = ['kasubdit', 'pengelola', 'it_admin', 'auditor'];
 
+function getCurrentWitaYear(): number {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Makassar',
+    year: 'numeric',
+  }).formatToParts(new Date());
+  return Number(parts.find((p) => p.type === 'year')?.value) || new Date().getFullYear();
+}
+
+function renderSopPreviewLines(raw: string): React.ReactNode[] {
+  return raw.split('\n').map((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return <div key={idx} className="h-2.5" />;
+    }
+    if (trimmed === '---' || trimmed === '***' || trimmed === '___') {
+      return <hr key={idx} className="border-slate-700 my-2" />;
+    }
+    if (trimmed.startsWith('# ')) {
+      return (
+        <h3 key={idx} className="text-base font-bold text-white mt-2">
+          {trimmed.slice(2).replace(/\*\*/g, '')}
+        </h3>
+      );
+    }
+    if (trimmed.startsWith('## ')) {
+      return (
+        <h4 key={idx} className="text-sm font-bold text-blue-300 mt-2">
+          {trimmed.slice(3).replace(/\*\*/g, '')}
+        </h4>
+      );
+    }
+    if (trimmed.startsWith('### ') || (trimmed.startsWith('**') && trimmed.endsWith('**') && trimmed.length > 4)) {
+      const clean = trimmed.startsWith('### ') ? trimmed.slice(4) : trimmed.slice(2, -2);
+      return (
+        <p key={idx} className="text-sm font-bold text-white mt-2">
+          {clean.replace(/\*\*/g, '')}
+        </p>
+      );
+    }
+    const parts = trimmed.split(/(\*\*[^*]+\*\*)/g);
+    return (
+      <p key={idx} className="text-sm text-slate-300 leading-relaxed">
+        {parts.map((part, pIdx) =>
+          part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+            <strong key={pIdx} className="text-white font-semibold">
+              {part.slice(2, -2)}
+            </strong>
+          ) : (
+            <React.Fragment key={pIdx}>{part}</React.Fragment>
+          )
+        )}
+      </p>
+    );
+  });
+}
+
 export default function ItAdminPage() {
   const { user, isAuthenticated } = useAuth();
   const { updateSettings: updateBrandingContext } = useBranding();
@@ -89,21 +151,33 @@ export default function ItAdminPage() {
   };
 
   useEffect(() => {
-    const syncFromNav = (e: Event) => {
-      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
-      const queryPart = detailUrl.includes('?') ? detailUrl.split('?')[1] : detailUrl;
+    const syncFromUrl = (rawSearch: string) => {
+      const queryPart = rawSearch.includes('?') ? rawSearch.split('?')[1] : rawSearch;
       const params = new URLSearchParams(queryPart);
       const t = params.get('tab');
       const s = params.get('sub');
       if (t === 'settings' || t === 'assets' || t === 'users' || t === 'audit') {
         setTab(t);
+      } else {
+        setTab('settings');
       }
       if (s === 'sop' || s === 'branding' || s === 'tata_naskah' || s === 'smtp') {
         setSettingsTab(s);
+      } else if (!t || t === 'settings') {
+        setSettingsTab('sop');
       }
     };
+    const syncFromNav = (e: Event) => {
+      const detailUrl = (e as CustomEvent<string>).detail || window.location.search;
+      syncFromUrl(detailUrl);
+    };
+    const handlePopState = () => syncFromUrl(window.location.search);
     window.addEventListener('notifNavigate', syncFromNav);
-    return () => window.removeEventListener('notifNavigate', syncFromNav);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('notifNavigate', syncFromNav);
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
   const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({
     show: false,
@@ -112,24 +186,35 @@ export default function ItAdminPage() {
   });
 
   // Settings states
+  const [loadingSettings, setLoadingSettings] = useState(true);
+  const [settingsError, setSettingsError] = useState('');
+  const [refreshingTab, setRefreshingTab] = useState(false);
+
   const [sopText, setSopText] = useState('');
+  const [savedSopText, setSavedSopText] = useState('');
+  const [sopViewMode, setSopViewMode] = useState<'edit' | 'preview'>('edit');
   const [savingSop, setSavingSop] = useState(false);
+
   const [brandingPrimary, setBrandingPrimary] = useState('Baruga');
   const [brandingSecondary, setBrandingSecondary] = useState('Reserve');
   const [brandingLogo, setBrandingLogo] = useState<File | null>(null);
+  const [savedBrandingLogoUrl, setSavedBrandingLogoUrl] = useState<string | null>(null);
   const [brandingPreviewLogo, setBrandingPreviewLogo] = useState<string | null>(null);
   const [brandingLogoError, setBrandingLogoError] = useState(false);
+  const [confirmResetLogoOpen, setConfirmResetLogoOpen] = useState(false);
   const [resettingBrandingLogo, setResettingBrandingLogo] = useState(false);
   const [savingBranding, setSavingBranding] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const logoObjectUrlRef = useRef<string | null>(null);
+
   const [kodeKlasifikasi, setKodeKlasifikasi] = useState('UN.4.1.6.3/BRG.TA.03.06');
   const [savingKlasifikasi, setSavingKlasifikasi] = useState(false);
   const [adminWhatsappNumber, setAdminWhatsappNumber] = useState('');
   const [savingAdminWa, setSavingAdminWa] = useState(false);
+
   const [smtpConfig, setSmtpConfig] = useState({
     host: '',
-    port: 465,
+    port: '465',
     secure: true,
     user: '',
     pass: '',
@@ -137,6 +222,14 @@ export default function ItAdminPage() {
     has_password: false,
     source: 'none',
   });
+  const [savedSmtpSnapshot, setSavedSmtpSnapshot] = useState({
+    host: '',
+    port: '465',
+    secure: true,
+    user: '',
+    from: '',
+  });
+  const [showSmtpPass, setShowSmtpPass] = useState(false);
   const [savingSmtp, setSavingSmtp] = useState(false);
   const [smtpTestEmail, setSmtpTestEmail] = useState('');
   const [testingSmtp, setTestingSmtp] = useState(false);
@@ -222,49 +315,68 @@ export default function ItAdminPage() {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      router.push(buildLoginRedirectUrl('/staff/login'));
+      router.replace(buildLoginRedirectUrl('/staff/login'));
       return;
     }
     if (user?.role !== 'it_admin') {
-      router.push(
-        user?.role === 'kasubdit'
-          ? '/admin'
-          : user?.role === 'pengelola'
-            ? '/pengelola/dashboard'
-            : user?.role === 'auditor'
-              ? '/executive'
-              : '/user/dashboard'
-      );
+      router.replace(getDefaultDashboardForRole(user?.role));
     }
   }, [isAuthenticated, user, router]);
+
+  useEffect(() => {
+    if (!confirmResetLogoOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !resettingBrandingLogo) {
+        setConfirmResetLogoOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [confirmResetLogoOpen, resettingBrandingLogo]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedAuditSearch(auditSearch), 300);
     return () => clearTimeout(timer);
   }, [auditSearch]);
 
-  const fetchSettingsData = async () => {
+  const fetchSettingsData = async (silent = false) => {
+    if (!silent) setLoadingSettings(true);
     try {
       const [sopRes, brandRes, kodeRes, waRes, smtpRes] = await Promise.all([
-        fetch(apiUrl('/api/settings/sop_text')),
+        fetch(apiUrl('/api/settings/sop_text'), { cache: 'no-store' }),
         fetch(apiUrl('/api/settings'), { cache: 'no-store' }),
-        fetch(apiUrl('/api/settings/kode_klasifikasi_surat')),
-        fetch(apiUrl('/api/settings/admin_whatsapp_number')),
-        fetch(apiUrl('/api/it-admin/smtp'), { credentials: 'include' }),
+        fetch(apiUrl('/api/settings/kode_klasifikasi_surat'), { cache: 'no-store' }),
+        fetch(apiUrl('/api/settings/admin_whatsapp_number'), { cache: 'no-store' }),
+        fetch(apiUrl('/api/it-admin/smtp'), { credentials: 'include', cache: 'no-store' }),
       ]);
-      const sopJson = await sopRes.json();
-      if (sopJson.data?.value) setSopText(sopJson.data.value);
 
-      const brandJson = await brandRes.json();
-      if (brandJson.data) {
+      if (!sopRes.ok && !brandRes.ok && !smtpRes.ok) {
+        throw new Error('Gagal memuat konfigurasi sistem dari server.');
+      }
+
+      const sopJson = await sopRes.json().catch(() => ({}));
+      if (sopRes.ok && sopJson.data?.value !== undefined) {
+        const loadedSop = String(sopJson.data.value || '');
+        setSopText(loadedSop);
+        setSavedSopText(loadedSop);
+      }
+
+      const brandJson = await brandRes.json().catch(() => ({}));
+      if (brandRes.ok && brandJson.data) {
         setBrandingPrimary(brandJson.data.brand_primary || 'Baruga');
         setBrandingSecondary(brandJson.data.brand_secondary || 'Reserve');
         setBrandingLogoError(false);
-        setBrandingPreviewLogo(brandJson.data.brand_logo ? apiUrl(brandJson.data.brand_logo) : null);
+        const resolvedLogo = brandJson.data.brand_logo ? apiUrl(brandJson.data.brand_logo) : null;
+        setSavedBrandingLogoUrl(resolvedLogo);
+        if (!logoObjectUrlRef.current) {
+          setBrandingPreviewLogo(resolvedLogo);
+        }
       }
 
-      const kodeJson = await kodeRes.json();
-      if (kodeJson.data?.value) setKodeKlasifikasi(kodeJson.data.value);
+      const kodeJson = await kodeRes.json().catch(() => ({}));
+      if (kodeRes.ok && kodeJson.data?.value) {
+        setKodeKlasifikasi(String(kodeJson.data.value));
+      }
 
       const waJson = await waRes.json().catch(() => ({}));
       if (waRes.ok && waJson.data?.value !== undefined) {
@@ -272,23 +384,40 @@ export default function ItAdminPage() {
       }
 
       if (smtpRes.ok) {
-        const smtpJson = await smtpRes.json();
+        const smtpJson = await smtpRes.json().catch(() => ({}));
         if (smtpJson.data) {
+          const nextHost = smtpJson.data.host || '';
+          const nextPort = String(smtpJson.data.port || 465);
+          const nextSecure = smtpJson.data.secure ?? true;
+          const nextUser = smtpJson.data.user || '';
+          const nextFrom = smtpJson.data.from || '';
           setSmtpConfig((prev) => ({
             ...prev,
-            host: smtpJson.data.host || '',
-            port: smtpJson.data.port || 465,
-            secure: smtpJson.data.secure ?? true,
-            user: smtpJson.data.user || '',
-            from: smtpJson.data.from || '',
+            host: nextHost,
+            port: nextPort,
+            secure: nextSecure,
+            user: nextUser,
+            from: nextFrom,
             has_password: Boolean(smtpJson.data.has_password),
             source: smtpJson.data.source || 'none',
             pass: '',
           }));
+          setSavedSmtpSnapshot({
+            host: nextHost,
+            port: nextPort,
+            secure: nextSecure,
+            user: nextUser,
+            from: nextFrom,
+          });
         }
       }
-    } catch (err) {
+      setSettingsError('');
+    } catch (err: unknown) {
       console.error(err);
+      const msg = err instanceof Error ? err.message : '';
+      setSettingsError(msg || 'Terjadi kesalahan jaringan saat memuat konfigurasi sistem.');
+    } finally {
+      setLoadingSettings(false);
     }
   };
 
@@ -378,20 +507,46 @@ export default function ItAdminPage() {
   }, [tab, isAuthenticated, user, debouncedAuditSearch, auditActionFilter]);
 
   const handleSaveSop = async () => {
+    const trimmed = sopText.trim();
+    if (!trimmed) {
+      showToast('Teks SOP tidak boleh kosong.', 'error');
+      return;
+    }
     setSavingSop(true);
     try {
       const res = await fetch(apiUrl('/api/settings/sop_text'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: sopText }),
+        body: JSON.stringify({ value: trimmed }),
         credentials: 'include',
       });
-      if (res.ok) showToast('SOP berhasil diperbarui.');
-      else showToast('Gagal memperbarui SOP.', 'error');
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setSopText(trimmed);
+        setSavedSopText(trimmed);
+        emitRealtimeSync('all');
+        showToast('SOP berhasil diperbarui.');
+      } else {
+        showToast(json.error || 'Gagal memperbarui SOP.', 'error');
+      }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+    } finally {
+      setSavingSop(false);
     }
-    setSavingSop(false);
+  };
+
+  const handleRefreshCurrentTab = async () => {
+    setRefreshingTab(true);
+    try {
+      if (tab === 'settings') await fetchSettingsData(true);
+      else if (tab === 'assets') await fetchAssets();
+      else if (tab === 'users') await fetchUsers();
+      else if (tab === 'audit') await fetchAuditLogs();
+      showToast('Data Portal IT Admin diperbarui.');
+    } finally {
+      setRefreshingTab(false);
+    }
   };
 
   useEffect(() => {
@@ -429,13 +584,32 @@ export default function ItAdminPage() {
     setBrandingPreviewLogo(objectUrl);
   };
 
+  const handleCancelPendingLogo = () => {
+    if (logoObjectUrlRef.current) {
+      URL.revokeObjectURL(logoObjectUrlRef.current);
+      logoObjectUrlRef.current = null;
+    }
+    setBrandingLogo(null);
+    setBrandingLogoError(false);
+    setBrandingPreviewLogo(savedBrandingLogoUrl);
+    if (logoInputRef.current) {
+      logoInputRef.current.value = '';
+    }
+  };
+
   const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanPrimary = brandingPrimary.trim();
+    const cleanSecondary = brandingSecondary.trim();
+    if (!cleanPrimary || !cleanSecondary) {
+      showToast('Teks Jenama Utama dan Sekunder tidak boleh kosong.', 'error');
+      return;
+    }
     setSavingBranding(true);
     try {
       const formData = new FormData();
-      formData.append('brand_primary', brandingPrimary);
-      formData.append('brand_secondary', brandingSecondary);
+      formData.append('brand_primary', cleanPrimary);
+      formData.append('brand_secondary', cleanSecondary);
       if (brandingLogo) formData.append('file', brandingLogo);
 
       const res = await fetch(apiUrl('/api/settings/branding'), {
@@ -451,26 +625,31 @@ export default function ItAdminPage() {
             URL.revokeObjectURL(logoObjectUrlRef.current);
             logoObjectUrlRef.current = null;
           }
-          setBrandingPreviewLogo(apiUrl(savedLogo));
+          const resolvedSaved = apiUrl(savedLogo);
+          setSavedBrandingLogoUrl(resolvedSaved);
+          setBrandingPreviewLogo(resolvedSaved);
           setBrandingLogoError(false);
         }
+        setBrandingPrimary(cleanPrimary);
+        setBrandingSecondary(cleanSecondary);
         setBrandingLogo(null);
         if (logoInputRef.current) {
           logoInputRef.current.value = '';
         }
         updateBrandingContext({
-          brand_primary: brandingPrimary.trim() || 'Baruga',
-          brand_secondary: brandingSecondary.trim() || 'Reserve',
+          brand_primary: cleanPrimary,
+          brand_secondary: cleanSecondary,
           ...(savedLogo ? { brand_logo: savedLogo } : {}),
         });
-        showToast('Jenama berhasil diperbarui!');
+        showToast('Identitas jenama berhasil diperbarui secara realtime!');
       } else {
         showToast(json.error || 'Gagal memperbarui identitas jenama.', 'error');
       }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+    } finally {
+      setSavingBranding(false);
     }
-    setSavingBranding(false);
   };
 
   const handleResetBrandingLogo = async () => {
@@ -487,8 +666,10 @@ export default function ItAdminPage() {
           logoObjectUrlRef.current = null;
         }
         setBrandingLogo(null);
+        setSavedBrandingLogoUrl(null);
         setBrandingPreviewLogo(null);
         setBrandingLogoError(false);
+        setConfirmResetLogoOpen(false);
         if (logoInputRef.current) {
           logoInputRef.current.value = '';
         }
@@ -499,51 +680,85 @@ export default function ItAdminPage() {
       }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+    } finally {
+      setResettingBrandingLogo(false);
     }
-    setResettingBrandingLogo(false);
   };
 
   const handleSaveKlasifikasi = async () => {
+    const cleaned = kodeKlasifikasi.trim().replace(/^\/+|\/+$/g, '');
+    if (!cleaned) {
+      showToast('Kode klasifikasi institusi tidak boleh kosong.', 'error');
+      return;
+    }
+    if (/\s/.test(cleaned)) {
+      showToast('Kode klasifikasi tidak boleh mengandung spasi.', 'error');
+      return;
+    }
     setSavingKlasifikasi(true);
     try {
       const res = await fetch(apiUrl('/api/settings/kode_klasifikasi_surat'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: kodeKlasifikasi }),
+        body: JSON.stringify({ value: cleaned }),
         credentials: 'include',
       });
-      if (res.ok) showToast('Kode klasifikasi berhasil disimpan.');
-      else showToast('Gagal menyimpan kode klasifikasi.', 'error');
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setKodeKlasifikasi(json.data?.value || cleaned);
+        emitRealtimeSync('all');
+        showToast('Kode klasifikasi berhasil disimpan.');
+      } else {
+        showToast(json.error || 'Gagal menyimpan kode klasifikasi.', 'error');
+      }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+    } finally {
+      setSavingKlasifikasi(false);
     }
-    setSavingKlasifikasi(false);
   };
 
   const handleSaveAdminWhatsapp = async () => {
+    const rawTrimmed = adminWhatsappNumber.trim();
+    const normalized = rawTrimmed ? normalizeWaPhone(rawTrimmed) : '';
+    if (rawTrimmed && (normalized.length < 10 || normalized.length > 15)) {
+      showToast('Nomor WhatsApp admin harus terdiri dari 10–15 digit angka yang valid.', 'error');
+      return;
+    }
     setSavingAdminWa(true);
     try {
-      const normalized = adminWhatsappNumber.trim() ? normalizeWaPhone(adminWhatsappNumber.trim()) : '';
       const res = await fetch(apiUrl('/api/settings/admin_whatsapp_number'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: normalized }),
         credentials: 'include',
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        setAdminWhatsappNumber(normalized);
-        showToast('Nomor WhatsApp layanan admin berhasil disimpan.');
+        setAdminWhatsappNumber(json.data?.value ?? normalized);
+        emitRealtimeSync('all');
+        showToast(
+          normalized
+            ? 'Nomor WhatsApp layanan admin berhasil disimpan.'
+            : 'Nomor WhatsApp layanan admin dikosongkan.'
+        );
       } else {
-        showToast('Gagal menyimpan nomor WhatsApp admin.', 'error');
+        showToast(json.error || 'Gagal menyimpan nomor WhatsApp admin.', 'error');
       }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+    } finally {
+      setSavingAdminWa(false);
     }
-    setSavingAdminWa(false);
   };
 
   const handleSaveSmtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedPort = Number.parseInt(smtpConfig.port, 10);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      showToast('SMTP Port harus berupa angka antara 1 sampai 65535.', 'error');
+      return;
+    }
     setSavingSmtp(true);
     try {
       const res = await fetch(apiUrl('/api/it-admin/smtp'), {
@@ -551,49 +766,71 @@ export default function ItAdminPage() {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          host: smtpConfig.host,
-          port: Number(smtpConfig.port),
+          host: smtpConfig.host.trim(),
+          port: parsedPort,
           secure: smtpConfig.secure,
-          user: smtpConfig.user,
+          user: smtpConfig.user.trim(),
           pass: smtpConfig.pass,
-          from: smtpConfig.from,
+          from: smtpConfig.from.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        const nextHost = data.data?.host ?? smtpConfig.host.trim();
+        const nextPort = String(data.data?.port ?? parsedPort);
+        const nextSecure = data.data?.secure ?? smtpConfig.secure;
+        const nextUser = data.data?.user ?? smtpConfig.user.trim();
+        const nextFrom = data.data?.from ?? smtpConfig.from.trim();
         showToast(data.message || 'Konfigurasi SMTP berhasil disimpan.');
         setSmtpConfig((prev) => ({
           ...prev,
+          host: nextHost,
+          port: nextPort,
+          secure: nextSecure,
+          user: nextUser,
+          from: nextFrom,
           pass: '',
           has_password: Boolean(data.data?.has_password),
           source: data.data?.source || 'database',
         }));
+        setSavedSmtpSnapshot({
+          host: nextHost,
+          port: nextPort,
+          secure: nextSecure,
+          user: nextUser,
+          from: nextFrom,
+        });
+        setShowSmtpPass(false);
       } else {
         showToast(data.error || 'Gagal menyimpan konfigurasi SMTP.', 'error');
       }
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+    } finally {
+      setSavingSmtp(false);
     }
-    setSavingSmtp(false);
   };
 
   const handleTestSmtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanEmail = smtpTestEmail.trim();
+    if (!cleanEmail) return;
     setTestingSmtp(true);
     try {
       const res = await fetch(apiUrl('/api/it-admin/test-smtp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ to_email: smtpTestEmail }),
+        body: JSON.stringify({ to_email: cleanEmail }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) showToast(data.message || 'Email uji SMTP berhasil dikirim.');
       else showToast(data.error || 'Gagal mengirim email uji SMTP.', 'error');
     } catch {
       showToast('Terjadi kesalahan jaringan.', 'error');
+    } finally {
+      setTestingSmtp(false);
     }
-    setTestingSmtp(false);
   };
 
   const handleCreateStaff = async (e: React.FormEvent) => {
@@ -873,8 +1110,27 @@ export default function ItAdminPage() {
     return matchesQuery && matchesRole && matchesKyc && matchesStatus;
   });
 
-  if (!isAuthenticated || user?.role !== 'it_admin') {
-    return null;
+  const isSopDirty = sopText !== savedSopText;
+  const cleanedKodePreview = kodeKlasifikasi.trim().replace(/^\/+|\/+$/g, '');
+  const normalizedWaPreview = adminWhatsappNumber.trim() ? normalizeWaPhone(adminWhatsappNumber.trim()) : '';
+  const isWaPreviewValid = normalizedWaPreview.length >= 10 && normalizedWaPreview.length <= 15;
+  const smtpDirty =
+    smtpConfig.host.trim() !== savedSmtpSnapshot.host.trim() ||
+    smtpConfig.port.trim() !== savedSmtpSnapshot.port.trim() ||
+    smtpConfig.secure !== savedSmtpSnapshot.secure ||
+    smtpConfig.user.trim() !== savedSmtpSnapshot.user.trim() ||
+    smtpConfig.from.trim() !== savedSmtpSnapshot.from.trim() ||
+    smtpConfig.pass.trim().length > 0;
+
+  if (!isAuthenticated || !user || user.role !== 'it_admin') {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center px-4">
+        <div className="glass-card rounded-2xl p-8 text-center border border-slate-700/60 max-w-sm w-full">
+          <div className="w-9 h-9 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-sm font-medium text-slate-300">Memverifikasi akses IT Admin...</p>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -891,41 +1147,71 @@ export default function ItAdminPage() {
         </div>
       )}
 
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-white mb-2">Portal IT Admin</h1>
-        <p className="text-slate-400">
-          Konfigurasi sistem, manajemen fasilitas & inventaris, akses staf/pengguna, serta pemantauan audit log.
-        </p>
+      <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-3 mb-1.5">
+            <h1 className="text-3xl font-bold text-white">Portal IT Admin</h1>
+            <button
+              type="button"
+              disabled={refreshingTab}
+              onClick={() => void handleRefreshCurrentTab()}
+              title="Segarkan data tab saat ini"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <svg
+                className={`w-3.5 h-3.5 ${refreshingTab ? 'animate-spin text-blue-400' : 'text-slate-300'}`}
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              <span>Segarkan</span>
+            </button>
+          </div>
+          <p className="text-slate-400">
+            Konfigurasi sistem, manajemen fasilitas &amp; inventaris, akses staf/pengguna, serta pemantauan audit log.
+          </p>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-3 mb-6">
         <button
+          type="button"
           onClick={() => handleTabChange('settings')}
-          className={`px-4 py-2 rounded-lg font-medium transition-all ${
+          className={`px-4 py-2 rounded-lg font-medium transition-all cursor-pointer ${
             tab === 'settings' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           }`}
         >
           Pengaturan Sistem
         </button>
         <button
+          type="button"
           onClick={() => handleTabChange('assets')}
-          className={`px-4 py-2 rounded-lg font-medium transition-all ${
+          className={`px-4 py-2 rounded-lg font-medium transition-all cursor-pointer ${
             tab === 'assets' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           }`}
         >
-          Aset & Inventaris
+          Aset &amp; Inventaris
         </button>
         <button
+          type="button"
           onClick={() => handleTabChange('users')}
-          className={`px-4 py-2 rounded-lg font-medium transition-all ${
+          className={`px-4 py-2 rounded-lg font-medium transition-all cursor-pointer ${
             tab === 'users' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           }`}
         >
-          Manajemen Pengguna & Staf
+          Manajemen Pengguna &amp; Staf
         </button>
         <button
+          type="button"
           onClick={() => handleTabChange('audit')}
-          className={`px-4 py-2 rounded-lg font-medium transition-all ${
+          className={`px-4 py-2 rounded-lg font-medium transition-all cursor-pointer ${
             tab === 'audit' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           }`}
         >
@@ -935,49 +1221,131 @@ export default function ItAdminPage() {
 
       {tab === 'settings' && (
         <div className="glass-card rounded-2xl p-6">
-          <div className="flex gap-4 mb-6 border-b border-slate-700 pb-2">
+          <div className="flex flex-wrap gap-x-5 gap-y-2 mb-6 border-b border-slate-700 pb-2">
             <button
+              type="button"
               onClick={() => handleSettingsSubTabChange('sop')}
-              className={`pb-2 font-bold ${settingsTab === 'sop' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
+              className={`pb-2 font-bold text-sm sm:text-base transition-colors cursor-pointer ${settingsTab === 'sop' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
               Pengaturan SOP
             </button>
             <button
+              type="button"
               onClick={() => handleSettingsSubTabChange('branding')}
-              className={`pb-2 font-bold ${settingsTab === 'branding' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
+              className={`pb-2 font-bold text-sm sm:text-base transition-colors cursor-pointer ${settingsTab === 'branding' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
               Identitas Jenama (Branding)
             </button>
             <button
+              type="button"
               onClick={() => handleSettingsSubTabChange('tata_naskah')}
-              className={`pb-2 font-bold ${settingsTab === 'tata_naskah' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
+              className={`pb-2 font-bold text-sm sm:text-base transition-colors cursor-pointer ${settingsTab === 'tata_naskah' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
               Tata Naskah Dinas
             </button>
             <button
+              type="button"
               onClick={() => handleSettingsSubTabChange('smtp')}
-              className={`pb-2 font-bold ${settingsTab === 'smtp' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
+              className={`pb-2 font-bold text-sm sm:text-base transition-colors cursor-pointer ${settingsTab === 'smtp' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-slate-400 hover:text-white'}`}
             >
-              Konfigurasi & Uji SMTP
+              Konfigurasi &amp; Uji SMTP
             </button>
           </div>
 
+          {loadingSettings ? (
+            <div className="py-16 text-center text-slate-400 text-sm flex flex-col items-center gap-3">
+              <div className="w-8 h-8 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
+              <span>Memuat konfigurasi sistem dari database...</span>
+            </div>
+          ) : settingsError ? (
+            <div className="py-10 px-6 text-center rounded-2xl bg-red-500/5 border border-red-500/30 space-y-3">
+              <p className="text-sm font-semibold text-red-300">Gagal Memuat Konfigurasi Sistem</p>
+              <p className="text-xs text-slate-400">{settingsError}</p>
+              <button
+                type="button"
+                onClick={() => void fetchSettingsData(false)}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Coba Muat Ulang
+              </button>
+            </div>
+          ) : (
+            <>
           {settingsTab === 'sop' && (
-            <div>
-              <textarea
-                value={sopText}
-                onChange={(e) => setSopText(e.target.value)}
-                className="w-full h-80 bg-slate-900 border border-slate-700 rounded-xl p-4 text-slate-200 focus:ring-2 focus:ring-blue-500 mb-4"
-                placeholder="Ketik SOP di sini (Markdown didukung)..."
-              />
-              <div className="flex justify-end">
-                <button
-                  onClick={handleSaveSop}
-                  disabled={savingSop}
-                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
-                >
-                  {savingSop ? 'Menyimpan...' : 'Simpan SOP'}
-                </button>
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="text-xs text-slate-400">
+                  Teks ini ditampilkan pada langkah deklarasi pengajuan dan dicetak ke <strong>Lampiran II Surat Izin PDF</strong>. Mendukung format <code className="text-slate-300">**tebal**</code>, <code className="text-slate-300"># Judul</code>, dan daftar bernomor.
+                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isSopDirty && (
+                    <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      Belum Disimpan
+                    </span>
+                  )}
+                  <div className="flex bg-slate-900 p-0.5 rounded-lg border border-slate-700 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setSopViewMode('edit')}
+                      className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                        sopViewMode === 'edit' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Editor
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSopViewMode('preview')}
+                      className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                        sopViewMode === 'preview' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Pratinjau
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {sopViewMode === 'edit' ? (
+                <textarea
+                  value={sopText}
+                  onChange={(e) => setSopText(e.target.value)}
+                  className="w-full h-80 bg-slate-900 border border-slate-700 rounded-xl p-4 text-slate-200 focus:ring-2 focus:ring-blue-500 outline-none leading-relaxed text-sm"
+                  placeholder="Ketik SOP di sini (Markdown didukung)..."
+                />
+              ) : (
+                <div className="w-full min-h-[20rem] max-h-96 overflow-y-auto bg-slate-900/80 border border-slate-700 rounded-xl p-5 space-y-1">
+                  {sopText.trim() ? (
+                    renderSopPreviewLines(sopText)
+                  ) : (
+                    <p className="text-sm text-slate-500 italic">Belum ada teks SOP untuk ditampilkan.</p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-slate-500">
+                  {sopText.trim().length.toLocaleString('id-ID')} karakter
+                </span>
+                <div className="flex items-center gap-2">
+                  {isSopDirty && (
+                    <button
+                      type="button"
+                      onClick={() => setSopText(savedSopText)}
+                      className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                    >
+                      Urungkan
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSaveSop}
+                    disabled={savingSop || !sopText.trim()}
+                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingSop ? 'Menyimpan...' : 'Simpan SOP'}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -985,9 +1353,10 @@ export default function ItAdminPage() {
           {settingsTab === 'branding' && (
             <form onSubmit={handleSaveBranding} className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-slate-900/70 border border-slate-700/80">
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-4 min-w-0">
                   <div className="w-16 h-16 shrink-0 rounded-2xl bg-slate-950/90 border border-slate-700 flex items-center justify-center overflow-hidden p-1.5 shadow-inner">
                     {brandingPreviewLogo && !brandingLogoError ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
                       <img
                         src={brandingPreviewLogo}
                         alt="Logo Jenama"
@@ -1000,13 +1369,21 @@ export default function ItAdminPage() {
                       </div>
                     )}
                   </div>
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold text-white">Pratinjau Logo Jenama</div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-bold text-white truncate">
+                        {brandingPrimary.trim() || 'Baruga'}{' '}
+                        <span className="text-blue-400">{brandingSecondary.trim() || 'Reserve'}</span>
+                      </span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+                        Pratinjau Navbar
+                      </span>
+                    </div>
                     {brandingLogo ? (
                       <p className="text-xs text-amber-300">
                         File baru dipilih: <span className="font-medium">{brandingLogo.name}</span> — klik Simpan Branding untuk menerapkan.
                       </p>
-                    ) : brandingPreviewLogo && !brandingLogoError ? (
+                    ) : savedBrandingLogoUrl && !brandingLogoError ? (
                       <p className="text-xs text-emerald-400">
                         Logo aktif tersimpan di database (aman terhadap redeploy).
                       </p>
@@ -1021,16 +1398,28 @@ export default function ItAdminPage() {
                     )}
                   </div>
                 </div>
-                {(brandingPreviewLogo || brandingLogo) && (
-                  <button
-                    type="button"
-                    onClick={handleResetBrandingLogo}
-                    disabled={resettingBrandingLogo || savingBranding}
-                    className="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl border border-slate-600 hover:border-red-500/60 hover:bg-red-500/10 text-xs font-medium text-slate-300 hover:text-red-300 transition-colors disabled:opacity-50"
-                  >
-                    {resettingBrandingLogo ? 'Mereset...' : 'Reset ke Default'}
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+                  {brandingLogo && (
+                    <button
+                      type="button"
+                      onClick={handleCancelPendingLogo}
+                      disabled={savingBranding}
+                      className="px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-medium text-amber-200 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      Batalkan File Baru
+                    </button>
+                  )}
+                  {savedBrandingLogoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetLogoOpen(true)}
+                      disabled={resettingBrandingLogo || savingBranding}
+                      className="px-3.5 py-2 rounded-xl border border-slate-600 hover:border-red-500/60 hover:bg-red-500/10 text-xs font-medium text-slate-300 hover:text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {resettingBrandingLogo ? 'Mereset...' : 'Reset ke Default'}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -1038,6 +1427,7 @@ export default function ItAdminPage() {
                 <input
                   type="text"
                   required
+                  maxLength={80}
                   value={brandingPrimary}
                   onChange={(e) => setBrandingPrimary(e.target.value)}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
@@ -1048,6 +1438,7 @@ export default function ItAdminPage() {
                 <input
                   type="text"
                   required
+                  maxLength={80}
                   value={brandingSecondary}
                   onChange={(e) => setBrandingSecondary(e.target.value)}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
@@ -1074,7 +1465,7 @@ export default function ItAdminPage() {
                     <span className="text-xs text-slate-300 truncate">
                       {brandingLogo
                         ? `${brandingLogo.name} (${(brandingLogo.size / 1024).toFixed(1)} KB)`
-                        : brandingPreviewLogo && !brandingLogoError
+                        : savedBrandingLogoUrl && !brandingLogoError
                           ? 'Logo tersimpan aktif — pilih file jika ingin mengganti'
                           : 'Belum ada file dipilih'}
                     </span>
@@ -1087,8 +1478,8 @@ export default function ItAdminPage() {
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  disabled={savingBranding || resettingBrandingLogo}
-                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                  disabled={savingBranding || resettingBrandingLogo || !brandingPrimary.trim() || !brandingSecondary.trim()}
+                  className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 cursor-pointer"
                 >
                   {savingBranding ? 'Menyimpan...' : 'Simpan Branding'}
                 </button>
@@ -1100,19 +1491,35 @@ export default function ItAdminPage() {
             <div className="space-y-6">
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-2">Kode Klasifikasi Institusi</label>
+                  <label className="block text-sm font-medium text-slate-300 mb-1">Kode Klasifikasi Institusi</label>
+                  <p className="text-xs text-slate-400 mb-2">
+                    Masukkan kode klasifikasi tanpa nomor urut dan tanpa tahun (nomor urut dan tahun berjalan ditambahkan otomatis saat penerbitan Surat Izin).
+                  </p>
                   <input
                     type="text"
                     value={kodeKlasifikasi}
                     onChange={(e) => setKodeKlasifikasi(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
+                    placeholder="Cth: UN.4.1.6.3/BRG.TA.03.06"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white font-mono text-sm"
                   />
+                  <div className="mt-2 px-3 py-2 rounded-xl bg-slate-900/70 border border-slate-800 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Pratinjau Format Nomor Surat:{' '}
+                      <strong className="font-mono text-blue-300">
+                        001/{cleanedKodePreview || '...'}/{getCurrentWitaYear()}
+                      </strong>
+                    </span>
+                    {/\s/.test(cleanedKodePreview) && (
+                      <span className="text-red-400 font-medium">Tidak boleh mengandung spasi</span>
+                    )}
+                  </div>
                 </div>
                 <div className="flex justify-end">
                   <button
+                    type="button"
                     onClick={handleSaveKlasifikasi}
-                    disabled={savingKlasifikasi}
-                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                    disabled={savingKlasifikasi || !cleanedKodePreview || /\s/.test(cleanedKodePreview)}
+                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 cursor-pointer"
                   >
                     {savingKlasifikasi ? 'Menyimpan...' : 'Simpan Kode'}
                   </button>
@@ -1125,22 +1532,45 @@ export default function ItAdminPage() {
                     Nomor WhatsApp Layanan Admin / Kasubdit
                   </label>
                   <p className="text-xs text-slate-400 mb-2">
-                    Digunakan oleh tombol &quot;💬 Tanya Admin&quot; di Ruang Kerja Saya (`/user/dashboard`) agar pemohon dapat langsung menghubungi admin dengan template pesan otomatis.
+                    Digunakan oleh tombol &quot;💬 Tanya Admin&quot; di Ruang Kerja Saya agar pemohon dapat langsung menghubungi admin dengan template pesan otomatis. Kosongkan jika ingin menonaktifkan tombol.
                   </p>
                   <input
                     type="text"
                     value={adminWhatsappNumber}
                     onChange={(e) => setAdminWhatsappNumber(e.target.value)}
                     placeholder="Cth: 081234567890 atau 6281234567890"
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-white font-mono text-sm"
                   />
+                  {adminWhatsappNumber.trim() && (
+                    <div className="mt-2 px-3 py-2 rounded-xl bg-slate-900/70 border border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
+                      {isWaPreviewValid ? (
+                        <>
+                          <span className="text-emerald-300">
+                            Format tersimpan: <strong className="font-mono">+{normalizedWaPreview}</strong>
+                          </span>
+                          <a
+                            href={buildWaUrl(normalizedWaPreview, 'Halo Admin Baruga Reserve, ini adalah pesan uji tautan WhatsApp.')}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-400 hover:text-blue-300 font-medium underline"
+                          >
+                            Uji Tautan WhatsApp ↗
+                          </a>
+                        </>
+                      ) : (
+                        <span className="text-amber-300">
+                          ⚠️ Nomor WhatsApp harus terdiri dari 10–15 digit angka (saat ini {normalizedWaPreview.length} digit).
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={handleSaveAdminWhatsapp}
-                    disabled={savingAdminWa}
-                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                    disabled={savingAdminWa || (Boolean(adminWhatsappNumber.trim()) && !isWaPreviewValid)}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 cursor-pointer"
                   >
                     {savingAdminWa ? 'Menyimpan...' : 'Simpan Nomor WhatsApp Admin'}
                   </button>
@@ -1179,21 +1609,33 @@ export default function ItAdminPage() {
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      setSmtpConfig((prev) => ({ ...prev, host: 'smtp.hostinger.com', port: 465, secure: true }))
-                    }
-                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                    onClick={() => {
+                      setSmtpConfig((prev) => ({ ...prev, host: 'smtp.hostinger.com', port: '465', secure: true }));
+                      showToast('Preset Hostinger (SSL Port 465) diterapkan. Klik Simpan untuk mengaktifkan.');
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
                   >
-                    Preset Hostinger (smtp.hostinger.com:465)
+                    Preset Hostinger (SSL · 465)
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setSmtpConfig((prev) => ({ ...prev, host: 'smtp.gmail.com', port: 465, secure: true }))
-                    }
-                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                    onClick={() => {
+                      setSmtpConfig((prev) => ({ ...prev, host: 'smtp.hostinger.com', port: '587', secure: false }));
+                      showToast('Preset Hostinger (STARTTLS Port 587) diterapkan. Klik Simpan untuk mengaktifkan.');
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
                   >
-                    Preset Gmail (smtp.gmail.com:465)
+                    Preset Hostinger (TLS · 587)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSmtpConfig((prev) => ({ ...prev, host: 'smtp.gmail.com', port: '465', secure: true }));
+                      showToast('Preset Gmail (SSL Port 465) diterapkan. Gunakan App Password Google (16 karakter).');
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  >
+                    Preset Gmail (SSL · 465)
                   </button>
                 </div>
 
@@ -1212,16 +1654,20 @@ export default function ItAdminPage() {
                   <div>
                     <label className="block text-sm font-medium text-slate-300 mb-1.5">SMTP Port</label>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       required
-                      min={1}
-                      max={65535}
                       value={smtpConfig.port}
                       onChange={(e) => {
-                        const portVal = Number(e.target.value || 465);
-                        setSmtpConfig({ ...smtpConfig, port: portVal, secure: portVal === 465 });
+                        const rawDigits = e.target.value.replace(/\D/g, '').slice(0, 5);
+                        setSmtpConfig((prev) => ({
+                          ...prev,
+                          port: rawDigits,
+                          ...(rawDigits === '465' ? { secure: true } : rawDigits === '587' ? { secure: false } : {}),
+                        }));
                       }}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
+                      placeholder="465 atau 587"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm font-mono"
                     />
                   </div>
                 </div>
@@ -1245,18 +1691,37 @@ export default function ItAdminPage() {
                         <span className="ml-2 text-xs text-green-400 font-normal">(Tersimpan)</span>
                       )}
                     </label>
-                    <input
-                      type="password"
-                      required={!smtpConfig.has_password}
-                      value={smtpConfig.pass}
-                      onChange={(e) => setSmtpConfig({ ...smtpConfig, pass: e.target.value })}
-                      placeholder={
-                        smtpConfig.has_password
-                          ? 'Kosongkan jika tidak ingin mengubah password'
-                          : 'Masukkan password email / app password'
-                      }
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showSmtpPass ? 'text' : 'password'}
+                        required={!smtpConfig.has_password}
+                        value={smtpConfig.pass}
+                        onChange={(e) => setSmtpConfig({ ...smtpConfig, pass: e.target.value })}
+                        placeholder={
+                          smtpConfig.has_password
+                            ? 'Kosongkan jika tidak ingin mengubah password'
+                            : 'Masukkan password email / app password'
+                        }
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-4 pr-11 py-2.5 text-white text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSmtpPass((v) => !v)}
+                        aria-label={showSmtpPass ? 'Sembunyikan password SMTP' : 'Tampilkan password SMTP'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1 cursor-pointer"
+                      >
+                        {showSmtpPass ? (
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                          </svg>
+                        ) : (
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                          </svg>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1285,11 +1750,14 @@ export default function ItAdminPage() {
                   </div>
                 </div>
 
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-amber-300">
+                    {smtpDirty ? '⚠️ Ada perubahan SMTP yang belum disimpan.' : ''}
+                  </span>
                   <button
                     type="submit"
                     disabled={savingSmtp}
-                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50"
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 cursor-pointer"
                   >
                     {savingSmtp ? 'Menyimpan...' : 'Simpan Konfigurasi SMTP'}
                   </button>
@@ -1300,9 +1768,14 @@ export default function ItAdminPage() {
                 <div>
                   <h3 className="text-base font-bold text-white">Uji Pengiriman Email</h3>
                   <p className="text-slate-400 text-xs mt-1">
-                    Kirim email percobaan menggunakan konfigurasi SMTP aktif di atas untuk memastikan Lupa Kata Sandi berjalan lancar.
+                    Kirim email percobaan menggunakan konfigurasi SMTP aktif tersimpan untuk memastikan Lupa Kata Sandi dan notifikasi email berjalan lancar.
                   </p>
                 </div>
+                {smtpDirty && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                    ⚠️ Pengujian SMTP menggunakan konfigurasi yang <strong>sudah tersimpan di database</strong>. Klik <strong>Simpan Konfigurasi SMTP</strong> terlebih dahulu jika Anda ingin menguji perubahan di atas.
+                  </div>
+                )}
                 <div className="flex flex-col sm:flex-row gap-3">
                   <input
                     type="email"
@@ -1314,8 +1787,8 @@ export default function ItAdminPage() {
                   />
                   <button
                     type="submit"
-                    disabled={testingSmtp || !smtpTestEmail}
-                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 shrink-0"
+                    disabled={testingSmtp || !smtpTestEmail.trim()}
+                    className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2.5 rounded-xl font-medium disabled:opacity-50 shrink-0 cursor-pointer"
                   >
                     {testingSmtp ? 'Mengirim...' : 'Kirim Email Tes SMTP'}
                   </button>
@@ -1323,6 +1796,39 @@ export default function ItAdminPage() {
               </form>
             </div>
           )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Reset Logo Branding */}
+      {confirmResetLogoOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="glass-card max-w-md w-full rounded-2xl p-6 border border-red-500/40 shadow-2xl space-y-4">
+            <h3 className="text-lg font-bold text-white">Reset Logo Jenama ke Default?</h3>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Logo kustom yang tersimpan di database akan dihapus permanen dan Navbar akan kembali menampilkan badge inisial teks{' '}
+              <strong className="text-white">{(brandingPrimary || 'BAR').substring(0, 3).toUpperCase()}</strong>.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={resettingBrandingLogo}
+                onClick={() => setConfirmResetLogoOpen(false)}
+                className="px-4 py-2 rounded-xl text-sm text-slate-300 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={resettingBrandingLogo}
+                onClick={() => void handleResetBrandingLogo()}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {resettingBrandingLogo ? 'Mereset...' : 'Ya, Reset Logo'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
