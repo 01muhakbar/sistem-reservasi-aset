@@ -180,6 +180,25 @@ export async function saveSmtpConfig(input: {
   );
 }
 
+async function getBrandDisplayName(): Promise<string> {
+  try {
+    const rows = await prisma.systemSettings.findMany({
+      where: { key: { in: ['brand_primary', 'brand_secondary'] } },
+    });
+    const map = rows.reduce<Record<string, string>>((acc, row) => {
+      acc[row.key] = row.value;
+      return acc;
+    }, {});
+    const combined = [map.brand_primary, map.brand_secondary]
+      .map((s) => s?.trim())
+      .filter(Boolean)
+      .join(' ');
+    return combined || 'Baruga Reserve';
+  } catch {
+    return 'Baruga Reserve';
+  }
+}
+
 /**
  * Sends a password recovery email via configured SMTP credentials.
  * Falls back to safe dev-only logging when SMTP is unconfigured locally.
@@ -200,6 +219,11 @@ export async function sendPasswordResetEmail(
     return;
   }
 
+  const brandName = await getBrandDisplayName();
+  const safeRecipientName = escapeHtml(recipientName || 'Pengguna');
+  const safeBrandName = escapeHtml(brandName);
+  const safeResetLink = escapeHtml(resetLink);
+
   const transporter = nodemailer.createTransport({
     host,
     port,
@@ -210,20 +234,31 @@ export async function sendPasswordResetEmail(
   await transporter.sendMail({
     from,
     to: toEmail,
-    subject: 'Pemulihan Kata Sandi - Baruga Reserve',
-    text: `Halo ${recipientName},\n\nKami menerima permintaan untuk mengatur ulang kata sandi akun Baruga Reserve Anda.\n\nSilakan buka tautan berikut (berlaku 30 menit, hanya untuk 1 kali penggunaan):\n${resetLink}\n\nJika Anda tidak meminta pemulihan ini, abaikan email ini.`,
+    subject: `Pemulihan Kata Sandi - ${brandName}`,
+    text: `Halo ${recipientName || 'Pengguna'},\n\nKami menerima permintaan untuk mengatur ulang kata sandi akun ${brandName} Anda.\n\nSilakan buka tautan berikut (berlaku 30 menit, hanya untuk 1 kali penggunaan):\n${resetLink}\n\nJika Anda tidak meminta pemulihan ini, abaikan email ini.`,
     html: `
-      <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #0f172a;">
-        <h2>Pemulihan Kata Sandi Baruga Reserve</h2>
-        <p>Halo <strong>${recipientName}</strong>,</p>
-        <p>Kami menerima permintaan untuk mengatur ulang kata sandi akun Anda.</p>
-        <p>
-          <a href="${resetLink}" style="display:inline-block;padding:12px 20px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;">
-            Atur Ulang Kata Sandi
-          </a>
-        </p>
-        <p style="font-size:13px;color:#475569;">Tautan ini kedaluwarsa dalam <strong>30 menit</strong> dan hanya dapat digunakan satu kali.</p>
-        <p style="font-size:12px;color:#64748b;">Jika Anda tidak mengajukan permintaan ini, abaikan email ini.</p>
+      <div style="font-family: Arial, Helvetica, sans-serif; line-height: 1.6; color: #0f172a; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #0f172a; color: #ffffff; padding: 18px 24px;">
+          <div style="font-size: 16px; font-weight: bold; letter-spacing: 0.3px;">${safeBrandName}</div>
+          <div style="font-size: 12px; color: #94a3b8;">Pemulihan Akses Akun</div>
+        </div>
+        <div style="padding: 24px;">
+          <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:bold;background:#dbeafe;color:#1d4ed8;margin-bottom:12px;">PEMULIHAN KATA SANDI</span>
+          <h2 style="margin: 0 0 12px 0; font-size: 19px; color: #0f172a;">Atur Ulang Kata Sandi Anda</h2>
+          <p style="margin: 0 0 12px 0; font-size: 14px;">Halo <strong>${safeRecipientName}</strong>,</p>
+          <p style="margin: 0 0 16px 0; font-size: 14px; color: #334155;">Kami menerima permintaan untuk mengatur ulang kata sandi akun ${safeBrandName} Anda. Klik tombol di bawah untuk membuat kata sandi baru:</p>
+          <p style="margin: 20px 0;">
+            <a href="${safeResetLink}" style="display:inline-block;padding:12px 22px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:14px;">
+              Atur Ulang Kata Sandi
+            </a>
+          </p>
+          <p style="font-size:13px;color:#475569;margin:0 0 10px 0;">Tautan ini berlaku selama <strong>30 menit</strong> dan hanya dapat digunakan <strong>satu kali</strong>.</p>
+          <p style="font-size:12px;color:#64748b;word-break:break-all;margin:0 0 14px 0;">Jika tombol tidak berfungsi, salin tautan berikut ke browser Anda:<br/>${safeResetLink}</p>
+          <p style="font-size:12px;color:#64748b;margin:0;">Jika Anda tidak mengajukan permintaan ini, abaikan email ini dengan aman.</p>
+        </div>
+        <div style="background: #f8fafc; padding: 14px 24px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b;">
+          Email ini dikirim secara otomatis oleh sistem ${safeBrandName}. Mohon tidak membalas email ini.
+        </div>
       </div>
     `,
   });

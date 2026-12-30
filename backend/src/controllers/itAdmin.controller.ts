@@ -5,9 +5,11 @@ import path from 'path';
 import { recordAuditLog } from '../services/audit.service';
 import { createNotification } from '../services/notification.service';
 import { getMaskedSmtpConfig, normalizeSmtpFrom, saveSmtpConfig, sendSmtpTestEmail } from '../services/mail.service';
+import { resolveKycDocType } from '../utils/kycStorage';
 
 const prisma = new PrismaClient();
 const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 // GET /api/it-admin/users
 export const listUsers = async (req: Request, res: Response): Promise<void> => {
@@ -20,6 +22,7 @@ export const listUsers = async (req: Request, res: Response): Promise<void> => {
         role: true,
         department_or_faculty: true,
         identity_doc_url: true,
+        identity_doc_mime: true,
         kyc_status: true,
         reputation_flag: true,
         is_active: true,
@@ -30,11 +33,12 @@ export const listUsers = async (req: Request, res: Response): Promise<void> => {
     });
 
     const formattedUsers = users.map((u) => {
-      const ext = u.identity_doc_url ? path.extname(u.identity_doc_url).toLowerCase() : '';
+      const hasDoc = Boolean(u.identity_doc_url || u.identity_doc_mime);
+      const { identity_doc_mime, ...rest } = u;
       return {
-        ...u,
-        identity_doc_type: u.identity_doc_url ? (ext === '.pdf' ? 'pdf' : 'image') : null,
-        identity_doc_url: u.identity_doc_url ? `/api/kyc/documents/${u.id}` : null,
+        ...rest,
+        identity_doc_type: resolveKycDocType(u.identity_doc_url, identity_doc_mime),
+        identity_doc_url: hasDoc ? `/api/kyc/documents/${u.id}` : null,
       };
     });
 
@@ -57,9 +61,22 @@ export const createStaffUser = async (req: Request, res: Response): Promise<void
   try {
     const actorId = (req as any).user.id;
     const { name, email, password, role, department_or_faculty } = req.body;
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanDept = typeof department_or_faculty === 'string' ? department_or_faculty.trim() : '';
 
-    if (!name || !email || !password || !role) {
+    if (!cleanName || !cleanEmail || !password || !role) {
       res.status(400).json({ error: 'Nama, email, kata sandi, dan role staf wajib diisi.' });
+      return;
+    }
+
+    if (cleanName.length > 120 || cleanEmail.length > 190 || cleanDept.length > 160) {
+      res.status(400).json({ error: 'Panjang nama, email, atau unit kerja melebihi batas maksimal.' });
+      return;
+    }
+
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      res.status(400).json({ error: 'Format alamat email staf tidak valid.' });
       return;
     }
 
@@ -73,7 +90,7 @@ export const createStaffUser = async (req: Request, res: Response): Promise<void
       return;
     }
 
-    const existing = await prisma.users.findUnique({ where: { email } });
+    const existing = await prisma.users.findUnique({ where: { email: cleanEmail } });
     if (existing) {
       res.status(400).json({ error: 'Email sudah terdaftar.' });
       return;
@@ -84,11 +101,11 @@ export const createStaffUser = async (req: Request, res: Response): Promise<void
     const createdUser = await prisma.$transaction(async (tx) => {
       const user = await tx.users.create({
         data: {
-          name,
-          email,
+          name: cleanName,
+          email: cleanEmail,
           password_hash,
           role: role as Role,
-          department_or_faculty: department_or_faculty || null,
+          department_or_faculty: cleanDept || null,
           kyc_status: KycStatus.NONE,
           is_active: true,
         },
@@ -205,6 +222,7 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
           role: true,
           department_or_faculty: true,
           identity_doc_url: true,
+          identity_doc_mime: true,
           kyc_status: true,
           reputation_flag: true,
           is_active: true,
@@ -275,13 +293,14 @@ export const updateUserAccess = async (req: Request, res: Response): Promise<voi
       }
     }
 
-    const ext = updatedUser.identity_doc_url ? path.extname(updatedUser.identity_doc_url).toLowerCase() : '';
+    const hasDoc = Boolean(updatedUser.identity_doc_url || updatedUser.identity_doc_mime);
+    const { identity_doc_mime, ...cleanUpdatedUser } = updatedUser;
     res.status(200).json({
       message: 'Akses & profil pengguna berhasil diperbarui.',
       data: {
-        ...updatedUser,
-        identity_doc_type: updatedUser.identity_doc_url ? (ext === '.pdf' ? 'pdf' : 'image') : null,
-        identity_doc_url: updatedUser.identity_doc_url ? `/api/kyc/documents/${updatedUser.id}` : null,
+        ...cleanUpdatedUser,
+        identity_doc_type: resolveKycDocType(updatedUser.identity_doc_url, identity_doc_mime),
+        identity_doc_url: hasDoc ? `/api/kyc/documents/${updatedUser.id}` : null,
       },
     });
   } catch (error: any) {

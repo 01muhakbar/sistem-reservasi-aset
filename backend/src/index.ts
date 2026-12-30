@@ -35,15 +35,17 @@ import {
   ensureInventoryMetadataSchema,
   ensureLetterNumberPoolSchema,
   ensureNotificationRoleTargetSchema,
+  ensureUserKycStorageSchema,
 } from './services/schemaSync.service';
+import { ALLOWED_KYC_EXTENSIONS, ALLOWED_KYC_MIMES, normalizeKycMime } from './utils/kycStorage';
 import {
   getLetterNumberRegistry,
   updateLetterNumberStatus,
 } from './controllers/letterNumber.controller';
 import { getAuditLogs, getExecutiveOverview } from './controllers/reports.controller';
-import { requireAuth, requireRole } from './middlewares/auth.middleware';
+import { optionalAuth, requireAuth, requireRole } from './middlewares/auth.middleware';
 import { requireVerifiedKYC } from './middlewares/kyc.middleware';
-import { publicAuthLimiter, loginLimiter } from './middlewares/rateLimiter';
+import { publicAuthLimiter, loginLimiter, publicTrackLimiter } from './middlewares/rateLimiter';
 import { startCronJobs } from './cron';
 
 dotenv.config();
@@ -179,20 +181,13 @@ const handleBrandingUpload: express.RequestHandler = (req, res, next) => {
   });
 };
 
-const kycStorage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, PRIVATE_KYC_DIR),
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, 'kyc-' + uniqueSuffix + path.extname(file.originalname).toLowerCase());
-  }
-});
 const kycUpload = multer({
-  storage: kycStorage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    const allowedExt = ['.pdf', '.jpg', '.jpeg', '.png'];
+  fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (!allowedExt.includes(ext)) {
+    const mime = normalizeKycMime(file.mimetype);
+    if (!ALLOWED_KYC_EXTENSIONS.has(ext) || !ALLOWED_KYC_MIMES.has(mime)) {
       cb(new Error('Format dokumen identitas harus PDF, JPG, JPEG, atau PNG.'));
       return;
     }
@@ -260,8 +255,8 @@ app.put('/api/schedules/quick-block/:id', requireAuth, requireRole(['kasubdit'])
 app.delete('/api/schedules/quick-block/:id', requireAuth, requireRole(['kasubdit']), unblockQuickBlock);
 
 app.get('/api/bookings/my-bookings', requireAuth, requireRole(['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial']), getMyBookings);
-app.get('/api/bookings/track', trackBooking);
-app.get('/api/bookings/track/:bookingCode', trackBooking);
+app.get('/api/bookings/track', publicTrackLimiter, optionalAuth, trackBooking);
+app.get('/api/bookings/track/:bookingCode', publicTrackLimiter, optionalAuth, trackBooking);
 app.get('/api/bookings/:id/documents/:docType', requireAuth, getBookingDocument);
 app.get('/api/bookings/:id/pdf', requireAuth, getPdfBooking);
 
@@ -366,6 +361,7 @@ async function startServer() {
   await ensureInventoryMetadataSchema(prisma);
   await ensureNotificationRoleTargetSchema(prisma);
   await ensureLetterNumberPoolSchema(prisma);
+  await ensureUserKycStorageSchema(prisma);
   const frontendDir = path.resolve(__dirname, '../../frontend');
   const hasFrontendBuild = fs.existsSync(path.join(frontendDir, '.next'));
   const shouldServeFrontend =

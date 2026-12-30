@@ -160,6 +160,7 @@ async function findScheduleConflicts(
 // Get active venues list
 export const getActiveVenues = async (_req: Request, res: Response): Promise<void> => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const venues = await prisma.venues.findMany({
       where: { status: 'active' },
       select: { id: true, name: true, capacity: true, status: true },
@@ -174,6 +175,7 @@ export const getActiveVenues = async (_req: Request, res: Response): Promise<voi
 // Get availability for the calendar
 export const getSchedules = async (req: Request, res: Response): Promise<void> => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const { venue_id, start_date, end_date } = req.query;
     const now = new Date();
 
@@ -186,7 +188,7 @@ export const getSchedules = async (req: Request, res: Response): Promise<void> =
         },
       ],
       booking: {
-        status: { notIn: ['rejected', 'revoked'] },
+        status: { notIn: ['rejected', 'revoked', 'canceled'] },
       },
     };
 
@@ -201,7 +203,16 @@ export const getSchedules = async (req: Request, res: Response): Promise<void> =
 
     const schedules = await prisma.schedules.findMany({
       where: whereClause,
-      include: {
+      select: {
+        id: true,
+        booking_id: true,
+        venue_id: true,
+        usage_type: true,
+        start_time: true,
+        end_time: true,
+        setup_buffer_minutes: true,
+        teardown_buffer_minutes: true,
+        status: true,
         venue: { select: { id: true, name: true } },
         booking: {
           select: {
@@ -211,20 +222,49 @@ export const getSchedules = async (req: Request, res: Response): Promise<void> =
             actual_event_start: true,
             actual_event_end: true,
             status: true,
-            user: {
-              select: {
-                name: true,
-                department_or_faculty: true
-              }
+          },
+        },
+      },
+      orderBy: { start_time: 'asc' },
+    });
+
+    const sanitizedSchedules = schedules.map((s) => {
+      const isInstitution = Boolean(s.booking?.booking_code?.startsWith('VIP-'));
+      const isDraftLock = s.status === 'locked_temporary' || s.booking?.status === 'draft';
+      const parsedQuickBlock = isInstitution
+        ? parseQuickBlockDescription(s.booking?.event_description)
+        : null;
+
+      return {
+        id: s.id,
+        booking_id: s.booking_id,
+        venue_id: s.venue_id,
+        usage_type: s.usage_type,
+        start_time: s.start_time,
+        end_time: s.end_time,
+        setup_buffer_minutes: s.setup_buffer_minutes,
+        teardown_buffer_minutes: s.teardown_buffer_minutes,
+        status: s.status,
+        venue: s.venue,
+        booking: s.booking
+          ? {
+              event_name: isDraftLock ? 'Sedang Diproses (Kunci Sementara)' : s.booking.event_name,
+              status: s.booking.status,
+              actual_event_start: isDraftLock ? null : s.booking.actual_event_start,
+              actual_event_end: isDraftLock ? null : s.booking.actual_event_end,
+              is_institution: isInstitution,
+              quick_block_category: parsedQuickBlock ? parsedQuickBlock.category : null,
+              quick_block_category_label: parsedQuickBlock
+                ? QUICK_BLOCK_CATEGORIES[parsedQuickBlock.category]
+                : null,
             }
-          }
-        }
-      }
+          : null,
+      };
     });
 
     res.status(200).json({
       message: 'Berhasil mengambil data jadwal.',
-      data: schedules
+      data: sanitizedSchedules,
     });
   } catch (error: any) {
     res.status(500).json({

@@ -5,6 +5,12 @@ import path from 'path';
 import { PRIVATE_KYC_DIR, PUBLIC_UPLOAD_DIR } from '../config/env';
 import { recordAuditLog } from '../services/audit.service';
 import { createNotification } from '../services/notification.service';
+import {
+  ALLOWED_KYC_MIMES,
+  normalizeKycMime,
+  resolveKycDocType,
+  validateKycFileBuffer,
+} from '../utils/kycStorage';
 
 const prisma = new PrismaClient();
 
@@ -32,6 +38,7 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
           department_or_faculty: true,
           kyc_status: true,
           identity_doc_url: true,
+          identity_doc_mime: true,
           created_at: true,
         },
         orderBy: { created_at: 'desc' },
@@ -41,15 +48,20 @@ export const getPendingKycUsers = async (req: Request, res: Response): Promise<v
       prisma.users.count({ where: { kyc_status: KycStatus.REJECTED } }),
     ]);
 
-    const sanitizedUsers = users.map((user) => ({
-      ...user,
-      identity_doc_type: user.identity_doc_url
-        ? path.extname(user.identity_doc_url).toLowerCase() === '.pdf'
-          ? 'pdf'
-          : 'image'
-        : null,
-      identity_doc_url: user.identity_doc_url ? `/api/kyc/documents/${user.id}` : null,
-    }));
+    const sanitizedUsers = users.map((user) => {
+      const hasDoc = Boolean(user.identity_doc_url || user.identity_doc_mime);
+      return {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        department_or_faculty: user.department_or_faculty,
+        kyc_status: user.kyc_status,
+        created_at: user.created_at,
+        identity_doc_type: resolveKycDocType(user.identity_doc_url, user.identity_doc_mime),
+        identity_doc_url: hasDoc ? `/api/kyc/documents/${user.id}` : null,
+      };
+    });
 
     res.status(200).json({
       data: sanitizedUsers,
@@ -77,15 +89,36 @@ export const getKycDocument = async (req: Request, res: Response): Promise<void>
 
     const user = await prisma.users.findUnique({
       where: { id: targetUserId },
-      select: { id: true, identity_doc_url: true },
+      select: { id: true, identity_doc_url: true, identity_doc_data: true, identity_doc_mime: true },
     });
 
-    if (!user || !user.identity_doc_url) {
+    if (!user || (!user.identity_doc_data && !user.identity_doc_url)) {
       res.status(404).json({ error: 'Dokumen identitas tidak ditemukan.' });
       return;
     }
 
-    const safeFilename = path.basename(user.identity_doc_url);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+
+    // Primary: serve directly from MySQL LONGTEXT storage (survives container redeploys)
+    if (user.identity_doc_data) {
+      const normalizedMime = normalizeKycMime(user.identity_doc_mime);
+      const safeMime = ALLOWED_KYC_MIMES.has(normalizedMime)
+        ? normalizedMime
+        : user.identity_doc_url?.toLowerCase().endsWith('.pdf')
+          ? 'application/pdf'
+          : 'image/jpeg';
+      const safeFilename = path.basename(user.identity_doc_url || `kyc-${user.id}`).replace(/"/g, '');
+      const buffer = Buffer.from(user.identity_doc_data, 'base64');
+
+      res.setHeader('Content-Type', safeMime);
+      res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+      res.status(200).send(buffer);
+      return;
+    }
+
+    // Fallback for legacy disk-stored records
+    const safeFilename = path.basename(user.identity_doc_url!);
     const privateFilePath = path.join(PRIVATE_KYC_DIR, safeFilename);
 
     if (fs.existsSync(privateFilePath)) {
@@ -94,7 +127,7 @@ export const getKycDocument = async (req: Request, res: Response): Promise<void>
     }
 
     // Legacy fallback if an older record was stored under /uploads/
-    if (user.identity_doc_url.startsWith('/uploads/')) {
+    if (user.identity_doc_url!.startsWith('/uploads/')) {
       const legacyFilePath = path.join(PUBLIC_UPLOAD_DIR, safeFilename);
       if (fs.existsSync(legacyFilePath)) {
         res.sendFile(legacyFilePath);
@@ -206,9 +239,9 @@ export const resubmitKyc = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    const storedFilename = req.file ? path.basename(req.file.filename) : '';
-    if (!storedFilename) {
-      res.status(400).json({ error: 'Dokumen identitas pengganti (PDF/JPG/PNG) wajib diunggah.' });
+    const validatedDoc = validateKycFileBuffer(req.file);
+    if (!validatedDoc.ok) {
+      res.status(400).json({ error: validatedDoc.error });
       return;
     }
 
@@ -239,11 +272,11 @@ export const resubmitKyc = async (req: Request, res: Response): Promise<void> =>
 
     const nextName =
       typeof req.body?.name === 'string' && req.body.name.trim()
-        ? req.body.name.trim()
+        ? req.body.name.trim().slice(0, 120)
         : existing.name;
     const nextDept =
       typeof req.body?.department_or_faculty === 'string' && req.body.department_or_faculty.trim()
-        ? req.body.department_or_faculty.trim()
+        ? req.body.department_or_faculty.trim().slice(0, 160)
         : existing.department_or_faculty;
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -252,7 +285,9 @@ export const resubmitKyc = async (req: Request, res: Response): Promise<void> =>
         data: {
           name: nextName,
           department_or_faculty: nextDept,
-          identity_doc_url: storedFilename,
+          identity_doc_url: validatedDoc.virtualFilename,
+          identity_doc_data: validatedDoc.base64,
+          identity_doc_mime: validatedDoc.mime,
           kyc_status: KycStatus.PENDING,
         },
         select: {
@@ -278,7 +313,7 @@ export const resubmitKyc = async (req: Request, res: Response): Promise<void> =>
       return user;
     });
 
-    if (existing.identity_doc_url && existing.identity_doc_url !== storedFilename) {
+    if (existing.identity_doc_url && existing.identity_doc_url !== validatedDoc.virtualFilename) {
       const oldFilePath = path.join(PRIVATE_KYC_DIR, path.basename(existing.identity_doc_url));
       if (fs.existsSync(oldFilePath)) {
         try {

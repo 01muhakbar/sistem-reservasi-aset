@@ -31,6 +31,25 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
   }
 };
 
+export const optionalAuth = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const token = req.cookies?.token || req.headers.authorization?.split(' ')[1];
+    if (token && token !== 'null') {
+      const decoded = jwt.verify(token, JWT_SECRET) as { id: string; role: string };
+      const user = await prisma.users.findUnique({
+        where: { id: decoded.id },
+        select: { id: true, role: true, is_active: true },
+      });
+      if (user && user.is_active) {
+        (req as any).user = { id: user.id, role: user.role };
+      }
+    }
+  } catch {
+    // Public access remains allowed even when cookie token is absent/expired
+  }
+  next();
+};
+
 export const requireRole = (roles: string[]) => {
   return (req: Request, res: Response, next: NextFunction): void => {
     const user = (req as any).user;

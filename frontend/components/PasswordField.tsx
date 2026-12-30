@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 
 interface PasswordFieldProps {
+  id?: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
@@ -12,6 +13,7 @@ interface PasswordFieldProps {
 }
 
 export default function PasswordField({
+  id,
   value,
   onChange,
   placeholder = '••••••••',
@@ -33,11 +35,12 @@ export default function PasswordField({
     <div>
       <div className="relative">
         <input
+          id={id}
           type={showPassword ? 'text' : 'password'}
           required={required}
           disabled={disabled}
           autoComplete={autoComplete}
-          className={`w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 pr-12 text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500 ${className}`}
+          className={`w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-2.5 sm:py-3 pr-12 text-sm sm:text-base text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-500 disabled:opacity-60 ${className}`}
           placeholder={placeholder}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -48,9 +51,10 @@ export default function PasswordField({
         <button
           type="button"
           onClick={() => setShowPassword((prev) => !prev)}
-          tabIndex={-1}
+          disabled={disabled}
+          aria-pressed={showPassword}
           aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
-          className="absolute inset-y-0 right-0 px-3.5 flex items-center text-slate-400 hover:text-white transition-colors"
+          className="absolute inset-y-0 right-0 px-3.5 flex items-center text-slate-400 hover:text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:text-blue-400"
         >
           {showPassword ? (
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

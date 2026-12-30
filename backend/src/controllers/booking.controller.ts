@@ -2066,9 +2066,10 @@ export const getPdfBooking = async (req: Request, res: Response): Promise<void> 
   }
 };
 
-// Track Booking (Public Endpoint)
+// Track Booking (Public Endpoint with optional session ownership flags)
 export const trackBooking = async (req: Request, res: Response): Promise<void> => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const rawCode = req.query.code || req.params.bookingCode;
     const bookingCode = typeof rawCode === 'string' ? rawCode.trim() : '';
 
@@ -2086,6 +2087,7 @@ export const trackBooking = async (req: Request, res: Response): Promise<void> =
       },
       select: {
         id: true,
+        user_id: true,
         booking_code: true,
         event_name: true,
         status: true,
@@ -2115,7 +2117,22 @@ export const trackBooking = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    res.status(200).json({ data: booking });
+    const authUser = (req as any).user as { id: string; role: string } | undefined;
+    const isOwner = Boolean(authUser && authUser.id === booking.user_id);
+    const canDownloadPdf =
+      booking.status === 'approved' &&
+      Boolean(isOwner || authUser?.role === 'kasubdit' || authUser?.role === 'pengelola');
+    const canReschedule = booking.status === 'revoked' && isOwner;
+
+    const { user_id: _omittedUserId, ...publicBooking } = booking;
+
+    res.status(200).json({
+      data: {
+        ...publicBooking,
+        can_download_pdf: canDownloadPdf,
+        can_reschedule: canReschedule,
+      },
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -2376,7 +2393,20 @@ export const updateBookingByKasubdit = async (req: Request, res: Response): Prom
     }
 
     if (event_description !== undefined) {
-      updateData.event_description = String(event_description).trim() || null;
+      const cleanDesc = String(event_description).trim();
+      if (existing.booking_code.startsWith('VIP-')) {
+        const existingTagMatch = existing.event_description?.match(
+          /^(\[KATEGORI:(?:VIP_EVENT|MAINTENANCE|SECURITY|HOLIDAY)\])/i
+        );
+        const incomingHasTag = /^\[KATEGORI:(?:VIP_EVENT|MAINTENANCE|SECURITY|HOLIDAY)\]/i.test(cleanDesc);
+        if (existingTagMatch && !incomingHasTag) {
+          updateData.event_description = cleanDesc ? `${existingTagMatch[1]} ${cleanDesc}` : existingTagMatch[1];
+        } else {
+          updateData.event_description = cleanDesc || existingTagMatch?.[1] || null;
+        }
+      } else {
+        updateData.event_description = cleanDesc || null;
+      }
     }
 
     if (actual_event_start !== undefined) {
@@ -2395,6 +2425,15 @@ export const updateBookingByKasubdit = async (req: Request, res: Response): Prom
         return;
       }
       updateData.actual_event_end = endTrim || null;
+    }
+
+    const effectiveStart =
+      updateData.actual_event_start !== undefined ? updateData.actual_event_start : existing.actual_event_start;
+    const effectiveEnd =
+      updateData.actual_event_end !== undefined ? updateData.actual_event_end : existing.actual_event_end;
+    if (effectiveStart && effectiveEnd && effectiveEnd <= effectiveStart) {
+      res.status(400).json({ error: 'Waktu selesai acara harus lebih besar dari waktu mulai acara.' });
+      return;
     }
 
     if (admin_notes !== undefined) {

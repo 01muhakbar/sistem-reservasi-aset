@@ -1,7 +1,7 @@
 'use client';
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranding } from '../contexts/BrandingContext';
 import { apiUrl } from '@/utils/api';
@@ -251,77 +251,186 @@ function NotificationBell({ userId }: { userId?: string }) {
 export default function Navbar() {
   const { user, isAuthenticated, logout } = useAuth();
   const { settings } = useBranding();
-  const [logoLoadError, setLogoLoadError] = useState(false);
+  const pathname = usePathname();
+  const [failedLogoSrc, setFailedLogoSrc] = useState<string | null>(null);
+  const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
+
+  const logoLoadError = Boolean(settings.brand_logo && failedLogoSrc === settings.brand_logo);
+  const mobileMenuOpen = openMenuPath === pathname;
 
   useEffect(() => {
-    setLogoLoadError(false);
-  }, [settings.brand_logo]);
+    if (!mobileMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuPath(null);
+    };
+    const handleOutside = (e: MouseEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setOpenMenuPath(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleOutside);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleOutside);
+    };
+  }, [mobileMenuOpen]);
+
+  const isStaffRole = Boolean(
+    isAuthenticated && ['pengelola', 'kasubdit', 'it_admin', 'auditor'].includes(user?.role || '')
+  );
+
+  const navItems: Array<{ href: string; label: string }> = [
+    { href: '/', label: 'Kalender' },
+    ...(!isStaffRole ? [{ href: '/booking', label: 'Pengajuan' }] : []),
+    ...(isAuthenticated && user?.role === 'kasubdit' ? [{ href: '/admin', label: 'Dashboard Kasubdit' }] : []),
+    ...(isAuthenticated && user?.role === 'pengelola' ? [{ href: '/pengelola/dashboard', label: 'Dashboard Pengelola' }] : []),
+    ...(isAuthenticated && user?.role === 'it_admin' ? [{ href: '/it-admin', label: 'Portal IT Admin' }] : []),
+    ...(isAuthenticated && user?.role === 'auditor' ? [{ href: '/executive', label: 'Dashboard Eksekutif' }] : []),
+    ...(isAuthenticated && ['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '')
+      ? [{ href: '/user/dashboard', label: 'Ruang Kerja Saya' }]
+      : []),
+  ];
+
+  const isLinkActive = (href: string) => {
+    if (href === '/') return pathname === '/';
+    return pathname === href || pathname?.startsWith(`${href}/`);
+  };
 
   return (
-    <header suppressHydrationWarning className="glass-card sticky top-0 z-50 border-b border-slate-700">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-        <div className="flex items-center gap-3">
+    <header ref={headerRef} suppressHydrationWarning className="glass-card sticky top-0 z-50 border-b border-slate-700">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <Link
+          href="/"
+          className="flex items-center gap-2.5 sm:gap-3 min-w-0 group focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-xl"
+        >
           {settings.brand_logo && !logoLoadError ? (
             <img
               src={apiUrl(settings.brand_logo)}
               alt={`${settings.brand_primary} Logo`}
-              onError={() => setLogoLoadError(true)}
-              className="w-10 h-10 object-contain rounded-full bg-slate-900/70 border border-slate-700/60 p-0.5 shadow-lg"
+              onError={() => setFailedLogoSrc(settings.brand_logo || null)}
+              className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 object-contain rounded-full bg-slate-900/70 border border-slate-700/60 p-0.5 shadow-lg group-hover:border-blue-500/50 transition-colors"
             />
           ) : (
-            <div className="w-10 h-10 rounded-full premium-gradient flex items-center justify-center font-bold shadow-lg">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-full premium-gradient flex items-center justify-center text-sm font-bold shadow-lg">
               {settings.brand_primary.substring(0, 3).toUpperCase()}
             </div>
           )}
-          <Link href="/">
-            <h1 className="text-xl font-bold tracking-tight">{settings.brand_primary} <span className="premium-text-gradient">{settings.brand_secondary}</span></h1>
-          </Link>
-        </div>
-        <nav className="hidden md:flex space-x-8 items-center">
-          <Link href="/" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Kalender</Link>
-          {(!isAuthenticated || !['pengelola', 'kasubdit', 'it_admin', 'auditor'].includes(user?.role || '')) && (
-            <Link href="/booking" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Pengajuan</Link>
-          )}
-          
-          {isAuthenticated && user?.role === 'kasubdit' && (
-            <Link href="/admin" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Dashboard Kasubdit</Link>
-          )}
+          <span className="text-base sm:text-xl font-bold tracking-tight truncate">
+            {settings.brand_primary} <span className="premium-text-gradient">{settings.brand_secondary}</span>
+          </span>
+        </Link>
 
-          {isAuthenticated && user?.role === 'pengelola' && (
-            <Link href="/pengelola/dashboard" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Dashboard Pengelola</Link>
-          )}
-
-          {isAuthenticated && user?.role === 'it_admin' && (
-            <Link href="/it-admin" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Portal IT Admin</Link>
-          )}
-
-          {isAuthenticated && user?.role === 'auditor' && (
-            <Link href="/executive" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Dashboard Eksekutif</Link>
-          )}
-
-          {isAuthenticated && ['mahasiswa', 'fakultas', 'internal_institusi', 'umum_komersial'].includes(user?.role || '') && (
-            <Link href="/user/dashboard" className="text-sm font-medium text-slate-300 hover:text-white transition-colors">Ruang Kerja Saya</Link>
-          )}
+        <nav className="hidden md:flex space-x-6 lg:space-x-8 items-center" aria-label="Navigasi Utama">
+          {navItems.map((item) => {
+            const active = isLinkActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? 'page' : undefined}
+                className={`text-sm font-medium transition-colors relative py-1 ${
+                  active ? 'text-white' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {item.label}
+                {active && (
+                  <span className="absolute left-0 right-0 -bottom-1 h-0.5 rounded-full bg-blue-400" />
+                )}
+              </Link>
+            );
+          })}
         </nav>
-        <div className="flex items-center gap-4">
+
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {isAuthenticated ? (
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 sm:gap-3">
               <NotificationBell userId={user?.id} />
-              <span className="text-sm text-slate-400 hidden sm:block">Halo, {user?.name.split(' ')[0]}</span>
-              <button 
+              <span className="text-sm text-slate-400 hidden lg:block">Halo, {user?.name.split(' ')[0]}</span>
+              <button
+                type="button"
                 onClick={logout}
-                className="bg-red-500/10 text-red-500 border border-red-500/20 px-4 py-1.5 rounded-full text-sm font-medium hover:bg-red-500 hover:text-white transition-colors"
+                className="bg-red-500/10 text-red-400 border border-red-500/25 px-3 sm:px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
               >
                 Keluar
               </button>
             </div>
+          ) : pathname === '/login' ? (
+            <Link
+              href="/register-public"
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600/80 px-4 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors inline-block"
+            >
+              Daftar Akun
+            </Link>
+          ) : pathname === '/staff/login' ? (
+            <Link
+              href="/login"
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600/80 px-4 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors inline-block"
+            >
+              Portal Pemohon
+            </Link>
           ) : (
-            <Link href="/login" className="premium-gradient px-5 py-2 rounded-full text-sm font-medium hover:opacity-90 transition-opacity shadow-lg shadow-blue-500/20 inline-block">
+            <Link
+              href="/login"
+              className="premium-gradient px-4 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-medium hover:opacity-90 transition-opacity shadow-lg shadow-blue-500/20 inline-block"
+            >
               Masuk
             </Link>
           )}
+
+          {/* Mobile Menu Toggle */}
+          <button
+            type="button"
+            onClick={() => setOpenMenuPath((prev) => (prev === pathname ? null : pathname))}
+            aria-label={mobileMenuOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+            aria-expanded={mobileMenuOpen}
+            className="md:hidden p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/90 border border-slate-700/70 transition-colors"
+          >
+            {mobileMenuOpen ? (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            ) : (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            )}
+          </button>
         </div>
       </div>
+
+      {/* Mobile Navigation Drawer */}
+      {mobileMenuOpen && (
+        <div className="md:hidden border-t border-slate-700/80 bg-slate-900/95 backdrop-blur-xl px-4 py-3 space-y-1.5 shadow-2xl">
+          {isAuthenticated && user?.name && (
+            <div className="px-3 py-2 mb-1 rounded-xl bg-slate-800/70 border border-slate-700/60 text-xs text-slate-300">
+              Masuk sebagai <strong className="text-white">{user.name}</strong>
+            </div>
+          )}
+          <nav className="flex flex-col space-y-1" aria-label="Navigasi Mobile">
+            {navItems.map((item) => {
+              const active = isLinkActive(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setOpenMenuPath(null)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors flex items-center justify-between ${
+                    active
+                      ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  {active && <span className="w-2 h-2 rounded-full bg-blue-400" />}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+      )}
     </header>
   );
 }

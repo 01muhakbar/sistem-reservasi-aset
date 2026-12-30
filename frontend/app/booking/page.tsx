@@ -9,6 +9,7 @@ import 'react-datepicker/dist/react-datepicker.css';
 import { differenceInCalendarDays, format } from 'date-fns';
 import { apiUrl } from '@/utils/api';
 import { buildLoginRedirectUrl, getQueryParam, setQueryParams } from '@/utils/urlState';
+import { emitRealtimeSync } from '@/utils/realtimeSync';
 
 interface VenueItem {
   id: string;
@@ -90,6 +91,12 @@ export default function BookingPage() {
   const reschedule_id = getQueryParam('reschedule_id');
   const draft_id = getQueryParam('draft_id');
   const clone_id = getQueryParam('clone_id');
+  const preselectedVenueParam = getQueryParam('venue')?.trim() || '';
+  const preselectedDateParam = getQueryParam('date')?.trim() || '';
+
+  const isStaffRole = Boolean(
+    isAuthenticated && user?.role && ['kasubdit', 'pengelola', 'it_admin', 'auditor'].includes(user.role)
+  );
 
   const [venues, setVenues] = useState<VenueItem[]>([]);
   const [selectedVenueId, setSelectedVenueId] = useState<string>('');
@@ -209,16 +216,30 @@ export default function BookingPage() {
       return;
     }
 
+    if (isStaffRole) {
+      return;
+    }
+
     // Load active venues (fallback to /api/seed-data)
-    fetch(apiUrl('/api/venues'))
+    fetch(apiUrl('/api/venues'), { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : Promise.reject()))
       .then((data) => {
         const list: VenueItem[] = data.data || [];
         if (list.length > 0) {
           setVenues(list);
-          setSelectedVenueId((prev) =>
-            prev && list.some((v) => v.id === prev) ? prev : list[0].id
-          );
+          setSelectedVenueId((prev) => {
+            if (prev && list.some((v) => v.id === prev)) return prev;
+            if (
+              !reschedule_id &&
+              !draft_id &&
+              !clone_id &&
+              preselectedVenueParam &&
+              list.some((v) => v.id === preselectedVenueParam)
+            ) {
+              return preselectedVenueParam;
+            }
+            return list[0].id;
+          });
         } else {
           return Promise.reject();
         }
@@ -360,16 +381,46 @@ export default function BookingPage() {
       return;
     }
 
+    const applyHomepagePreselection = () => {
+      if (preselectedVenueParam) {
+        setSelectedVenueId(preselectedVenueParam);
+      }
+      if (preselectedDateParam && /^\d{4}-\d{2}-\d{2}$/.test(preselectedDateParam)) {
+        const todayStr = toDateStr(new Date());
+        if (preselectedDateParam >= todayStr) {
+          const parsed = parseDateStrToLocalDate(preselectedDateParam);
+          const roleMaxMonths =
+            user?.role === 'kasubdit'
+              ? 12
+              : user?.role && ['fakultas', 'internal_institusi', 'umum_komersial'].includes(user.role)
+                ? 6
+                : 3;
+          const maxDateLimit = new Date();
+          maxDateLimit.setMonth(maxDateLimit.getMonth() + roleMaxMonths);
+          if (parsed && parsed <= maxDateLimit) {
+            setDateRange([parsed, parsed]);
+          } else if (parsed) {
+            showToast(
+              `Tanggal pilihan (${formatDateDisplayDdMmYyyy(preselectedDateParam)}) melebihi batas pengajuan kategori akun Anda (maks. ${roleMaxMonths} bulan ke depan).`,
+              'info'
+            );
+          }
+        }
+      }
+    };
+
     const restoreLocalDraft = async () => {
       try {
         const raw = window.localStorage.getItem(draftStorageKey);
         if (!raw) {
+          applyHomepagePreselection();
           hydratedKeyRef.current = draftStorageKey;
           return;
         }
         const saved = JSON.parse(raw);
         if (!saved || typeof saved !== 'object') {
           window.localStorage.removeItem(draftStorageKey);
+          applyHomepagePreselection();
           hydratedKeyRef.current = draftStorageKey;
           return;
         }
@@ -389,6 +440,7 @@ export default function BookingPage() {
 
         if (!hasMeaningfulData) {
           window.localStorage.removeItem(draftStorageKey);
+          applyHomepagePreselection();
           hydratedKeyRef.current = draftStorageKey;
           return;
         }
@@ -496,15 +548,18 @@ export default function BookingPage() {
         const safeStep = Math.min(2, Math.max(0, Number(saved.step) || 0));
         setStep(safeStep);
         setHasRestoredLocalDraft(true);
+        // Honor explicit venue/date clicked by user from the homepage calendar (when not in locked Step 3)
+        applyHomepagePreselection();
       } catch {
         window.localStorage.removeItem(draftStorageKey);
+        applyHomepagePreselection();
       } finally {
         hydratedKeyRef.current = draftStorageKey;
       }
     };
 
     void restoreLocalDraft();
-  }, [isAuthenticated, router, reschedule_id, draft_id, clone_id, draftStorageKey, showToast]);
+  }, [isAuthenticated, isStaffRole, user?.role, router, reschedule_id, draft_id, clone_id, preselectedVenueParam, preselectedDateParam, draftStorageKey, showToast]);
 
   // Load availability whenever selected venue changes
   const fetchAvailability = useCallback((venueId: string) => {
@@ -979,6 +1034,7 @@ export default function BookingPage() {
         setVendorSchedules(data.data.vendorSchedules || []);
         setTimeLeft(15 * 60);
         fetchAvailability(selectedVenueId);
+        emitRealtimeSync('schedules');
         setStep(3);
       } else {
         showToast(data.error || 'Gagal mengunci jadwal.', 'error');
@@ -1004,6 +1060,7 @@ export default function BookingPage() {
         setBookingId('');
         setVendorSchedules([]);
         fetchAvailability(selectedVenueId);
+        emitRealtimeSync('schedules');
         showToast('Kunci sementara dilepas. Silakan sesuaikan kembali jadwal Anda.', 'info');
         setStep(2);
       } else {
@@ -1064,6 +1121,46 @@ export default function BookingPage() {
     }
     setFormData({ ...formData, whatsappNumber: val });
   };
+
+  if (isStaffRole) {
+    const staffDashboardPath =
+      user?.role === 'kasubdit'
+        ? '/admin'
+        : user?.role === 'pengelola'
+          ? '/pengelola/dashboard'
+          : user?.role === 'it_admin'
+            ? '/it-admin'
+            : '/executive';
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-16">
+        <div className="glass-card rounded-3xl p-8 text-center border border-blue-500/30">
+          <div className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-5 bg-blue-500/10 text-blue-400 border border-blue-500/20">
+            <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+          </div>
+          <h1 className="text-2xl font-bold text-white mb-3">Halaman Khusus Akun Pemohon</h1>
+          <p className="text-slate-400 text-sm leading-relaxed mb-8">
+            Anda saat ini masuk menggunakan akun staf (<strong className="text-slate-200">{user?.role}</strong>). Pengajuan reservasi publik hanya diperuntukkan bagi akun pemohon (Mahasiswa, Fakultas, Internal Institusi, atau Eksternal/EO). Untuk agenda resmi institusi, gunakan fitur Blokir Institusi di Dashboard Kasubdit.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <Link
+              href={staffDashboardPath}
+              className="premium-gradient px-6 py-3 rounded-xl font-semibold text-white shadow-lg shadow-blue-500/20 hover:opacity-90 transition-opacity"
+            >
+              Ke Dashboard Staf →
+            </Link>
+            <Link
+              href="/"
+              className="px-6 py-3 rounded-xl font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+            >
+              Kembali ke Kalender
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const isUnverifiedAccount =
     user?.kyc_status === 'PENDING' ||
@@ -1920,6 +2017,7 @@ export default function BookingPage() {
                       }
                       setHasRestoredLocalDraft(false);
                       setBookingCode(data.data.booking_code);
+                      emitRealtimeSync('schedules');
                       setShowSuccessModal(true);
                     } else {
                       showToast(data.error || 'Gagal menyelesaikan pengajuan.', 'error');

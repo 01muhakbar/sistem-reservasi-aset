@@ -99,3 +99,38 @@ export async function ensureLetterNumberPoolSchema(prisma: PrismaClient): Promis
     console.warn('[schemaSync] Could not verify LetterNumberPool table:', err?.message || err);
   }
 }
+
+/**
+ * Ensures Users table has LONGTEXT identity_doc_data and identity_doc_mime columns
+ * so uploaded KYC images/PDFs persist safely in MySQL across container redeploys.
+ */
+export async function ensureUserKycStorageSchema(prisma: PrismaClient): Promise<void> {
+  try {
+    const columns = await prisma.$queryRaw<Array<{ TABLE_NAME: string; COLUMN_NAME: string }>>`
+      SELECT TABLE_NAME, COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND LOWER(TABLE_NAME) = 'users'
+    `;
+
+    if (!columns || columns.length === 0) return;
+
+    const tableName = columns[0].TABLE_NAME;
+    const existingCols = new Set(columns.map((c) => c.COLUMN_NAME.toLowerCase()));
+
+    const statements: string[] = [];
+    if (!existingCols.has('identity_doc_data')) {
+      statements.push(`ADD COLUMN identity_doc_data LONGTEXT NULL`);
+    }
+    if (!existingCols.has('identity_doc_mime')) {
+      statements.push(`ADD COLUMN identity_doc_mime VARCHAR(100) NULL`);
+    }
+
+    if (statements.length > 0) {
+      await prisma.$executeRawUnsafe(`ALTER TABLE \`${tableName}\` ${statements.join(', ')}`);
+      console.log(`[schemaSync] Added KYC DB storage columns to ${tableName}: ${statements.length}`);
+    }
+  } catch (err: any) {
+    console.warn('[schemaSync] Could not verify Users KYC storage columns:', err?.message || err);
+  }
+}

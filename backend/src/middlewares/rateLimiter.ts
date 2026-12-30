@@ -54,3 +54,18 @@ export const loginLimiter = rateLimit({
     );
   },
 });
+
+export const publicTrackLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000, // 5 menit
+  max: 30, // Maksimal 30 pencarian tiket per 5 menit per IP
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    sendRateLimitResponse(
+      req,
+      res,
+      5 * 60 * 1000,
+      (mins) => `Terlalu banyak permintaan pelacakan tiket. Silakan coba lagi dalam ${mins} menit.`
+    );
+  },
+});

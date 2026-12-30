@@ -1,6 +1,7 @@
 'use client';
 import React, { useState, useEffect, useCallback } from 'react';
 import { apiUrl } from '@/utils/api';
+import { emitRealtimeSync, subscribeRealtimeSync } from '@/utils/realtimeSync';
 
 type QuickBlockCategory = 'VIP_EVENT' | 'MAINTENANCE' | 'SECURITY' | 'HOLIDAY';
 
@@ -59,13 +60,15 @@ interface ConflictItem {
 interface QuickBlockPanelProps {
   onChanged: () => void;
   showToast: (message: string, type?: 'success' | 'error') => void;
+  initialEditBlockId?: string | null;
+  onConsumedEditTarget?: () => void;
 }
 
-function getTodayLocalDateStr(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+function getTodayWitaDateStr(): string {
+  const wita = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  const y = wita.getUTCFullYear();
+  const m = String(wita.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(wita.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
@@ -90,7 +93,12 @@ function formatDateId(isoOrDate: string | Date): string {
   });
 }
 
-export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPanelProps) {
+export default function QuickBlockPanel({
+  onChanged,
+  showToast,
+  initialEditBlockId,
+  onConsumedEditTarget,
+}: QuickBlockPanelProps) {
   const [venues, setVenues] = useState<VenueItem[]>([]);
   const [selectedVenueIds, setSelectedVenueIds] = useState<string[]>([]);
   const [selectAllVenues, setSelectAllVenues] = useState(false);
@@ -130,9 +138,9 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
 
   const fetchVenues = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl('/api/venues'));
+      const res = await fetch(apiUrl('/api/venues'), { cache: 'no-store' });
       if (res.ok) {
-        const json = await res.json();
+        const json = await res.json().catch(() => ({}));
         const list: VenueItem[] = json.data || [];
         if (list.length > 0) {
           setVenues(list);
@@ -140,8 +148,8 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
           return;
         }
       }
-      const seedRes = await fetch(apiUrl('/api/seed-data'));
-      const seedData = await seedRes.json();
+      const seedRes = await fetch(apiUrl('/api/seed-data'), { cache: 'no-store' });
+      const seedData = await seedRes.json().catch(() => ({}));
       if (seedData.venue) {
         setVenues([seedData.venue]);
         setSelectedVenueIds((prev) => (prev.length > 0 ? prev : [seedData.venue.id]));
@@ -159,7 +167,7 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
         cache: 'no-store',
       });
       if (res.ok) {
-        const json = await res.json();
+        const json = await res.json().catch(() => ({}));
         setBlocks(json.data || []);
       }
     } catch (err) {
@@ -169,12 +177,22 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
   }, [blockScope]);
 
   useEffect(() => {
-    fetchVenues();
+    void fetchVenues();
   }, [fetchVenues]);
 
   useEffect(() => {
-    fetchBlocks();
+    void fetchBlocks();
   }, [fetchBlocks]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeRealtimeSync((topic) => {
+      if (topic === 'schedules' || topic === 'venues' || topic === 'all') {
+        void fetchVenues();
+        void fetchBlocks();
+      }
+    });
+    return unsubscribe;
+  }, [fetchVenues, fetchBlocks]);
 
   const effectiveVenuePayload = selectAllVenues ? 'ALL' : selectedVenueIds;
 
@@ -215,7 +233,7 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
             ...(editingId ? { exclude_booking_id: editingId } : {}),
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.ok) {
           setConflicts(data.conflicts || []);
           setConflictSummary({ days: data.days_count, venues: data.venues_count });
@@ -279,48 +297,69 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
     );
   };
 
-  const handleEditBlock = (block: any) => {
-    setEditingId(block.id);
-    setEditingCode(block.booking_code);
-    setCategory((block.category as QuickBlockCategory) || 'VIP_EVENT');
-    setEventName(block.event_name || '');
-    setNomorSurat(block.nomor_surat || '');
-    setNotes(block.notes || '');
-    setStartDate(toWitaDateInputValue(block.effective_start));
-    setEndDate(toWitaDateInputValue(block.effective_end));
+  const handleEditBlock = useCallback(
+    (block: any) => {
+      setEditingId(block.id);
+      setEditingCode(block.booking_code);
+      setCategory((block.category as QuickBlockCategory) || 'VIP_EVENT');
+      setEventName(block.event_name || '');
+      setNomorSurat(block.nomor_surat || '');
+      setNotes(block.notes || '');
+      setStartDate(toWitaDateInputValue(block.effective_start));
+      setEndDate(toWitaDateInputValue(block.effective_end));
 
-    const hasCustomTime =
-      block.actual_event_start &&
-      block.actual_event_end &&
-      !(block.actual_event_start === '00:01' && block.actual_event_end === '23:59');
-    if (hasCustomTime) {
-      setTimeMode('custom');
-      setCustomStartTime(block.actual_event_start);
-      setCustomEndTime(block.actual_event_end);
-    } else {
-      setTimeMode('fullday');
-      setCustomStartTime('08:00');
-      setCustomEndTime('17:00');
+      const hasCustomTime =
+        block.actual_event_start &&
+        block.actual_event_end &&
+        !(block.actual_event_start === '00:01' && block.actual_event_end === '23:59');
+      if (hasCustomTime) {
+        setTimeMode('custom');
+        setCustomStartTime(block.actual_event_start);
+        setCustomEndTime(block.actual_event_end);
+      } else {
+        setTimeMode('fullday');
+        setCustomStartTime('08:00');
+        setCustomEndTime('17:00');
+      }
+
+      setSetupBufferMinutes(Number(block.setup_buffer_minutes || 0));
+      setTeardownBufferMinutes(Number(block.teardown_buffer_minutes || 0));
+
+      const blockVenueIds = (block.venues || []).map((v: any) => v.id);
+      if (venues.length > 0 && blockVenueIds.length >= venues.length) {
+        setSelectAllVenues(true);
+        setSelectedVenueIds(venues.map((v) => v.id));
+      } else {
+        setSelectAllVenues(false);
+        setSelectedVenueIds(blockVenueIds);
+      }
+
+      setOverrideConflicts(false);
+      setOverrideReason('');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [venues]
+  );
+
+  // Auto-load target block into Edit mode when navigated from Dashboard table
+  useEffect(() => {
+    if (!initialEditBlockId) return;
+    if (blockScope !== 'active') {
+      const id = requestAnimationFrame(() => setBlockScope('active'));
+      return () => cancelAnimationFrame(id);
     }
-
-    setSetupBufferMinutes(Number(block.setup_buffer_minutes || 0));
-    setTeardownBufferMinutes(Number(block.teardown_buffer_minutes || 0));
-
-    const blockVenueIds = (block.venues || []).map((v: any) => v.id);
-    if (venues.length > 0 && blockVenueIds.length >= venues.length) {
-      setSelectAllVenues(true);
-      setSelectedVenueIds(venues.map((v) => v.id));
-    } else {
-      setSelectAllVenues(false);
-      setSelectedVenueIds(blockVenueIds);
+    if (loadingBlocks) return;
+    const target = blocks.find((b) => b.id === initialEditBlockId);
+    if (target) {
+      const id = requestAnimationFrame(() => {
+        handleEditBlock(target);
+        onConsumedEditTarget?.();
+      });
+      return () => cancelAnimationFrame(id);
     }
-
-    setOverrideConflicts(false);
-    setOverrideReason('');
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
+  }, [initialEditBlockId, blockScope, loadingBlocks, blocks, handleEditBlock, onConsumedEditTarget]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -362,12 +401,13 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(data.message || 'Jadwal institusi berhasil disimpan.');
         resetForm();
         fetchBlocks();
         onChanged();
+        emitRealtimeSync('schedules');
       } else {
         if (data.conflicts) {
           setConflicts(data.conflicts);
@@ -394,7 +434,7 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
           reason: unblockReason.trim() || 'Blokir dibuka kembali oleh Kasubdit.',
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         showToast(data.message || 'Blokir berhasil dibuka.');
         if (editingId === unblockTarget.id) {
@@ -404,6 +444,7 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
         setUnblockReason('');
         fetchBlocks();
         onChanged();
+        emitRealtimeSync('schedules');
       } else {
         showToast(data.error || 'Gagal membuka blokir.', 'error');
       }
@@ -568,7 +609,7 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
               <input
                 required
                 type="date"
-                min={editingId ? undefined : getTodayLocalDateStr()}
+                min={editingId ? undefined : getTodayWitaDateStr()}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
                 value={startDate}
                 onChange={(e) => {
@@ -585,7 +626,7 @@ export default function QuickBlockPanel({ onChanged, showToast }: QuickBlockPane
               <input
                 required
                 type="date"
-                min={startDate || (editingId ? undefined : getTodayLocalDateStr())}
+                min={startDate || (editingId ? undefined : getTodayWitaDateStr())}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}

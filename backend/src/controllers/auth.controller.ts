@@ -13,8 +13,11 @@ import {
 } from '../config/env';
 import { sendPasswordResetEmail } from '../services/mail.service';
 import { createNotification } from '../services/notification.service';
+import { recordAuditLog } from '../services/audit.service';
+import { validateKycFileBuffer } from '../utils/kycStorage';
 
 const prisma = new PrismaClient();
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const STAFF_ROLES: Role[] = [Role.kasubdit, Role.pengelola, Role.it_admin, Role.auditor];
 const APPLICANT_ROLES: Role[] = [Role.mahasiswa, Role.fakultas, Role.internal_institusi, Role.umum_komersial];
 
@@ -65,15 +68,22 @@ const sendTokenResponse = (user: any, statusCode: number, res: Response, message
 // 1. Login Publik (Lokal/Bcrypt - Khusus Eksternal & Non-Staf)
 export const loginPublic = async (req: Request, res: Response): Promise<void> => {
   try {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!email || !password) {
-      res.status(400).json({ error: 'Email dan password harus diisi.' });
+      res.status(400).json({ error: 'Email dan kata sandi wajib diisi.' });
       return;
     }
 
     const user = await prisma.users.findUnique({ where: { email } });
     if (!user || !user.password_hash) {
+      res.status(401).json({ error: 'Email atau kata sandi tidak cocok.' });
+      return;
+    }
+
+    // Verify password BEFORE exposing account status or staff role to prevent account enumeration
+    const isMatch = await bcrypt.compare(password, user.password_hash);
+    if (!isMatch) {
       res.status(401).json({ error: 'Email atau kata sandi tidak cocok.' });
       return;
     }
@@ -85,15 +95,9 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
 
     if (STAFF_ROLES.includes(user.role)) {
       res.status(403).json({
-        error: 'Akun staf dan pengelola wajib masuk melalui Portal Staf Baruga.',
+        error: 'Akun staf dan pengelola wajib masuk melalui Portal Staf.',
         redirectPortal: '/staff/login',
       });
-      return;
-    }
-
-    const isMatch = await bcrypt.compare(password, user.password_hash);
-    if (!isMatch) {
-      res.status(401).json({ error: 'Email atau kata sandi tidak cocok.' });
       return;
     }
 
@@ -105,18 +109,25 @@ export const loginPublic = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
-// 1b. Login Portal Staf (Khusus Kasubdit & Pengelola)
+// 1b. Login Portal Staf (Khusus Kasubdit, Pengelola, IT Admin, & Auditor)
 export const loginStaff = async (req: Request, res: Response): Promise<void> => {
   try {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!email || !password) {
-      res.status(400).json({ error: 'Email dan password harus diisi.' });
+      res.status(400).json({ error: 'Email dan kata sandi wajib diisi.' });
       return;
     }
 
     const user = await prisma.users.findUnique({ where: { email } });
     if (!user || !user.password_hash) {
+      res.status(401).json({ error: 'Email staf atau kata sandi tidak valid.' });
+      return;
+    }
+
+    // Verify password BEFORE exposing account status or role to prevent account enumeration
+    const isMatch = await bcrypt.compare(password, user.password_hash);
+    if (!isMatch) {
       res.status(401).json({ error: 'Email staf atau kata sandi tidak valid.' });
       return;
     }
@@ -128,16 +139,23 @@ export const loginStaff = async (req: Request, res: Response): Promise<void> => 
 
     if (!STAFF_ROLES.includes(user.role)) {
       res.status(403).json({
-        error: 'Akses ditolak. Portal ini khusus untuk Staf dan Pengelola Baruga.',
+        error: 'Akses ditolak. Portal ini khusus untuk Staf dan Pengelola.',
         redirectPortal: '/login',
       });
       return;
     }
 
-    const isMatch = await bcrypt.compare(password, user.password_hash);
-    if (!isMatch) {
-      res.status(401).json({ error: 'Email staf atau kata sandi tidak valid.' });
-      return;
+    try {
+      await recordAuditLog(prisma, {
+        actorId: user.id,
+        action: 'STAFF_LOGIN',
+        targetEntity: 'User',
+        targetId: user.id,
+        newValue: { email: user.email, role: user.role },
+        req,
+      });
+    } catch {
+      // Non-blocking audit log
     }
 
     sendTokenResponse(user, 200, res, 'Login staf sukses.');
@@ -188,7 +206,7 @@ export const loginSSO = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
-// 3. Register Publik & Kampus Mandiri (KYC Multi-Role Pemohon)
+// 3. Register Publik & Kampus Mandiri (KYC Multi-Role Pemohon - Dokumen Tersimpan di DB)
 export const registerPublic = async (req: Request, res: Response): Promise<void> => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -205,19 +223,21 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
     }
     const targetRole = rawRole as Role;
 
-    const storedIdentityFile = req.file
-      ? path.basename(req.file.filename)
-      : req.body.identity_doc_url;
-
-    if (!name || !departmentOrFaculty || !email || !password || !storedIdentityFile) {
+    if (!name || !departmentOrFaculty || !email || !password) {
       cleanupUploadedFile(req);
       res.status(400).json({
-        error: 'Nama penanggung jawab, asal instansi/unit/organisasi, email, kata sandi, dan dokumen identitas wajib diisi.',
+        error: 'Nama penanggung jawab, asal instansi/unit/organisasi, email, dan kata sandi wajib diisi.',
       });
       return;
     }
 
-    if (!email.includes('@')) {
+    if (name.length > 120 || departmentOrFaculty.length > 160 || email.length > 190) {
+      cleanupUploadedFile(req);
+      res.status(400).json({ error: 'Panjang nama, instansi, atau email melebihi batas yang diizinkan.' });
+      return;
+    }
+
+    if (!EMAIL_REGEX.test(email)) {
       cleanupUploadedFile(req);
       res.status(400).json({ error: 'Format alamat email tidak valid.' });
       return;
@@ -229,15 +249,22 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    const existingUser = await prisma.users.findUnique({ where: { email } });
-    if (existingUser) {
+    // Wajib mengunggah file asli (menutup celah IDOR req.body.identity_doc_url)
+    const validatedDoc = validateKycFileBuffer(req.file);
+    if (!validatedDoc.ok) {
       cleanupUploadedFile(req);
-      res.status(400).json({ error: 'Email sudah terdaftar.' });
+      res.status(400).json({ error: validatedDoc.error });
       return;
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const password_hash = await bcrypt.hash(password, salt);
+    const existingUser = await prisma.users.findUnique({ where: { email } });
+    if (existingUser) {
+      cleanupUploadedFile(req);
+      res.status(400).json({ error: 'Email sudah terdaftar. Silakan masuk atau gunakan email lain.' });
+      return;
+    }
+
+    const password_hash = await bcrypt.hash(password, 12);
 
     const newUser = await prisma.users.create({
       data: {
@@ -247,8 +274,10 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
         role: targetRole,
         department_or_faculty: departmentOrFaculty,
         kyc_status: KycStatus.PENDING,
-        identity_doc_url: storedIdentityFile,
-      }
+        identity_doc_url: validatedDoc.virtualFilename,
+        identity_doc_data: validatedDoc.base64,
+        identity_doc_mime: validatedDoc.mime,
+      },
     });
 
     const roleLabel = getApplicantRoleLabel(targetRole);
@@ -304,9 +333,14 @@ export const registerPublic = async (req: Request, res: Response): Promise<void>
 // 4. Lupa Kata Sandi (SMTP + SHA-256 PasswordResetToken)
 export const forgotPassword = async (req: Request, res: Response): Promise<void> => {
   try {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     if (!email) {
       res.status(400).json({ error: 'Email wajib diisi.' });
+      return;
+    }
+
+    if (!EMAIL_REGEX.test(email) || email.length > 190) {
+      res.status(400).json({ error: 'Format alamat email tidak valid.' });
       return;
     }
 
@@ -338,11 +372,17 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
     });
 
     const resetLink = `${FRONTEND_URL}/reset-password?token=${rawToken}`;
-    await sendPasswordResetEmail(user.email, user.name, resetLink);
+    try {
+      await sendPasswordResetEmail(user.email, user.name, resetLink);
+    } catch (mailErr: any) {
+      // Never leak raw SMTP failures or account existence to public callers
+      console.error('[SMTP RESET ERROR] Gagal mengirim email pemulihan kata sandi:', mailErr?.message || mailErr);
+    }
 
     res.status(200).json({ message: 'Jika email terdaftar, instruksi pemulihan telah dikirim.' });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[FORGOT PASSWORD ERROR]:', error?.message || error);
+    res.status(500).json({ error: 'Terjadi kesalahan saat memproses permintaan pemulihan.' });
   }
 };
 
@@ -390,7 +430,11 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
       });
     });
 
-    res.status(200).json({ message: 'Kata sandi berhasil diatur ulang. Silakan login kembali.' });
+    const isStaff = STAFF_ROLES.includes(resetRecord.user.role);
+    res.status(200).json({
+      message: 'Kata sandi berhasil diatur ulang. Silakan masuk kembali.',
+      login_path: isStaff ? '/staff/login' : '/login',
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
